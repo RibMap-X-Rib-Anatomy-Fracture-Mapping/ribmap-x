@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Code-only checks (no medical datasets, no GPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Prevent accidentally tracked datasets, weights and secrets
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path, PurePosixPath
+
+          paths = [p for p in subprocess.check_output(
+              ['git', 'ls-files', '-z']).decode('utf-8').split('\0') if p]
+          blocked_roots = (
+              'data/', 'datasets/', 'models/', 'checkpoints/', 'weights/',
+              'outputs/', 'artifacts/', 'runs/', 'experiments/runs/',
+              'wandb/', 'mlruns/',
+          )
+          blocked_endings = (
+              '.dcm', '.dicom', '.nii', '.nii.gz', '.nrrd', '.mha', '.mhd',
+              '.npy', '.npz', '.h5', '.hdf5', '.parquet', '.arrow',
+              '.csv', '.tsv', '.jsonl', '.pkl', '.pickle', '.rle',
+              '.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.webp',
+              '.pt', '.pth', '.ckpt', '.safetensors', '.onnx', '.pb',
+              '.tflite', '.zip', '.tar', '.tar.gz', '.tgz', '.7z',
+              '.rar', '.zst', '.pem', '.p12', '.pfx', '.key',
+          )
+          violations = []
+          for rel in paths:
+              file = Path(rel)
+              basename = PurePosixPath(rel).name.lower()
+              normalized = rel.lower()
+              if normalized.startswith(blocked_roots):
+                  violations.append((rel, 'Local-only directory tracked'))
+              elif basename.endswith(blocked_endings):
+                  violations.append((rel, 'Data / image / model / key file tracked'))
+              elif basename == '.env' or (basename.startswith('.env.') and basename != '.env.example'):
+                  violations.append((rel, 'Environment secret file tracked'))
+              elif basename.startswith(('id_rsa', 'id_ed25519')):
+                  violations.append((rel, 'SSH private key may be tracked'))
+              elif file.is_file() and file.stat().st_size > 10 * 1024 * 1024:
+                  violations.append((rel, 'File exceeds 10 MiB'))
+              if file.suffix.lower() == '.ipynb':
+                  try:
+                      nb = json.loads(file.read_text(encoding='utf-8'))
+                      for cell in nb.get('cells', []):
+                          if cell.get('outputs') or cell.get('attachments'):
+                              violations.append((rel, 'Notebook contains embedded output or attachments'))
+                              break
+                  except (ValueError, OSError):
+                      violations.append((rel, 'Invalid or unreadable notebook'))
+          if violations:
+              for rel, reason in violations:
+                  print(f'::error file={rel}::{reason}')
+              raise SystemExit('Remove forbidden files from Git tracking and try again.')
+          print('Tracked-file checks passed (NOT a medical privacy scanner).')
+          PY
+
+      - name: Install lint and test tools
+        run: python -m pip install --disable-pip-version-check 'ruff>=0.14,<1' 'pytest>=8,<10'
+
+      - name: Ruff lint
+        run: ruff check --output-format=github src scripts tests
+
+      - name: Ruff format
+        run: ruff format --check src scripts tests
+
+      - name: Python syntax
+        run: python -m compileall -q src scripts tests
+
+      - name: Run tests when tests exist
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src
+        run: |
+          if find tests -type f \( -name 'test_*.py' -o -name '*_test.py' \) | grep -q .; then
+            python -m pytest -q tests
+          else
+            echo 'No tests yet; skipping pytest. Tests will run automatically once added.'
+          fi

@@ -1,0 +1,107 @@
+# RibMap-X — GitHub stores code/configuration/tests only.
+# Clinical data, derived DRRs, checkpoints and generated results stay OFF GitHub.
+
+# Local-only top-level storage (these directories are NOT tracked in the template)
+/data/
+/datasets/
+/models/
+/checkpoints/
+/weights/
+/outputs/
+/artifacts/
+/runs/
+/experiments/runs/
+/wandb/
+/mlruns/
+/lightning_logs/
+/logs/
+/tmp/
+/cache/
+/hf_cache/
+
+# Medical images, annotations, and data exports anywhere in the repository
+*.dcm
+*.dicom
+*.nii
+*.nii.gz
+*.nrrd
+*.mha
+*.mhd
+*.mnc
+*.npy
+*.npz
+*.h5
+*.hdf5
+*.parquet
+*.arrow
+*.csv
+*.tsv
+*.jsonl
+*.pkl
+*.pickle
+*.rle
+
+# Raster images are blocked by default: could be medical images or embedded labels.
+# Whitelist specific, reviewed non-patient assets later if truly needed.
+*.png
+*.jpg
+*.jpeg
+*.bmp
+*.tif
+*.tiff
+*.webp
+
+# Model artifacts and heavy archives
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.pb
+*.tflite
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.7z
+*.rar
+*.zst
+
+# Credentials / personal machine configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.pfx
+*.key
+id_rsa*
+id_ed25519*
+
+# Python virtual environments and caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+*.egg-info/
+dist/
+build/
+.ipynb_checkpoints/
+
+# IDE / operating system
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*.log
