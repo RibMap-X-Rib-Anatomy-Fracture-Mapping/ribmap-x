@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ribmapx"
+version = "0.1.0"
+description = "RibMap-X: Rib Anatomy & Fracture Mapping"
+readme = "docs/RibMap-X_experiment_protocol.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "pillow>=10.0",
+]
+
+[tool.pyright]
+include = ["src", "scripts", "tests"]
+extraPaths = ["src"]
+pythonVersion = "3.12"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
