@@ -111,6 +111,7 @@ Thumbs.db
 # (DO NOT COMMIT to Git - keeps repository completely clean)
 # =============================================================
 local_docs/
+.local/
 AGENTS.md
 GEMINI.md
 .agents/
