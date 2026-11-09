@@ -35,3 +35,111 @@
 | Hugging Face Hub | Only datasets/models the team is authorized to store or share. |
 
 **Placement rule:** Put reusable implementation in `src/ribmapx/`, commands in `scripts/`, parameters in `configs/`, tests in `tests/`, and explanations in `docs/`. Create extra subfolders only when needed. The local storage names above are **not tracked repository folders**; do not commit medical data, model weights, credentials or generated outputs to GitHub.
+
+## S0 Task 2 — Model & Training (Thành Nguyên)
+
+Task 2 follows the unchanged, locked `configs/segmentation/s0.yaml` and
+`docs/RibMap-X_experiment_protocol.md`. It implements segmentation, not fracture
+detection; no DRR or final holdout is used for training/checkpoint selection.
+
+| File | Responsibility |
+| --- | --- |
+| `src/ribmapx/segmentation/model.py` | `build_model(config, pretrained=True)`: U-Net++ / EfficientNet-B0, ImageNet encoder, 20 independent logits ordered R1–R10, L1–L10. |
+| `src/ribmapx/segmentation/trainer.py` | Masked BCE + Soft Dice, AdamW, valid-channel-weighted accumulation, validation, scheduler, early stopping, atomic checkpoints and epoch-boundary resume. |
+| `tests/test_training.py` | Loss/gradient numerics, missing labels, accumulation, stateful resume, checkpoint selection and data-provenance checks. |
+| `tests/unit/test_model.py` | Real architecture forward/backward and raw-logit output, offline without downloading weights. |
+
+### Environment and checks
+
+The verified environment uses Python 3.11, PyTorch 2.5.1, torchvision 0.20.1,
+segmentation-models-pytorch 0.3.4, NumPy 1.x and PyYAML 6.x. Until Task 4 adds
+project packaging, install explicitly from the repository root:
+
+```bash
+uv venv --python 3.11 .venv
+uv pip install --python .venv/bin/python \
+  'torch==2.5.1' 'torchvision==0.20.1' \
+  'segmentation-models-pytorch==0.3.4' 'numpy>=1.24,<2' \
+  'PyYAML>=6,<7' 'pytest>=8,<10' 'ruff>=0.14,<1'
+PYTHONPATH=src .venv/bin/python -m pytest -q tests
+.venv/bin/ruff check --isolated src scripts tests
+.venv/bin/ruff format --isolated --check src scripts tests
+```
+
+The existing CI installs CPU-only Torch wheels and these model dependencies;
+training tests execute without a GPU, medical files or network weight downloads.
+Actual new S0 runs use `build_model(config)`; ImageNet download errors propagate.
+`pretrained=False` is only an explicit offline architecture check or construction
+immediately before restoring a complete checkpoint, not a new S0 initialization.
+
+### Contract with Tasks 1, 3 and 4
+
+Task 1 provides iterable batches with:
+
+| Key | Required value |
+| --- | --- |
+| `image` | Finite floating tensor `[B,3,H,W]`, already jointly preprocessed/augmented with masks; real S0 uses 512×512. |
+| `masks` | Tensor `[B,20,H,W]`; verified entries in `[0,1]`. Invalid channels may contain NaN and are excluded before loss arithmetic. |
+| `valid_channels` | Boolean tensor `[B,20]`; a missing/unverified rib is not a confirmed negative. |
+| Additional metadata | Preserved for Task 3, including original-size geometry. Explicit `split=test/holdout` batches are rejected by `fit`. |
+
+Task 3 supplies a **required** `metric_factory()` returning a fresh accumulator
+with `update(logits, batch)` and `compute() -> {"macro_dice": float, ...}`.
+`macro_dice` must average eligible positive ribs within each image, then average
+eligible images equally; confirmed absent ribs and unverified ribs are excluded
+from this primary score. Task 3 owns original-size restoration and secondary
+metrics. The trainer prefixes keys with `val_`; it never invents a replacement
+metric. Split guards do not replace Task 1's frozen-manifest/ID-leakage checks.
+
+Task 4 calls `seed_everything(seed)` **before** constructing the model/loaders,
+then `Trainer(model, config, seed=seed, device=..., run_dir=...,
+metric_factory=..., metadata=...)` and `fit(train_loader, val_loader)`.
+Run separately for all locked seeds: **42, 123, 2026**.
+Task 4 still owns the entrypoint, dataset/split hashes, resolved config, run ID,
+Git/software provenance, logs and controlled release. These modules do not
+implement or bypass the other members' dataloader/evaluation/pipeline tasks.
+
+### Loss, checkpoint and resume semantics
+
+- BCE averages pixels per verified image–rib pair. Soft Dice is computed per
+  pair; the configured weighted sum averages those valid pairs.
+- Accumulation normalizes gradients by the actual valid-pair count in each
+  window, including the short last window. Entirely unverified micro-batches do
+  not run the network; entirely unverified windows do not apply AdamW decay.
+- CUDA uses autocast/GradScaler as configured; CPU runs full precision. Loss
+  reductions promote half precision to float32 without narrowing float64.
+- `last.pt` saves every completed epoch; `best.pt` saves strict improvements in
+  `val_macro_dice`, including a valid first score of zero. Epoch indices and
+  `best_epoch` are zero-based. Scheduler/early stopping monitor validation only.
+- Full state includes model, optimizer, scheduler, scaler, epoch/step counters,
+  best score, early-stopping state, history, config, seed, metadata, Python/NumPy/
+  Torch RNG and loader/sampler generators.
+- Resume into the same run directory with `load_checkpoint(path,
+  train_loader=train_loader)`, then `fit(...)`. `end_epoch=N` pauses after N
+  completed epochs without changing the locked maximum. It is not a mid-epoch
+  checkpoint. Config/seed and supplied dataset/split hashes must match; Task 4
+  must verify data provenance not supplied to the trainer.
+- Exact resume requires unchanged data/loaders and `num_workers=0`;
+  `persistent_workers=True` is rejected. Cross-hardware/library-version
+  bitwise reproducibility is not promised.
+- Full-state checkpoints use Python pickle through
+  `torch.load(weights_only=False)` and must be **trusted local files**. Do not
+  load arbitrary downloaded checkpoints through this training-resume API.
+
+### Verification and remaining integration
+
+Local verification: **29 tests passed**. The actual ImageNet-initialized model
+produced `[1,20,512,512]` from `[1,3,512,512]`. Synthetic CPU training for **two
+epochs per locked seed** updated the encoder; restoring an epoch-1 checkpoint
+and continuing matched uninterrupted weights, history and RNG bit-for-bit.
+The smoke used 64×64 synthetic training tensors and a throwaway Dice accumulator,
+not medical data or the pending production Task 3 implementation.
+Local-only smoke evidence remains in the original working copy; generated
+artifacts and checkpoints are not part of this source-code transfer.
+
+**Not verified here:** CUDA AMP on a GPU, real VinDr-RibCXR training, full
+three-seed 100-epoch experiments, Task 1/3/4 integration or final holdout scores.
+Synthetic scores are not research results. The spreadsheet, locked protocol and
+experiment configuration are unchanged; no code or weights were pushed.
+
+Architecture reference: [authors' model factory at pinned revision](https://github.com/vinbigdata-medical/MIDL2021-VinDr-RibCXR/blob/6bf79f19e3f56f7d3a77c7b90bf6c0af107774bc/cvcore/model/model_zoo.py).
