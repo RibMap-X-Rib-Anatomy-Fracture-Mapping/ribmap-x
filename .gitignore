@@ -105,3 +105,21 @@ Thumbs.db
 *.swp
 *.swo
 *.log
+
+# =============================================================
+# Local-only Agent Configuration, Orchestration & Work Documents
+# (DO NOT COMMIT to Git - keeps repository completely clean)
+# =============================================================
+local_docs/
+.local/
+AGENTS.md
+GEMINI.md
+.agents/
+.agent/
+.agent_state/
+scratch/
+notes/
+temp/
+*.scratch.*
+*.local.*
+*.temp.*
