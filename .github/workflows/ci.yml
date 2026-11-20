@@ -95,7 +95,7 @@ jobs:
             'torch==2.5.1' 'torchvision==0.20.1' \
             --index-url https://download.pytorch.org/whl/cpu
           python -m pip install --disable-pip-version-check \
-            'segmentation-models-pytorch==0.3.4' 'PyYAML>=6,<7'
+            'segmentation-models-pytorch==0.3.4' 'numpy>=1.24,<2' 'PyYAML>=6,<7'
           python -m pip install --disable-pip-version-check -e .
 
       - name: Ruff lint
