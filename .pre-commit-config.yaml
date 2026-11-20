@@ -1,0 +1,30 @@
+# RibMap-X Pre-commit Configuration
+# Prevents accidental commits of medical data, large weights, and unformatted code.
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: check-added-large-files
+        args: ['--maxkb=10240'] # Reject files > 10MB
+      - id: check-yaml
+        args: ['--unsafe']
+      - id: check-json
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: check-merge-conflict
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.4.4
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: block-medical-data-and-weights
+        name: Block Medical Images & Model Checkpoints
+        entry: bash -c 'for f in "$@"; do case "$f" in *.dcm|*.dicom|*.nii|*.nii.gz|*.nrrd|*.pth|*.ckpt|*.safetensors|*.pt) echo "ERROR: Committing medical data or model weights is prohibited: $f"; exit 1 ;; esac; done' --
+        language: system
+        types: [file]
