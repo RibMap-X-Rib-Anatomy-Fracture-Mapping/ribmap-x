@@ -7,7 +7,7 @@ Supports 20 anatomical rib channels: R1-R10 (patient right) and L1-L10 (patient 
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -769,6 +769,59 @@ def compute_batch_macro_dice(
             sample_macro_dices.append(0.0)
 
     return float(np.mean(sample_macro_dices)) if sample_macro_dices else 0.0
+
+
+class ValidationDiceAccumulator:
+    """Protocol metric accumulator for Trainer validation loops.
+
+    Computes image-wise macro Dice across verified ground-truth ribs.
+    Follows docs/RibMap-X_experiment_protocol.md v1.0.
+    """
+
+    def __init__(self) -> None:
+        self.image_scores: list[float] = []
+
+    def update(self, logits: Any, batch: Mapping[str, Any]) -> None:
+        """Accumulate validation batch predictions and ground-truth targets."""
+        if hasattr(logits, "detach"):
+            preds = (logits.detach().cpu() >= 0).numpy()
+        else:
+            preds = binarize_mask(logits, threshold=0.50)
+
+        targets = batch["masks"]
+        if hasattr(targets, "detach"):
+            targets = targets.detach().cpu().numpy()
+        targets_bool = targets > 0
+
+        valid = batch.get("valid_channels")
+        if valid is not None:
+            if hasattr(valid, "detach"):
+                valid = valid.detach().cpu().numpy()
+            valid_bool = np.asarray(valid, dtype=bool)
+        else:
+            valid_bool = np.ones((preds.shape[0], preds.shape[1]), dtype=bool)
+
+        batch_size = preds.shape[0]
+        for b in range(batch_size):
+            scores: list[float] = []
+            verified_channels = np.where(valid_bool[b])[0]
+            for c in verified_channels:
+                truth = targets_bool[b, c]
+                if not truth.any():
+                    continue
+                pred_c = preds[b, c]
+                tp = int(np.logical_and(pred_c, truth).sum())
+                denom = int(pred_c.sum() + truth.sum())
+                score = (2.0 * tp / denom) if denom > 0 else 0.0
+                scores.append(score)
+            if scores:
+                self.image_scores.append(float(np.mean(scores)))
+
+    def compute(self) -> dict[str, float]:
+        """Compute the final validation image-macro Dice across the epoch."""
+        if not self.image_scores:
+            return {"macro_dice": 0.0}
+        return {"macro_dice": float(np.mean(self.image_scores))}
 
 
 def export_results_to_csv(
