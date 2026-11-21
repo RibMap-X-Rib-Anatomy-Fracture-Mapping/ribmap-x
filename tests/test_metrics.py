@@ -16,6 +16,7 @@ import numpy as np
 
 from ribmapx.evaluation.metrics import (
     DEFAULT_RIB_LABELS,
+    ValidationDiceAccumulator,
     binarize_mask,
     compute_batch_macro_dice,
     compute_confusion_matrix,
@@ -348,3 +349,28 @@ def test_evaluate_image_with_raw_logits():
     )
     assert math.isclose(res.macro_dice, 1.0)
     assert res.false_positive_ribs_count == 0
+
+
+def test_validation_dice_accumulator():
+    """Verify ValidationDiceAccumulator contract with Trainer validation batches."""
+    acc = ValidationDiceAccumulator()
+    # Batch with 2 images, 20 channels, 16x16
+    logits = np.full((2, 20, 16, 16), -5.0, dtype=np.float32)
+    masks = np.zeros((2, 20, 16, 16), dtype=np.float32)
+    valid = np.zeros((2, 20), dtype=bool)
+
+    # Img 0: Rib R1 (channel 0) perfect match
+    logits[0, 0, 2:8, 2:8] = 5.0
+    masks[0, 0, 2:8, 2:8] = 1.0
+    valid[0, 0] = True
+
+    # Img 1: Rib R2 (channel 1) empty prediction (miss)
+    masks[1, 1, 2:8, 2:8] = 1.0
+    valid[1, 1] = True
+
+    batch = {"masks": masks, "valid_channels": valid}
+    acc.update(logits, batch)
+    result = acc.compute()
+    assert "macro_dice" in result
+    # Img 0 Dice = 1.0, Img 1 Dice = 0.0 -> Mean = 0.50
+    assert math.isclose(result["macro_dice"], 0.50)

@@ -541,3 +541,42 @@ def test_exact_resume_rejects_persistent_workers(config, tmp_path):
     )
     with pytest.raises(ValueError):
         trainer.fit(loader, [batch()], end_epoch=1)
+
+
+def test_train_s0_smoke_test_end_to_end(tmp_path):
+    import sys
+
+    root_dir = str(Path(__file__).resolve().parents[1])
+    if root_dir not in sys.path:
+        sys.path.insert(0, root_dir)
+
+    from scripts.train_s0 import run_training
+
+    runs_root = tmp_path / "runs"
+    test_args = [
+        "train_s0.py",
+        "--config",
+        str(Path(__file__).resolve().parents[1] / "configs/segmentation/s0.yaml"),
+        "--smoke-test",
+        "--output-dir",
+        str(runs_root),
+        "--max-epochs",
+        "1",
+    ]
+    old_argv = sys.argv
+    try:
+        sys.argv = test_args
+        ret = run_training()
+        assert ret == 0
+    finally:
+        sys.argv = old_argv
+
+    runs = [d for d in runs_root.iterdir() if d.is_dir()]
+    assert len(runs) == 1
+    run_dir = runs[0]
+    assert (run_dir / "best.pt").exists()
+    assert (run_dir / "last.pt").exists()
+    assert (run_dir / "resolved_config.yaml").exists()
+    assert (run_dir / "run_metadata.json").exists()
+    assert (run_dir / "training_history.csv").exists()
+    assert (run_dir / "train.log").exists()

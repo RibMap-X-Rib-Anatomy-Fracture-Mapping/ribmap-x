@@ -1,0 +1,147 @@
+HƯỚNG DẪN SỬ DỤNG GPU TỪTÀI NGUYÊN HPC-UIT
+(Hệ thống HPC – Trường Đại học Công nghệ Thông tin, ĐHQG-HCM)
+Phiên bản biên tập theo hướng dẫn người dùng cuốiDành cho giảng viên, nhà nghiên cứu được cấp quyền sử dụng GPU phục vụ giảng dạy,  nghiên cứu khoa học
+Mục tiêu của hệ thống: cung cấp tài nguyên GPU dùng chung cho các Thầy/Cô tại UIT có nhu cầu chạy thí nghiệm, huấn luyện mô hình và xử lý dữ liệu phục vụ giảng dạy, nghiên cứu khoa học. Do đây là hạ tầng dùng chung, việc phân bổ tài nguyên được thực hiện theo nguyên tắc công bằng, minh bạch và tối ưu hiệu quả sử dụng. Thông tin tổng hợp về việc dùng và mức độ sử dụng tài nguyên sẽ được ban quản trị hệ thống công khai để phục vụ điều phối, theo dõi, báo cáo và tối ưu vận hành.
+—
+1. Tổng quan sử dụng hệ thống
+Tài nguyên GPU từ hệ thống tính toán hiệu năng cao của UIT được quản lý tập trung bằng Slurm Workload Manager. Người dùng không cần truy cập trực tiếp vào các node GPU để chạy workload; thay vào đó, người dùng chuẩn bị mã nguồn, dữ liệu và gửi job thông qua Slurm để hệ thống xếp hàng, cấp phát tài nguyên và theo dõi quá trình thực thi.
+Hệ thống phục vụ ưu tiên cho các nhu cầu nghiên cứu khoa học, phát triển mô hình AI/ML, thử nghiệm thuật toán và xử lý dữ liệu quy mô vừa đến lớn có sử dụng GPU, các yêu cầu khác liên quan đến tài nguyên không dùng GPU không phải là đối tượng phục vụ của hệ thống này. 
+Tài nguyên GPU được chia thành nhiều mức (small, normal, large) để phù hợp với các nhu cầu khác nhau.
+Người dùng nên chọn đúng loại instance phù hợp thay vì luôn chọn cấu hình lớn nhất, nhằm giảm thời gian chờ và tăng hiệu quả dùng chung của hệ thống.
+2. Truy cập hệ thống
+Trước khi sử dụng GPU, người dùng cần bảo đảm có thể truy cập vào hệ thống từ mạng UIT hoặc thông qua VPN của trường. Sau khi kết nối thành công, người dùng sử dụng tài khoản chứng thực được cấp để đăng nhập vào máy chủ login của hệ thống.
+Lưu ý quan trọng:
+Thầy Cô có nhu cầu sử dụng hệ thống cần phải đăng ký theo form sau để được ban quản trị add vào hệ thống (việc đăng ký này chỉ thực hiện một lần duy nhất). 
+Tài khoản sử dụng là tài khoản chứng thực, do đó Thầy/Cô chịu trách nhiệm về việc sử dụng tài nguyên. Các thống kê báo cáo về việc sử dụng và mức độ tài nguyên sử dụng sẽ thống kê trên tài khoản được cấp và là cơ sở để đánh giá mức độ hiệu quả. Các thống kê này sẽ được công bố công khai khi cần giải trình tính hiệu quả với BGH và phòng ban liên quan.
+2.1. Kết nối mạng và VPN
+Khi Thầy/Cô ở ngoài mạng trường: cần kết nối VPN của Trường Đại học Công nghệ Thông tin (UIT) trước khi đăng nhập.
+Trong mạng trường: có thể truy cập trực tiếp sử dụng SSH mà không cần VPN.
+2.2. Đăng nhập SSH
+Sử dụng lệnh sau để đăng nhập vào hệ thống:
+ssh <username>@hpc.uit.edu.vn
+Trong đó: <username> là tài khoản chứng thực được cấp cho người dùng.
+Lưu ý quan trọng: không thực hiện tính toán trực tiếp trên máy chủ đăng nhập (hpc.uit.edu.vn). Mọi tác vụ CPU/GPU phải được gửi thông qua Slurm để hệ thống cấp phát tài nguyên phù hợp.
+3. Chọn loại tài nguyên GPU phù hợp
+Phần này là nội dung quan trọng nhất đối với người dùng cuối. Mỗi job chỉ cần sử dụng đúng mức tài nguyên cần thiết. Chọn đúng profile sẽ giúp job được xếp lịch nhanh hơn, giảm thời gian chờ và tăng hiệu quả dùng chung của hệ thống.
+Lưu ý quan trọng:
+Ba cấu hình dưới đây (small, normal, large) là cấu hình tối đa của tai nguyên tương ứng của mỗi loại. Thầy/Cô có thể sử dụng ít hơn ngưỡng tối đa này, việc hiệu chỉnh có thể thực hiện trong các tham số của file bash theo hướng dẫn phía dưới.
+Hình 1. Sơ đồ lựa chọn loại GPU phù hợp
+3.1. Các loại instance hiện hỗ trợ
+Partition
+MIG profile
+VRAM / job
+CPU / job
+RAM / job
+Thời gian / job
+Phù hợp với
+small
+1g.18gb
+<20Gb
+12 CPU
+40 GB
+Tối đa 3 ngày
+debug, inference nhỏ, mô hình nhẹ
+normal
+2g.35gb
+20-40GB
+16 CPU
+72 GB
+Tối đa 3 ngày
+lựa chọn mặc định cho đa số nghiên cứu
+large
+3g.71gb
+40-80 GB
+24 CPU
+112 GB
+Tối đa 3 ngày
+mô hình lớn, workload vượt 35 GB
+3.2. Khuyến nghị lựa chọn
+Nếu workload nhỏ, chủ yếu dùng để debug, inference hoặc thử nghiệm nhanh: chọn small.
+Đối với hầu hết đồ án, luận văn, thesis và các workload nghiên cứu AI/ML thông thường: bắt đầu với normal. Đây là lựa chọn mặc định được khuyến nghị.
+Chỉ chọn large khi mô hình thực sự không thể chạy với normal do thiếu VRAM hoặc khi đã kiểm chứng nhu cầu tài nguyên lớn hơn 35 GB.
+Nguyên tắc chung: chọn profile nhỏ nhất nhưng vẫn đủ cho workload.
+Khuyến nghị thực tế: nếu chưa chắc workload cần bao nhiêu VRAM, hãy bắt đầu với partition normal. Sau khi chạy thử và theo dõi bằng nvidia-smi, chỉ chuyển sang large khi thật sự cần thiết.
+4. Thư mục làm việc và lưu trữ
+Người dùng được cấp nhiều khu vực lưu trữ với mục đích sử dụng khác nhau. Việc sử dụng đúng nơi lưu trữ sẽ giúp hệ thống ổn định hơn và tránh bị khóa quyền chạy job do vượt giới hạn dung lượng tại thư mục Home.
+Hình 3. Sơ đồ các khu vực lưu trữ
+Khu vực
+Đường dẫn ví dụ (user: hpc)
+Mục đích sử dụng
+Giới hạn / Quy định
+Home
+/home/hpc
+Cấu hình và môi trường cá nhân
+Tối đa 10 GB; vượt quá 10 GB sẽ bị khóa quyền chạy job
+Datastore
+/datastore/hpc
+Thư mục làm việc chính: dataset, code, models, checkpoints, logs, virtual envs
+Sử dụng theo quota/chính sách được cấp
+Shared Data
+/shared/
+Dữ liệu dùng chung do Admin cung cấp (mount từ NFS /raid)
+Chỉ có quyền đọc (read-only)
+Lưu ý: Thư mục sau đây sử dụng cho việc lưu trữ các Dataset dùng chung cho tất cả các nhóm nghiên cứu, do đó các nhóm có nhu cầu đẩy dữ liệu lên thư mục này vui lòng email về BQT để được thêm vào thư mục dùng chung sau:  /shared/Dataset
+5. Thiết lập kỹ thuật khi gửi job
+Sau khi đã kết nối thành công và chọn được loại tài nguyên phù hợp, người dùng chuẩn bị file job script (.sh) để gửi lên Slurm. Mỗi partition có một account, giới hạn CPU/RAM riêng và một cấu hình GRES tương ứng.
+Một số quy định:
+Số job được gửi lên hàng đợi (Submitted/Pending): tối đa 50 Job/User
+Mỗi account được chạy song song tối đa 3 job. Trong đó, thời gian giãn cách giữa 2 lần submit là job là 1h. 
+Một job chạy thời gian tối đa 3 ngày.
+5.1. Mẫu script cho partition small
+#!/bin/bash#SBATCH --job-name=mig_small#SBATCH --output=logs/small_%j.out#SBATCH --error=logs/small_%j.err#SBATCH --account=uit#SBATCH --partition=small#SBATCH --ntasks=1#SBATCH --cpus-per-task=4      # Tối đa 12 CPU#SBATCH --mem=4G               # Tối đa 40 GB RAM#SBATCH --time=01:00:00        # Tối đa 3 ngày (72:00:00)#SBATCH --gres=gpu:1g.18gb:1mkdir -p logsnvidia-smi# source /datastore/$USER/venv/bin/activate# python3 /datastore/$USER/projects/train.py
+5.2. Mẫu script cho partition normal
+#!/bin/bash#SBATCH --job-name=mig_normal#SBATCH --output=logs/normal_%j.out#SBATCH --error=logs/normal_%j.err#SBATCH --account=uit#SBATCH --partition=normal#SBATCH --ntasks=1#SBATCH --cpus-per-task=4      # Tối đa 16 CPU#SBATCH --mem=4G               # Tối đa 72 GB RAM#SBATCH --time=01:00:00        # Tối đa 3 ngày (72:00:00)#SBATCH --gres=gpu:2g.35gb:1mkdir -p logsnvidia-smi# source /datastore/$USER/venv/bin/activate# python3 /datastore/$USER/projects/train.py
+5.3. Mẫu script cho partition large
+#!/bin/bash#SBATCH --job-name=mig_large#SBATCH --output=logs/large_%j.out#SBATCH --error=logs/large_%j.err#SBATCH --account=uit#SBATCH --partition=large#SBATCH --ntasks=1#SBATCH --cpus-per-task=4      # Tối đa 24 CPU#SBATCH --mem=4G               # Tối đa 112 GB RAM#SBATCH --time=01:00:00        # Tối đa 3 ngày (72:00:00)#SBATCH --gres=gpu:3g.71gb:1mkdir -p logsnvidia-smi# source /datastore/$USER/venv/bin/activate# python3 /datastore/$USER/projects/train.py
+6. Quy trình sử dụng đề xuất
+Hình 4. Quy trình 5 bước thực thi job
+Bước 1 – Chọn tài nguyên: xác định VRAM cần thiết và chọn partition small, normal hoặc large.
+Bước 2 – Chuẩn bị file script: khai báo đúng --partition, --account và --gres trong file .sh; lưu code và dữ liệu tại /datastore/<username>.
+Bước 3 – Gửi job: sử dụng lệnh sbatch <ten_file_script>.sh.
+Bước 4 – Theo dõi job: kiểm tra trạng thái bằng squeue -u $USER hoặc xem chi tiết bằng scontrol show job <JOB_ID>.
+Bước 5 – Đọc kết quả: kiểm tra file .out và .err trong thư mục logs/ để xem log, lỗi và kết quả thực thi.
+7. Các lệnh Slurm thường dùng
+Lệnh
+Chức năng
+sbatch <script_name>.sh
+Gửi job tính toán vào hàng đợi Slurm
+squeue -u $USER
+Xem danh sách các job đang chạy hoặc đang chờ của bản thân
+sinfo
+Kiểm tra trạng thái các partition và node tính toán
+scancel <JOB_ID>
+Hủy một job đang chạy hoặc đang chờ
+scontrol show job <JOB_ID>
+Xem thông tin chi tiết của một job
+sacct -j <JOB_ID>
+Xem lịch sử sử dụng tài nguyên của job đã hoàn thành
+sacctmgr show user $USER withassoc
+Kiểm tra account/QOS được cấp cho tài khoản
+8. Nguyên tắc và lưu ý quan trọng
+Không chạy workload GPU trực tiếp trên máy chủ đăng nhập (login node).
+Tuân thủ giới hạn CPU, RAM và số GPU MIG theo partition được cấp; job khai báo vượt giới hạn có thể bị Slurm từ chối.
+Khai báo chính xác loại GRES tương ứng với partition đã chọn.
+Thường xuyên theo dõi và dọn dẹp thư mục /home/<username> để bảo đảm luôn dưới 15 GB.
+Nếu workload chưa rõ nhu cầu tài nguyên, nên bắt đầu với normal trước khi thử large.
+Các dữ liệu lớn, model, checkpoint và file log nên lưu ở /datastore/<username> thay vì thư mục Home.
+Kiểm tra log và mức sử dụng tài nguyên sau job để điều chỉnh CPU/RAM/time cho lần chạy tiếp theo.
+9. Tóm tắt lựa chọn nhanh
+Nhu cầu
+Nên chọn
+Khai báo Slurm
+Ghi chú
+Debug, inference nhỏ, mô hình nhẹ
+small
+--partition=small--account=uit--gres=gpu:1g.18gb:1
+Phù hợp thử nghiệm nhanh
+Đa số workload nghiên cứu AI/ML
+normal
+--partition=normal--account=uit--gres=gpu:2g.35gb:1
+Lựa chọn mặc định khuyến nghị
+Mô hình lớn hoặc job vượt 35 GB VRAM
+large
+--partition=large--account=uit--gres=gpu:3g.71gb:1
+Chỉ dùng khi thật sự cần
+MỘT SỐ LƯU Ý QUAN TRỌNG:
+Dữ liệu quan trọng các Thầy Cô vui lòng tự backup - trong trường hợp bất khả kháng với storage trên máy thì Trường cũng như BQT không chịu trách nhiệm với dữ liệu sử dụng trên hệ thống này.
+Các Thầy Cô chịu trách nhiệm về nội dung, tính hợp pháp, bản quyền, … liên quan đến dữ liệu mà thầy cô lưu trữ và sử dụng trên hệ thống, 
