@@ -16,9 +16,59 @@ echo "======================================================================"
 echo "         RibMap-X — UIT HPC Environment Setup (vixray)"
 echo "======================================================================"
 
-# 1. Resolve workspace paths dynamically from current script location
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+# 1. Resolve workspace paths dynamically
+PROJECT_DIR=""
+
+# Check if SLURM_SUBMIT_DIR is set
+if [ -n "${SLURM_SUBMIT_DIR:-}" ]; then
+    if [ -f "${SLURM_SUBMIT_DIR}/pyproject.toml" ]; then
+        PROJECT_DIR="${SLURM_SUBMIT_DIR}"
+    elif [ -f "${SLURM_SUBMIT_DIR}/ribmap-x/pyproject.toml" ]; then
+        PROJECT_DIR="${SLURM_SUBMIT_DIR}/ribmap-x"
+    elif [ -f "${SLURM_SUBMIT_DIR}/../pyproject.toml" ]; then
+        PROJECT_DIR="$(cd "${SLURM_SUBMIT_DIR}/.." && pwd)"
+    fi
+fi
+
+# Check current working directory
+if [ -z "${PROJECT_DIR}" ]; then
+    if [ -f "pyproject.toml" ]; then
+        PROJECT_DIR="$(pwd)"
+    elif [ -f "ribmap-x/pyproject.toml" ]; then
+        PROJECT_DIR="$(pwd)/ribmap-x"
+    fi
+fi
+
+# Check BASH_SOURCE if not spooled
+if [ -z "${PROJECT_DIR}" ]; then
+    SCRIPT_PATH="${BASH_SOURCE[0]}"
+    if [[ "${SCRIPT_PATH}" != *"/spool/"* ]]; then
+        CANDIDATE="$(cd "$(dirname "${SCRIPT_PATH}")/.." && pwd)"
+        if [ -f "${CANDIDATE}/pyproject.toml" ]; then
+            PROJECT_DIR="${CANDIDATE}"
+        fi
+    fi
+fi
+
+# Fallback: search common datastore locations for vixray
+if [ -z "${PROJECT_DIR}" ]; then
+    for candidate in \
+        "/datastore/${USER}/vixray/ribmap-x" \
+        "/datastore/${USER}/ribmap-x" \
+        "/datastore"/*/vixray/ribmap-x \
+        "${HOME}/vixray/ribmap-x"; do
+        if [ -f "${candidate}/pyproject.toml" ]; then
+            PROJECT_DIR="${candidate}"
+            break
+        fi
+    done
+fi
+
+if [ -z "${PROJECT_DIR}" ] || [ ! -f "${PROJECT_DIR}/pyproject.toml" ]; then
+    echo "ERROR: Unable to locate RibMap-X project root containing pyproject.toml."
+    exit 1
+fi
+
 PARENT_DIR="$(cd "${PROJECT_DIR}/.." && pwd)"
 
 # Identify vixray workspace root
