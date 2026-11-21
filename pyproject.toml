@@ -12,6 +12,10 @@ dependencies = [
     "numpy>=1.26",
     "scipy>=1.11",
     "pillow>=10.0",
+    "torch>=2.2",
+    "PyYAML>=6,<7",
+    "opencv-python-headless>=4.9",
+    "pydicom>=3.0.2,<4",
 ]
 
 [tool.pyright]
