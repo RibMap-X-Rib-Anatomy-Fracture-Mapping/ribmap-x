@@ -94,7 +94,7 @@ metric. Split guards do not replace Task 1's frozen-manifest/ID-leakage checks.
 Task 4 calls `seed_everything(seed)` **before** constructing the model/loaders,
 then `Trainer(model, config, seed=seed, device=..., run_dir=...,
 metric_factory=..., metadata=...)` and `fit(train_loader, val_loader)`.
-Run separately for all locked seeds: **42, 123, 2026**.
+Run for locked seed: **42** (Protocol v1.1 locks single seed 42 for primary S0/S1 benchmark; legacy v1.0 initially defined 42, 123, 2026).
 Task 4 still owns the entrypoint, dataset/split hashes, resolved config, run ID,
 Git/software provenance, logs and controlled release. These modules do not
 implement or bypass the other members' dataloader/evaluation/pipeline tasks.
@@ -138,7 +138,7 @@ Local-only smoke evidence remains in the original working copy; generated
 artifacts and checkpoints are not part of this source-code transfer.
 
 **Not verified here:** CUDA AMP on a GPU, real VinDr-RibCXR training, full
-three-seed 100-epoch experiments, Task 1/3/4 integration or final holdout scores.
+100-epoch experiments, Task 1/3/4 integration or final holdout scores.
 Synthetic scores are not research results. The spreadsheet, locked protocol and
 experiment configuration are unchanged; no code or weights were pushed.
 
