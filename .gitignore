@@ -10,10 +10,7 @@
 /outputs/
 /artifacts/
 /runs/
-# /experiments/runs/ is tracked selectively:
-# Checkpoints (*.pt) and execution logs (*.log) are strictly ignored globally.
-# Specific whitelists for configs, metadata, CSVs, and JSON evaluations are placed below.
-/experiments/runs/SMOKE*
+/experiments/runs/
 /wandb/
 /mlruns/
 /lightning_logs/
@@ -44,12 +41,6 @@
 *.pickle
 *.rle
 
-# Whitelist experiment metadata, config, history, and prediction evaluation outputs
-!/experiments/README.md
-!/experiments/runs/**/*.yaml
-!/experiments/runs/**/*.yml
-!/experiments/runs/**/*.json
-!/experiments/runs/**/*.csv
 
 # Raster images are blocked by default: could be medical images or embedded labels.
 # Whitelist specific, reviewed non-patient assets later if truly needed.
