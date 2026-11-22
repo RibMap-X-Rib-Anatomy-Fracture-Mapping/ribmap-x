@@ -1,4 +1,4 @@
-﻿# Task 1 — Handoff Data Processing
+# Task 1 — Handoff Data Processing
 
 Ngày bàn giao: 2026-11-19. Protocol: v1.0. Phạm vi: triển khai và kiểm tra có giới hạn; chưa huấn luyện S0, chưa đánh giá holdout.
 
