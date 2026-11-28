@@ -48,6 +48,7 @@ import http.client
 import json
 import sys
 import time
+import traceback
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -1128,4 +1129,18 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except BaseException as exc:
+        if not isinstance(exc, (SystemExit, KeyboardInterrupt)):
+            tb = traceback.format_exc()
+            print(
+                f"[FATAL] render_drr_dataset.py unhandled exception:\n{tb}",
+                flush=True,
+            )
+            print(
+                f"[FATAL] render_drr_dataset.py unhandled exception:\n{tb}",
+                file=sys.stderr,
+                flush=True,
+            )
+        raise
