@@ -1,34 +1,32 @@
 #!/bin/bash
 # ==============================================================================
-# Slurm / Cloud Batch Script: RibMap-X Task 2 Bulk PA DRR Rendering
+# Slurm / Cloud Batch Script: RibMap-X Task 2 Bulk PA DRR Rendering (1-Command)
 # Default (Method 3 / Phuong an 3): DATA_MODE=stream_tmp
+#   - Auto-activates Python/Conda/venv and installs missing DRR deps (nibabel, -e .).
 #   - Stages ONLY ~580 MiB ribseg_v2.zip + errata CSV into compute-node local temp
 #     ($SLURM_TMPDIR or /tmp) for the active Slurm job.
+#   - Runs a ~1s synthetic CUDA-vs-CPU parity self-check on GPU before bulk work.
 #   - Streams each RibFrac CT on demand into RAM via Hugging Face / Zenodo HTTP Range
 #     and frees it immediately after rendering (0 GB raw CTs on shared /datastore/).
-#   - Writes ~215 MB PA DRRs (512x512 16-bit PNG + 20-ch .npz) to DRR_OUTPUT_DIR,
-#     or packs a single ~215 MB .tar.gz if EPHEMERAL_OUTPUT=1 + DRR_ARCHIVE_OUT is set.
-#   - Emits a structured JSON telemetry report in ${QA_DIR}/hpc_run_report*.json.
-#   - Automatically wipes compute-node temp on EXIT/INT/TERM via trap.
+#   - Saves resumable DRRs (~215 MB) to DRR_OUTPUT_DIR, verifies SHA-256 checksums,
+#     packs a single DRR archive (.tar.gz), emits RUN_SUMMARY.md + hpc_run_report.json
+#     + review_for_ai.tar.gz, and wipes compute-node temp on EXIT/INT/TERM.
 #
 # UIT-HPC Compliance:
-#   - Max 3 concurrent jobs per account: use `--array=0-2` (3 shards) or 1 single job.
+#   - Max 3 concurrent jobs per account: use 1 single job or `--array=0-2`.
 #   - Never stores 78 GB raw CTs in /home or /datastore/.
 #
-# Usage on UIT HPC:
-#   # 1. Recommended default (Method 3: stream CTs + node temp labels -> ~215 MB DRRs):
+# Usage on UIT HPC (single command):
 #   sbatch scripts/run_hpc_drr.sh
 #
-#   # 2. Parallel 3-shard Slurm Array job (complies with UIT-HPC max 3 concurrent jobs):
+# Optional overrides:
+#   # Skip .tar.gz packing:
+#   DRR_ARCHIVE_OUT=none sbatch scripts/run_hpc_drr.sh
+#   # Ephemeral DRR dir (only keep single ~215 MB .tar.gz on /datastore/):
+#   EPHEMERAL_OUTPUT=1 sbatch scripts/run_hpc_drr.sh
+#   # Parallel 3-shard Slurm Array (requires existing data/splits/ribseg_ct_v1.json):
 #   sbatch --array=0-2 scripts/run_hpc_drr.sh
 #   bash scripts/run_hpc_drr.sh --merge-only 3
-#
-#   # 3. Single-file archive output (0 persistent unpacked DRR dirs on /datastore/):
-#   EPHEMERAL_OUTPUT=1 DRR_ARCHIVE_OUT=/datastore/$USER/vixray/data/drr_pa_v1.tar.gz \
-#       sbatch scripts/run_hpc_drr.sh
-#
-#   # 4. Optional full-archive node-temp mode (requires >= 90 GB free on node /tmp):
-#   DATA_MODE=stage_tmp sbatch scripts/run_hpc_drr.sh
 # ==============================================================================
 
 #SBATCH --job-name=ribmapx_drr
@@ -39,10 +37,12 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
-#SBATCH --time=06:00:00
+#SBATCH --time=12:00:00
 #SBATCH --gres=gpu:1g.18gb:1
 
 set -euo pipefail
+
+CURRENT_STEP="init"
 
 # ------------------------------------------------------------------------------
 # 1. Robust Project Root Resolution (Slurm-spool-safe)
@@ -100,13 +100,14 @@ cd "${PROJECT_DIR}"
 mkdir -p "${PROJECT_DIR}/logs"
 
 # ------------------------------------------------------------------------------
-# 2. Environment Activation (Active Python / Conda / venv)
+# 2. Environment Activation + Auto-Install Missing DRR Dependencies
 # ------------------------------------------------------------------------------
+CURRENT_STEP="env_setup"
 CONDA_ENV_NAME="${CONDA_ENV:-ribmapx}"
 ENV_ACTIVATED=0
 
 set +e
-if python3 -c "import torch, nibabel, cv2, yaml, PIL" &> /dev/null; then
+if python3 -c "import torch" &> /dev/null; then
     ENV_ACTIVATED=1
 fi
 
@@ -159,10 +160,17 @@ if [ "${ENV_ACTIVATED}" -eq 0 ]; then
 fi
 set -e
 
-if [ "${ENV_ACTIVATED}" -eq 0 ]; then
-    echo "ERROR: Could not activate Python environment with torch, nibabel, cv2, PyYAML." >&2
+if [ "${ENV_ACTIVATED}" -eq 0 ] || ! python3 -c "import torch" &> /dev/null; then
+    echo "ERROR: Could not activate Python environment containing torch." >&2
     exit 1
 fi
+
+if ! python3 -c "import nibabel, cv2, yaml, PIL, ribmapx.drr" &> /dev/null; then
+    echo "[env] Installing missing DRR dependencies (nibabel, editable ribmapx)..."
+    python3 -m pip install -q "nibabel>=5.2" "opencv-python-headless>=4.9" "PyYAML>=6,<7" "pillow>=10"
+    python3 -m pip install -q --no-deps -e "${PROJECT_DIR}"
+fi
+python3 -c "import torch, nibabel, cv2, yaml, PIL, ribmapx.drr"
 
 # ------------------------------------------------------------------------------
 # 3. Configurable Paths, Sharding & Ephemeral Node Temp
@@ -174,8 +182,13 @@ CAMERA_CONFIG="${DRR_CAMERA_CONFIG:-${PROJECT_DIR}/configs/drr/pa_calibrated_v1.
 SPLIT_MANIFEST="${CT_SPLIT_MANIFEST:-${PROJECT_DIR}/data/splits/ribseg_ct_v1.json}"
 CT_MANIFEST="${CT_AUDIT_MANIFEST:-${PROJECT_DIR}/data/processed/ribseg_ct_manifest.json}"
 DEVICE="${DRR_DEVICE:-auto}"
-DRR_ARCHIVE_OUT="${DRR_ARCHIVE_OUT:-}"
 EPHEMERAL_OUTPUT="${EPHEMERAL_OUTPUT:-0}"
+
+if [ -z "${DRR_ARCHIVE_OUT+x}" ]; then
+    DRR_ARCHIVE_OUT="${PARENT_DIR}/data/drr_pa_v1.tar.gz"
+elif [[ "${DRR_ARCHIVE_OUT}" == "none" || "${DRR_ARCHIVE_OUT}" == "NONE" ]]; then
+    DRR_ARCHIVE_OUT=""
+fi
 
 # Legacy STREAM_REMOTE=1 compatibility -> DATA_MODE=stream_tmp
 if [ -n "${DATA_MODE:-}" ]; then
@@ -192,6 +205,38 @@ if [[ "${OUTPUT_DIR}" == /home/* || "${RESOLVED_OUTPUT_DIR}" == /home/* ]]; then
     echo "ERROR: Refusing to write bulk DRR dataset into /home! Set DRR_OUTPUT_DIR under /datastore/." >&2
     exit 1
 fi
+
+write_status_file() {
+    local status_path="$1"
+    local rc="$2"
+    local step_name="$3"
+    python3 - "${status_path}" "${rc}" "${step_name}" <<'PY'
+import datetime
+import json
+import os
+import socket
+import sys
+from pathlib import Path
+
+status_path, rc_str, step_name = sys.argv[1:4]
+rc = int(rc_str)
+status = "SUCCEEDED" if (rc == 0 and step_name == "done") else "FAILED"
+payload = {
+    "status": status,
+    "exit_code": rc,
+    "last_step": step_name,
+    "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+    "slurm_array_task_id": os.environ.get("SLURM_ARRAY_TASK_ID"),
+    "hostname": socket.gethostname(),
+    "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+}
+out = Path(status_path)
+out.parent.mkdir(parents=True, exist_ok=True)
+tmp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
+tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+os.replace(tmp, out)
+PY
+}
 
 # Helper: write structured JSON telemetry report for post-run review
 write_hpc_run_report() {
@@ -361,6 +406,100 @@ print(f"[OK] Wrote structured HPC run report: {out}")
 PY
 }
 
+write_run_summary_and_review_bundle() {
+    local report_path="$1"
+    local qa_dir="$2"
+    local status_file="$3"
+
+    python3 - "${report_path}" "${qa_dir}" "${status_file}" <<'PY'
+import json
+import os
+import shutil
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+report_path = Path(sys.argv[1])
+qa_dir = Path(sys.argv[2])
+status_file = Path(sys.argv[3])
+
+report = json.loads(report_path.read_text(encoding="utf-8"))
+hw = report.get("hardware", {})
+parity = hw.get("gpu_cpu_parity") or {}
+split_audit = report.get("ct_split_audit") or {}
+vindr = split_audit.get("vindr_cross_audit") or {}
+drr = report.get("drr_manifest_summary") or {}
+counts = drr.get("counts") or {}
+overlap = drr.get("overlap_summary") or {}
+arch = drr.get("archive") or {}
+verify = report.get("verification") or {}
+
+lines = [
+    "# RibMap-X Task 2 PA DRR HPC Run Summary",
+    "",
+    f"- **Timestamp (UTC):** `{report.get('timestamp_utc')}`",
+    f"- **Host / Slurm Job:** `{report.get('hostname')}` / job `{report.get('slurm_job_id')}` (shard `{report.get('shard_index')}/{report.get('num_shards')}`)",
+    f"- **Git Commit:** `{report.get('git_commit_sha')}`",
+    f"- **Data Mode:** `{report.get('data_mode')}`",
+    f"- **GPU:** `{hw.get('gpu_name')}` ({hw.get('gpu_vram_gb')} GB VRAM, torch `{hw.get('torch_version')}`, nibabel `{hw.get('nibabel_version')}`)",
+    f"- **CUDA vs CPU Parity:** `cuda_available={parity.get('cuda_available')}`, `max_abs_diff={parity.get('max_abs_diff_cuda_vs_cpu')}`, `det_diff={parity.get('max_abs_diff_cuda_det_vs_cpu')}`, `masks_exact={parity.get('masks_exact_match_cuda')}`",
+    f"- **Node Temp Free MB:** start `{hw.get('node_tmp_free_mb_start')}` -> end `{hw.get('node_tmp_free_mb_end')}` (`{hw.get('node_tmp_root')}`)",
+    f"- **CT Split Core SHA-256:** `{split_audit.get('core_partitions_sha256')}` | **VinDr Cross-Audit:** `checked={vindr.get('checked')}`, `overlaps={len(vindr.get('overlapping_ids') or [])}`",
+    f"- **DRR Counts:** rendered=`{counts.get('total_rendered')}`, valid=`{counts.get('valid')}` (train=`{counts.get('train_valid')}`, val=`{counts.get('val_valid')}`), excluded=`{counts.get('excluded')}`, skipped_ct_qa=`{drr.get('skipped_ct_qa_count')}`",
+    f"- **Overlap Stats:** mean=`{overlap.get('mean_overlap_pixels')}` px (`{overlap.get('mean_overlap_fraction')}`), min=`{overlap.get('min_overlap_pixels')}` px",
+    f"- **Throughput & Size:** total=`{drr.get('total_exported_mb')}` MB, elapsed=`{drr.get('elapsed_seconds')}` s, mean=`{drr.get('mean_render_sec_per_ct')}` s/CT",
+    f"- **Verification:** `status={verify.get('status')}`, `split_manifest_verified={verify.get('split_manifest_verified')}`, `file_checksums_verified={verify.get('file_checksums_verified')}`",
+]
+if arch:
+    lines.append(
+        f"- **Packed Archive:** `{arch.get('archive_path')}` ({arch.get('archive_size_mb')} MB, sha256=`{arch.get('archive_sha256')}`)"
+    )
+
+summary_md = "\n".join(lines) + "\n"
+summary_path = qa_dir / "RUN_SUMMARY.md"
+tmp_md = summary_path.with_name(f".{summary_path.name}.{os.getpid()}.tmp")
+tmp_md.write_text(summary_md, encoding="utf-8")
+os.replace(tmp_md, summary_path)
+
+print("======================================================================")
+print(summary_md, end="")
+print("======================================================================")
+
+bundle_path = qa_dir / "review_for_ai.tar.gz"
+bundle_tmp = qa_dir / f".review_for_ai.tar.gz.{os.getpid()}.tmp"
+with tempfile.TemporaryDirectory(dir=qa_dir) as tmp_stage:
+    stage = Path(tmp_stage)
+    for pattern in (
+        "hpc_run_report*.json",
+        "hpc_run_status*.json",
+        "drr_qa_summary*.json",
+        "RUN_SUMMARY.md",
+        "*_EXCLUDED_drr_qa.png",
+    ):
+        for f in sorted(qa_dir.glob(pattern)):
+            if f.is_file():
+                shutil.copy2(f, stage / f.name)
+    if status_file.is_file():
+        shutil.copy2(status_file, stage / status_file.name)
+    valid_pngs = [
+        p
+        for p in sorted(qa_dir.glob("*_drr_qa.png"))
+        if "_EXCLUDED_" not in p.name and p.is_file()
+    ]
+    for p in valid_pngs[:5]:
+        shutil.copy2(p, stage / p.name)
+    with tarfile.open(bundle_tmp, "w:gz") as tf:
+        for item in sorted(stage.iterdir()):
+            tf.add(item, arcname=item.name)
+os.replace(bundle_tmp, bundle_path)
+print(
+    f"[OK] Packed lightweight review bundle: {bundle_path} "
+    f"({round(bundle_path.stat().st_size / (1024 * 1024), 2)} MB)"
+)
+PY
+}
+
 # Optional --merge-only <num_shards> mode
 if [[ "${1:-}" == "--merge-only" ]]; then
     MERGE_N="${2:?Provide total shard count, e.g.: bash scripts/run_hpc_drr.sh --merge-only 3}"
@@ -391,6 +530,7 @@ if [[ "${1:-}" == "--merge-only" ]]; then
         mv -f "${DRR_ARCHIVE_OUT}.tmp" "${DRR_ARCHIVE_OUT}"
         echo "[OK] Packed merged DRR dataset archive: ${DRR_ARCHIVE_OUT}"
     fi
+    write_status_file "${QA_DIR}/hpc_run_status_merged.json" 0 "done"
     write_hpc_run_report \
         "${QA_DIR}/hpc_run_report_merged.json" \
         "${OUTPUT_DIR}/drr_manifest.json" \
@@ -403,6 +543,10 @@ if [[ "${1:-}" == "--merge-only" ]]; then
         "" \
         0 \
         "${MERGE_N}"
+    write_run_summary_and_review_bundle \
+        "${QA_DIR}/hpc_run_report_merged.json" \
+        "${QA_DIR}" \
+        "${QA_DIR}/hpc_run_status_merged.json"
     exit 0
 fi
 
@@ -424,12 +568,23 @@ if [[ "${EPHEMERAL_OUTPUT}" == "1" ]]; then
     fi
 fi
 
-# Ephemeral compute-node temp directory + guaranteed cleanup trap
+# Ephemeral compute-node temp directory + guaranteed status & cleanup trap
 NODE_TMP_ROOT="${SLURM_TMPDIR:-${TMPDIR:-/tmp}}"
 JOB_TMP="${NODE_TMP_ROOT}/ribmapx_drr_${USER:-user}_${SLURM_JOB_ID:-$$}_${SHARD_INDEX}"
+if [ "${NUM_SHARDS}" -eq 1 ]; then
+    STATUS_FILE="${QA_DIR}/hpc_run_status.json"
+else
+    STATUS_FILE="$(printf "%s/hpc_run_status_shard%03dof%03d.json" "${QA_DIR}" "${SHARD_INDEX}" "${NUM_SHARDS}")"
+fi
 
 cleanup() {
+    local rc=$?
+    trap - EXIT INT TERM
+    if [ "${rc}" -ne 0 ] || [ "${CURRENT_STEP}" != "done" ]; then
+        write_status_file "${STATUS_FILE}" "${rc}" "${CURRENT_STEP}" || true
+    fi
     bash "${PROJECT_DIR}/scripts/stage_hpc_dataset_tmp.sh" --mode cleanup --dest "${JOB_TMP}" || true
+    exit "${rc}"
 }
 trap cleanup EXIT INT TERM
 
@@ -449,6 +604,7 @@ echo " Node temp:     ${JOB_TMP}"
 echo " Camera config: ${CAMERA_CONFIG}"
 echo " Split file:    ${SPLIT_MANIFEST}"
 echo " Output dir:    ${ACTIVE_OUTPUT_DIR}"
+echo " Archive out:   ${DRR_ARCHIVE_OUT:-<disabled>}"
 echo " Shard:         ${SHARD_INDEX} / ${NUM_SHARDS}"
 echo " Device:        ${DEVICE}"
 echo "======================================================================"
@@ -466,6 +622,7 @@ mkdir -p "${ACTIVE_OUTPUT_DIR}" "${QA_DIR}" "${JOB_TMP}/raw"
 TMP_FREE_MB_START="$(df -Pm "${NODE_TMP_ROOT}" | awk 'NR==2 {print $4}' || true)"
 
 # Fast (~1s) synthetic CUDA-vs-CPU parity verification when running on GPU
+CURRENT_STEP="gpu_parity"
 PARITY_JSON="${JOB_TMP}/gpu_parity.json"
 python3 - "${PARITY_JSON}" <<'PY'
 import json
@@ -575,6 +732,7 @@ ensure_ct_split_manifest() {
         echo "  python3 scripts/inspect_ribseg.py --remote --seg-source ${seg_zip} --qa-samples 0 --split-out ${SPLIT_MANIFEST} --manifest-out ${CT_MANIFEST}" >&2
         exit 1
     fi
+    CURRENT_STEP="ensure_split"
     echo "Split manifest ${SPLIT_MANIFEST} missing; generating deterministically from remote CT metadata + ${seg_zip}..."
     mkdir -p "$(dirname "${SPLIT_MANIFEST}")" "$(dirname "${CT_MANIFEST}")"
     local inspect_args=(
@@ -634,6 +792,7 @@ COMMON_ARGS=(
 
 case "${MODE_SELECTED}" in
     stream_tmp)
+        CURRENT_STEP="stage_labels_tmp"
         echo "[Method 3] Staging ~580 MiB RibSeg v2 labels into node temp (${JOB_TMP}/raw) & streaming CTs via API..."
         bash "${PROJECT_DIR}/scripts/stage_hpc_dataset_tmp.sh" \
             --mode ribseg-labels \
@@ -649,6 +808,7 @@ case "${MODE_SELECTED}" in
         if [ -f "${ERRATA_CSV}" ]; then
             EXTRA_ARGS+=(--author-errata-csv "${ERRATA_CSV}")
         fi
+        CURRENT_STEP="render_drr"
         python3 "${PROJECT_DIR}/scripts/render_drr_dataset.py" \
             --remote \
             --seg-source "${SEG_ZIP}" \
@@ -656,6 +816,7 @@ case "${MODE_SELECTED}" in
             "${COMMON_ARGS[@]}"
         ;;
     stage_tmp)
+        CURRENT_STEP="stage_labels_tmp"
         echo "[stage_tmp] Staging full RibFrac + RibSeg v2 (~78 GB) into node temp (${JOB_TMP}/raw)..."
         bash "${PROJECT_DIR}/scripts/stage_hpc_dataset_tmp.sh" \
             --mode ribseg-full \
@@ -677,6 +838,7 @@ case "${MODE_SELECTED}" in
         if [ -f "${ERRATA_CSV}" ]; then
             EXTRA_ARGS+=(--author-errata-csv "${ERRATA_CSV}")
         fi
+        CURRENT_STEP="render_drr"
         python3 "${PROJECT_DIR}/scripts/render_drr_dataset.py" \
             --ct-source "${CT_ZIPS[@]}" \
             --seg-source "${SEG_ZIP}" \
@@ -684,6 +846,7 @@ case "${MODE_SELECTED}" in
             "${COMMON_ARGS[@]}"
         ;;
     local_datastore)
+        CURRENT_STEP="ensure_split"
         if [ ! -f "${SPLIT_MANIFEST}" ]; then
             echo "ERROR: Frozen CT split manifest not found: ${SPLIT_MANIFEST}" >&2
             exit 1
@@ -712,6 +875,7 @@ case "${MODE_SELECTED}" in
         if [ -f "${ERRATA_CSV}" ]; then
             EXTRA_ARGS+=(--author-errata-csv "${ERRATA_CSV}")
         fi
+        CURRENT_STEP="render_drr"
         python3 "${PROJECT_DIR}/scripts/render_drr_dataset.py" \
             --ct-source "${CT_ZIPS[@]}" \
             --seg-source "${SEG_ZIP}" \
@@ -725,11 +889,12 @@ case "${MODE_SELECTED}" in
 esac
 
 # ------------------------------------------------------------------------------
-# 5. Final Read-Only Manifest, Checksums, Tarball Packing & Structured Report
+# 5. Final Verification, Tarball Packing, Structured Report & Review Bundle
 # ------------------------------------------------------------------------------
 TMP_FREE_MB_END="$(df -Pm "${NODE_TMP_ROOT}" | awk 'NR==2 {print $4}' || true)"
 
 if [ "${NUM_SHARDS}" -eq 1 ]; then
+    CURRENT_STEP="verify_checksums"
     MANIFEST_TO_REPORT="${ACTIVE_OUTPUT_DIR}/drr_manifest.json"
     echo "Verifying final DRR manifest, anti-leakage & SHA-256 file checksums..."
     VERIFY_JSON="$(python3 "${PROJECT_DIR}/scripts/render_drr_dataset.py" \
@@ -739,6 +904,7 @@ if [ "${NUM_SHARDS}" -eq 1 ]; then
     echo "${VERIFY_JSON}"
 
     if [ -n "${DRR_ARCHIVE_OUT}" ]; then
+        CURRENT_STEP="pack_archive"
         mkdir -p "$(dirname "${DRR_ARCHIVE_OUT}")"
         tar -czf "${DRR_ARCHIVE_OUT}.tmp" -C "${ACTIVE_OUTPUT_DIR}" .
         mv -f "${DRR_ARCHIVE_OUT}.tmp" "${DRR_ARCHIVE_OUT}"
@@ -750,6 +916,8 @@ if [ "${NUM_SHARDS}" -eq 1 ]; then
         MANIFEST_TO_REPORT="${QA_DIR}/drr_manifest_copy.json"
     fi
 
+    CURRENT_STEP="write_report"
+    write_status_file "${STATUS_FILE}" 0 "done"
     write_hpc_run_report \
         "${QA_DIR}/hpc_run_report.json" \
         "${MANIFEST_TO_REPORT}" \
@@ -762,9 +930,15 @@ if [ "${NUM_SHARDS}" -eq 1 ]; then
         "${TMP_FREE_MB_END}" \
         "${SHARD_INDEX}" \
         "${NUM_SHARDS}"
+    write_run_summary_and_review_bundle \
+        "${QA_DIR}/hpc_run_report.json" \
+        "${QA_DIR}" \
+        "${STATUS_FILE}"
 else
+    CURRENT_STEP="write_report"
     SHARD_MANIFEST="$(printf "%s/drr_manifest_shard%03dof%03d.json" "${ACTIVE_OUTPUT_DIR}" "${SHARD_INDEX}" "${NUM_SHARDS}")"
     SHARD_REPORT="$(printf "%s/hpc_run_report_shard%03dof%03d.json" "${QA_DIR}" "${SHARD_INDEX}" "${NUM_SHARDS}")"
+    write_status_file "${STATUS_FILE}" 0 "done"
     write_hpc_run_report \
         "${SHARD_REPORT}" \
         "${SHARD_MANIFEST}" \
@@ -779,6 +953,7 @@ else
         "${NUM_SHARDS}"
 fi
 
+CURRENT_STEP="done"
 echo "======================================================================"
 echo " Finished RibMap-X Task 2 DRR Rendering at: $(date)"
 echo "======================================================================"
