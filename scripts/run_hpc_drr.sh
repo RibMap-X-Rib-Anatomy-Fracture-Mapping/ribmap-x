@@ -112,6 +112,7 @@ sed -i 's/\r$//' "${PROJECT_DIR}"/scripts/*.sh 2>/dev/null || true
 export PYTHONPATH="${PROJECT_DIR}/src:${PYTHONPATH:-}"
 export PYTHONUNBUFFERED=1
 export CUBLAS_WORKSPACE_CONFIG=":4096:8"
+export RIBMAPX_FORCE_IPV4="${RIBMAPX_FORCE_IPV4:-1}"
 
 # ------------------------------------------------------------------------------
 # 2. Environment Activation + Auto-Install Missing DRR Dependencies
@@ -877,6 +878,9 @@ case "${MODE_SELECTED}" in
     stream_tmp)
         CURRENT_STEP="stage_labels_tmp"
         echo "[Method 3] Staging ~580 MiB RibSeg v2 labels into node temp (${JOB_TMP}/raw) & streaming CTs via API..."
+        if [ -f "${DATA_DIR}/ribseg_v2.zip" ] && [ ! -f "${JOB_TMP}/raw/ribseg_v2.zip" ]; then
+            cp -f "${DATA_DIR}/ribseg_v2.zip" "${JOB_TMP}/raw/ribseg_v2.zip" || true
+        fi
         bash "${PROJECT_DIR}/scripts/stage_hpc_dataset_tmp.sh" \
             --mode ribseg-labels \
             --dest "${JOB_TMP}/raw"

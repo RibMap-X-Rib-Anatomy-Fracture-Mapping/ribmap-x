@@ -33,6 +33,7 @@ import math
 import os
 import random
 import re
+import socket
 import struct
 import threading
 import time
@@ -519,6 +520,29 @@ def _validate_http_url(url: str) -> str:
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError(f"Only http/https URLs are supported, got: {url!r}")
     return url
+
+
+_ORIG_GETADDRINFO = socket.getaddrinfo
+
+
+def _ipv4_preferred_getaddrinfo(
+    host: Any,
+    port: Any,
+    family: int = 0,
+    type: int = 0,
+    proto: int = 0,
+    flags: int = 0,
+) -> list[Any]:
+    """Prefer IPv4 (AF_INET) over IPv6 (AF_INET6) to avoid broken HPC compute-node IPv6 routes."""
+    res = _ORIG_GETADDRINFO(host, port, family, type, proto, flags)
+    ipv4 = [r for r in res if r[0] == socket.AF_INET]
+    if ipv4 and os.environ.get("RIBMAPX_FORCE_IPV4", "0") == "1":
+        return ipv4
+    return sorted(res, key=lambda r: 0 if r[0] == socket.AF_INET else 1)
+
+
+if getattr(socket.getaddrinfo, "__name__", "") != "_ipv4_preferred_getaddrinfo":
+    socket.getaddrinfo = _ipv4_preferred_getaddrinfo  # type: ignore[assignment]
 
 
 def _http_fetch(
