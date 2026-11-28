@@ -2223,3 +2223,200 @@ def test_render_pa_drr_never_calls_torch_cumsum_for_cuda_determinism(
     finally:
         torch.use_deterministic_algorithms(was_det)
     assert res.qa_status == "valid"
+
+
+def test_hybrid_remote_ct_lazy_zenodo_and_hf_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify _HybridRemoteCTSource opens Zenodo lazily and falls back cleanly on HF read failures."""
+    import urllib.error
+
+    sys.path.insert(0, str(Path("scripts").resolve()))
+    import render_drr_dataset as render_cli
+
+    ct, _, affine = _make_anatomical_ribcage_phantom()
+    gz_ct_1 = _nifti_gz_bytes(ct, affine)
+    gz_ct_501 = _nifti_gz_bytes(ct + 1.0, affine)
+
+    class _FlakyHF:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def list_case_ids(self) -> list[str]:
+            return ["RibFrac1"]
+
+        def has_case(self, case_id: str) -> bool:
+            return case_id == "RibFrac1"
+
+        def describe(self, case_id: str) -> dict[str, Any]:
+            return {"storage": "remote_hf", "filename": f"{case_id}-image.nii.gz"}
+
+        def read_bytes(self, case_id: str) -> bytes:
+            raise urllib.error.URLError("simulated HF CDN drop")
+
+    opened_zenodo_labels: list[str] = []
+
+    class _LazyFakeZenodo:
+        def __init__(self, url: str, *, source_label: str = "", **kwargs) -> None:
+            opened_zenodo_labels.append(source_label)
+            if "train_part1" in source_label:
+                self._cases = {"RibFrac1": gz_ct_1}
+            elif "test" in source_label:
+                self._cases = {"RibFrac501": gz_ct_501}
+            else:
+                self._cases = {}
+
+        def list_case_ids(self) -> list[str]:
+            return sorted(self._cases)
+
+        def has_case(self, case_id: str) -> bool:
+            return case_id in self._cases
+
+        def describe(self, case_id: str) -> dict[str, Any]:
+            return {"storage": "remote_zip", "filename": f"{case_id}-image.nii.gz"}
+
+        def read_bytes(self, case_id: str) -> bytes:
+            return self._cases[case_id]
+
+    monkeypatch.setattr(render_cli, "RemoteHuggingFaceCTSource", _FlakyHF)
+    monkeypatch.setattr(render_cli, "RemoteZipNiftiSource", _LazyFakeZenodo)
+
+    src = render_cli._HybridRemoteCTSource(
+        needed_ids={"RibFrac1", "RibFrac501"}, cache_dir=tmp_path / "cache"
+    )
+    # No Zenodo archive should be opened at __init__ time!
+    assert opened_zenodo_labels == []
+
+    # RibFrac1 fails on HF -> lazily opens zenodo train_part1 and falls back cleanly
+    assert src.read_bytes("RibFrac1") == gz_ct_1
+    assert len(opened_zenodo_labels) == 1 and "train_part1" in opened_zenodo_labels[0]
+    assert src.describe("RibFrac1")["storage"] == "remote_zip"
+
+    # RibFrac501 opens zenodo test lazily only when requested
+    assert src.read_bytes("RibFrac501") == gz_ct_501
+    assert len(opened_zenodo_labels) == 2 and "test" in opened_zenodo_labels[1]
+    assert sorted(src.list_case_ids()) == ["RibFrac1", "RibFrac501"]
+
+
+def test_render_drr_dataset_interrupt_checkpoint_and_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mid-run errors flush an emergency atomic checkpoint so --resume loses zero rendered CTs."""
+    sys.path.insert(0, str(Path("scripts").resolve()))
+    import render_drr_dataset as render_cli
+
+    ct, seg, affine = _make_anatomical_ribcage_phantom()
+    ct_zip = tmp_path / "ct.zip"
+    seg_zip = tmp_path / "seg.zip"
+    ct_ids = [f"RibFrac{i}" for i in range(1, 5)]
+    with zipfile.ZipFile(ct_zip, "w") as zc, zipfile.ZipFile(seg_zip, "w") as zs:
+        for cid in ct_ids:
+            zc.writestr(f"Part1/{cid}-image.nii.gz", _nifti_gz_bytes(ct, affine))
+            zs.writestr(f"seg/{cid}-rib-seg.nii.gz", _nifti_gz_bytes(seg, affine))
+
+    split_manifest = make_ct_split_manifest(
+        _audit_records_for_split(ct_ids), val_fraction=0.25, seed=42
+    )
+    split_path = tmp_path / "ribseg_ct_v1.json"
+    freeze_ct_split_manifest(split_path, split_manifest)
+    cam_yaml = tmp_path / "cam.yaml"
+    cam_yaml.write_text(
+        yaml.safe_dump({"camera": _fast_camera_config().to_dict(), "qa": {}}),
+        encoding="utf-8",
+    )
+    out_dir = tmp_path / "out_drr"
+
+    orig_render = render_cli.render_pa_drr
+    call_count = {"n": 0}
+
+    def _interrupt_on_third(*args, **kwargs):
+        call_count["n"] += 1
+        if call_count["n"] == 3:
+            raise RuntimeError("simulated mid-run preemption")
+        return orig_render(*args, **kwargs)
+
+    monkeypatch.setattr(render_cli, "render_pa_drr", _interrupt_on_third)
+    cli_args = [
+        "--ct-source",
+        str(ct_zip),
+        "--seg-source",
+        str(seg_zip),
+        "--camera-config",
+        str(cam_yaml),
+        "--split-manifest",
+        str(split_path),
+        "--ct-manifest",
+        str(tmp_path / "nonexistent_ct_manifest.json"),
+        "--output-dir",
+        str(out_dir),
+        "--qa-overlays-limit",
+        "0",
+        "--checkpoint-every",
+        "10",
+        "--device",
+        "cpu",
+        "--resume",
+    ]
+    with pytest.raises(RuntimeError, match="simulated mid-run preemption"):
+        render_cli.main(cli_args)
+
+    cp_manifest = json.loads(
+        (out_dir / "drr_manifest.json").read_text(encoding="utf-8")
+    )
+    assert cp_manifest["dataset_info"]["status"] == "interrupted_checkpoint"
+    assert cp_manifest["counts"]["total_rendered"] == 2
+
+    # Restore renderer and resume -> renders remaining 2 and reuses first 2
+    monkeypatch.setattr(render_cli, "render_pa_drr", orig_render)
+    rc = render_cli.main(cli_args)
+    assert rc == 0
+    final_manifest = json.loads(
+        (out_dir / "drr_manifest.json").read_text(encoding="utf-8")
+    )
+    assert final_manifest["counts"]["total_rendered"] == 4
+    assert final_manifest["counts"]["valid"] == 4
+    validate_drr_manifest(
+        final_manifest,
+        split_manifest=split_manifest,
+        dataset_root=out_dir,
+        verify_file_checksums=True,
+    )
+
+
+def test_canonical_core_partitions_sha256_invariance() -> None:
+    """Canonical core split SHA-256 uses excluded_ids only (invariant to --qa-samples reasons & VinDr flag)."""
+
+    def _core_sha(sp: dict[str, Any]) -> str:
+        core = {
+            "seed": sp["seed"],
+            "val_fraction": sp["val_fraction"],
+            "partitions": sp["partitions"],
+            "excluded_ids": sorted(sp["excluded"].keys()),
+        }
+        return _canonical_digest(core)
+
+    base = make_ct_split_manifest(
+        _audit_records_for_split([f"RibFrac{i}" for i in range(1, 11)]),
+        val_fraction=0.2,
+        seed=42,
+    )
+    variant_a = copy.deepcopy(base)
+    variant_a.pop("sha256")
+    variant_a["excluded"] = {"RibFrac99": ["author_label_wrong"]}
+    variant_a["vindr_cross_audit"] = {"checked": False, "overlapping_ids": []}
+
+    variant_b = copy.deepcopy(variant_a)
+    variant_b["excluded"] = {
+        "RibFrac99": ["author_label_wrong", "insufficient_target_ribs"]
+    }
+    variant_b["vindr_cross_audit"] = {"checked": True, "overlapping_ids": []}
+
+    assert _core_sha(variant_a) == _core_sha(variant_b)
+
+    real_split = Path(__file__).parents[1] / "data/splits/ribseg_ct_v1.json"
+    if real_split.is_file():
+        sp_real = json.loads(real_split.read_text(encoding="utf-8"))
+        assert (
+            _core_sha(sp_real)
+            == "a92c523264cb1f9aba4a7b6a1249262f367b26f7f36e39499c94d6f3a6e8241b"
+        )

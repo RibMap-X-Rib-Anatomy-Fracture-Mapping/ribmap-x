@@ -1042,6 +1042,123 @@ def test_http_fetch_retry_local_header_probe_and_hf_cache_validation(
     assert bad_cached.read_bytes() == valid_gz
 
 
+def test_remote_http_range_url_refresh_and_remote_zip_read_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import urllib.error
+    import urllib.request
+
+    from ribmapx.drr.ribseg_data import RemoteZipNiftiSource, _RemoteHttpRangeFile
+
+    # Build a valid archive large enough that its beginning is outside tail cache
+    pad_bytes = b"P" * (300 * 1024)
+    _ct, seg, aff = _make_synthetic_lps_pair(shape=(12, 12, 16))
+    payload = _nifti_gz_bytes(seg, aff)
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("ribseg_v2/seg/RibFrac1-rib-seg.nii.gz", payload)
+        zf.writestr("ribseg_v2/cl/RibFrac1_pad.npz", pad_bytes)
+    zip_bytes = zip_buf.getvalue()
+
+    state = {"cdn_gen": 1, "expired_403_once": True}
+
+    class _RangeResp:
+        def __init__(self, body: bytes, final_url: str, start: int, total: int) -> None:
+            self._body = body
+            self._url = final_url
+            end = start + len(body) - 1 if body else start
+            self.headers = {"Content-Range": f"bytes {start}-{end}/{total}"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self) -> bytes:
+            return self._body
+
+        def geturl(self) -> str:
+            return self._url
+
+    def _mock_urlopen(req, timeout=60.0):
+        url = req.full_url
+        rng = req.get_header("Range") or "bytes=0-0"
+        s_str, e_str = rng.replace("bytes=", "").split("-")
+        start = int(s_str)
+        end = int(e_str)
+        if url == "https://zenodo.org/api/records/1/files/ribseg.zip/content":
+            target = f"https://cdn.example.org/signed_v{state['cdn_gen']}"
+            return _RangeResp(zip_bytes[start : end + 1], target, start, len(zip_bytes))
+        if (
+            url == "https://cdn.example.org/signed_v1"
+            and start == 0
+            and state["expired_403_once"]
+        ):
+            state["expired_403_once"] = False
+            state["cdn_gen"] = 2
+            raise urllib.error.HTTPError(url, 403, "Signed URL expired", {}, None)
+        if url in {
+            "https://cdn.example.org/signed_v1",
+            "https://cdn.example.org/signed_v2",
+        }:
+            return _RangeResp(zip_bytes[start : end + 1], url, start, len(zip_bytes))
+        raise AssertionError(f"Unexpected URL requested: {url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen)
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+    rf = _RemoteHttpRangeFile(
+        "https://zenodo.org/api/records/1/files/ribseg.zip/content"
+    )
+    assert rf.url == "https://cdn.example.org/signed_v1"
+    rf.seek(0)
+    head = rf.read(64)
+    assert head == zip_bytes[:64]
+    assert rf.url == "https://cdn.example.org/signed_v2"
+
+    # RemoteZipNiftiSource.read_bytes retries transient zipfile/network errors with URL refresh
+    rzip = RemoteZipNiftiSource(
+        "https://zenodo.org/api/records/1/files/ribseg.zip/content",
+        suffix_filter=".nii.gz",
+    )
+    orig_zipfile = zipfile.ZipFile
+    read_calls = {"n": 0}
+    refresh_calls = {"n": 0}
+    orig_refresh = rzip._remote_file.refresh_url
+
+    def _tracked_refresh() -> str:
+        refresh_calls["n"] += 1
+        return orig_refresh()
+
+    monkeypatch.setattr(rzip._remote_file, "refresh_url", _tracked_refresh)
+
+    class _FlakyZipFile:
+        def __init__(self, fobj):
+            self._inner = orig_zipfile(fobj)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return self._inner.__exit__(*args)
+
+        def read(self, name: str) -> bytes:
+            read_calls["n"] += 1
+            if read_calls["n"] == 1:
+                raise zipfile.BadZipFile("transient corrupted range chunk")
+            return self._inner.read(name)
+
+    monkeypatch.setattr(zipfile, "ZipFile", _FlakyZipFile)
+    fetched_member = rzip.read_bytes("RibFrac1")
+    assert fetched_member == payload
+    assert read_calls["n"] == 2
+    assert refresh_calls["n"] == 1
+    # Unknown case fails immediately with KeyError (not caught by retry loop)
+    with pytest.raises(KeyError):
+        rzip.read_bytes("RibFrac999")
+
+
 @pytest.mark.parametrize(
     ("train_ids", "val_ids"),
     [

@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+import http.client
 import json
 import sys
 import time
@@ -53,6 +54,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import torch
 
 # Ensure src/ is discoverable when invoked directly
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
@@ -83,7 +85,6 @@ from ribmapx.drr.ribseg_data import (
     RIBFRAC_ZENODO_RECORDS,
     RIBSEG_V2_GDRIVE_URL,
     RIBSEG_V2_SHEET_CSV_URL,
-    CompositeNiftiSource,
     QAConfig,
     RemoteHuggingFaceCTSource,
     RemoteZipNiftiSource,
@@ -286,8 +287,14 @@ def _fetch_errata(
     return {}
 
 
+def _case_num(case_id: str) -> int | None:
+    if case_id.startswith("RibFrac") and case_id[7:].isdigit():
+        return int(case_id[7:])
+    return None
+
+
 class _HybridRemoteCTSource(VolumeSource):
-    """Prefer fast single-file Hugging Face stream for RibFrac1..500; fall back to Zenodo Range for 501..660."""
+    """Prefer fast single-file Hugging Face stream for RibFrac1..500; lazy Zenodo HTTP Range fallback & 501..660."""
 
     def __init__(
         self,
@@ -295,81 +302,116 @@ class _HybridRemoteCTSource(VolumeSource):
         needed_ids: set[str] | None = None,
         cache_dir: Path | None = None,
     ):
+        self.cache_dir = cache_dir
         self._hf: RemoteHuggingFaceCTSource | None = None
-        self._zenodo_sources: list[RemoteZipNiftiSource] = []
-        self._zenodo: CompositeNiftiSource | None = None
+        self._zenodo_by_record: dict[int, RemoteZipNiftiSource] = {}
+        self._hf_failed_cases: set[str] = set()
 
         need_1_500 = needed_ids is None or any(
             int(cid.replace("RibFrac", "")) <= 500
             for cid in needed_ids
             if cid.startswith("RibFrac") and cid[7:].isdigit()
         )
-        need_501_660 = needed_ids is None or any(
-            int(cid.replace("RibFrac", "")) > 500
-            for cid in needed_ids
-            if cid.startswith("RibFrac") and cid[7:].isdigit()
-        )
 
         if need_1_500:
-            print(
-                f"  Opening Hugging Face single-file CT stream ({RIBFRAC_HF_REPO}, RibFrac1..500)...",
-                file=sys.stderr,
-            )
-            self._hf = RemoteHuggingFaceCTSource(
-                RIBFRAC_HF_REPO,
-                cache_dir=cache_dir / "ct_hf" if cache_dir else None,
-            )
-        if need_501_660:
-            for rec in RIBFRAC_ZENODO_RECORDS:
-                lo, hi = rec["case_range"]
-                if needed_ids is not None and not any(
-                    lo <= int(cid.replace("RibFrac", "")) <= hi
-                    for cid in needed_ids
-                    if cid.startswith("RibFrac") and cid[7:].isdigit()
-                ):
-                    continue
-                if self._hf is not None and hi <= 500:
-                    continue
+            try:
                 print(
-                    f"  Opening Zenodo HTTP Range CT stream ({rec['filename']}, record {rec['record_id']})...",
+                    f"  Opening Hugging Face single-file CT stream ({RIBFRAC_HF_REPO}, RibFrac1..500)...",
                     file=sys.stderr,
                 )
-                self._zenodo_sources.append(
-                    RemoteZipNiftiSource(
-                        rec["url"],
-                        source_label=f"zenodo_{rec['record_id']}_{rec['subset']}",
-                        suffix_filter=".nii.gz",
-                        cache_dir=cache_dir / "ct_zenodo" if cache_dir else None,
-                    )
+                self._hf = RemoteHuggingFaceCTSource(
+                    RIBFRAC_HF_REPO,
+                    cache_dir=cache_dir / "ct_hf" if cache_dir else None,
                 )
-            if self._zenodo_sources:
-                self._zenodo = CompositeNiftiSource(self._zenodo_sources)
+            except (
+                urllib.error.URLError,
+                urllib.error.HTTPError,
+                http.client.HTTPException,
+                TimeoutError,
+                OSError,
+            ) as exc:
+                print(
+                    f"[warn] Could not open Hugging Face CT index ({exc}); "
+                    "falling back to lazy Zenodo HTTP Range.",
+                    file=sys.stderr,
+                )
+                self._hf = None
 
-    def _source_for(self, case_id: str) -> VolumeSource:
-        if self._hf is not None and self._hf.has_case(case_id):
-            return self._hf
-        if self._zenodo is not None and self._zenodo.has_case(case_id):
-            return self._zenodo
-        raise KeyError(f"CT case {case_id!r} not found in remote sources")
+    def _get_zenodo_source_for_case(self, case_id: str) -> RemoteZipNiftiSource | None:
+        num = _case_num(case_id)
+        for rec in RIBFRAC_ZENODO_RECORDS:
+            lo, hi = rec["case_range"]
+            if num is not None and not (lo <= num <= hi):
+                continue
+            rec_id = int(rec["record_id"])
+            src = self._zenodo_by_record.get(rec_id)
+            if src is None:
+                print(
+                    f"  Opening lazy Zenodo HTTP Range CT stream ({rec['filename']}, record {rec_id})...",
+                    file=sys.stderr,
+                )
+                src = RemoteZipNiftiSource(
+                    rec["url"],
+                    source_label=f"zenodo_{rec_id}_{rec['subset']}",
+                    suffix_filter=".nii.gz",
+                    cache_dir=self.cache_dir / "ct_zenodo" if self.cache_dir else None,
+                )
+                self._zenodo_by_record[rec_id] = src
+            if src.has_case(case_id):
+                return src
+        return None
 
     def list_case_ids(self) -> list[str]:
         ids: set[str] = set()
         if self._hf is not None:
             ids.update(self._hf.list_case_ids())
-        if self._zenodo is not None:
-            ids.update(self._zenodo.list_case_ids())
+        for zsrc in self._zenodo_by_record.values():
+            ids.update(zsrc.list_case_ids())
         return sorted(ids, key=internal_ct_id)
 
     def has_case(self, case_id: str) -> bool:
-        return (self._hf is not None and self._hf.has_case(case_id)) or (
-            self._zenodo is not None and self._zenodo.has_case(case_id)
-        )
+        if self._hf is not None and self._hf.has_case(case_id):
+            return True
+        return self._get_zenodo_source_for_case(case_id) is not None
 
     def describe(self, case_id: str) -> dict[str, Any]:
-        return self._source_for(case_id).describe(case_id)
+        if (
+            self._hf is not None
+            and case_id not in self._hf_failed_cases
+            and self._hf.has_case(case_id)
+        ):
+            return self._hf.describe(case_id)
+        zsrc = self._get_zenodo_source_for_case(case_id)
+        if zsrc is not None:
+            return zsrc.describe(case_id)
+        raise KeyError(f"CT case {case_id!r} not found in remote sources")
 
     def read_bytes(self, case_id: str) -> bytes:
-        return self._source_for(case_id).read_bytes(case_id)
+        if (
+            self._hf is not None
+            and case_id not in self._hf_failed_cases
+            and self._hf.has_case(case_id)
+        ):
+            try:
+                return self._hf.read_bytes(case_id)
+            except (
+                urllib.error.URLError,
+                urllib.error.HTTPError,
+                http.client.HTTPException,
+                TimeoutError,
+                OSError,
+                ValueError,
+            ) as exc:
+                self._hf_failed_cases.add(case_id)
+                print(
+                    f"[warn] Hugging Face stream failed for {case_id} ({exc}); "
+                    "falling back to Zenodo HTTP Range.",
+                    file=sys.stderr,
+                )
+        zsrc = self._get_zenodo_source_for_case(case_id)
+        if zsrc is not None:
+            return zsrc.read_bytes(case_id)
+        raise KeyError(f"CT case {case_id!r} not found in remote sources")
 
 
 def _open_sources(
@@ -892,102 +934,139 @@ def main(argv: list[str] | None = None) -> int:
         else ("remote_streaming" if args.remote else "local_archives")
     )
 
-    for idx, cid in enumerate(sharded_ids, start=1):
-        key = (cid, args.view_id)
-        if key in reusable:
-            records.append(reusable[key])
-            print(
-                f"[{idx}/{len(sharded_ids)}] {cid} ({args.view_id}): reused verified export",
-                file=sys.stderr,
-            )
-            continue
-
-        split = assign_drr_views_to_split(cid, split_manifest)
-        print(
-            f"[{idx}/{len(sharded_ids)}] Loading & auditing {cid} (split={split})...",
-            file=sys.stderr,
-        )
-        assert ct_source is not None and seg_source is not None
-        audit_rec, vol = audit_case(
-            ct_source,
-            seg_source,
-            cid,
-            qa_config=ct_qa_cfg,
-            author_errata=errata,
-            split=split,
-        )
-        if vol is None or audit_rec.qa_status != "valid":
-            skipped_ct_qa.append(
-                {
-                    "ct_id": cid,
-                    "split": split,
-                    "ct_qa_status": audit_rec.qa_status,
-                    "ct_qa_reasons": audit_rec.qa_reasons,
-                }
-            )
-            print(
-                f"  [CT QA excluded] {cid}: {audit_rec.qa_reasons}",
-                file=sys.stderr,
-            )
-            continue
-
-        result = render_pa_drr(
-            vol,
-            camera_config,
-            view_id=args.view_id,
-            qa_config=drr_qa_cfg,
-            device=args.device,
-        )
-        drr_rec = export_drr_sample(result, out_dir, split_manifest=split_manifest)
-        records.append(drr_rec)
-        newly_rendered += 1
-
-        if overlays_dir is not None:
-            if result.qa_status != "valid" and len(saved_excluded_overlays) < 50:
-                ov_path = (
-                    overlays_dir
-                    / f"{result.ct_id}_{result.view_id}_EXCLUDED_drr_qa.png"
+    try:
+        for idx, cid in enumerate(sharded_ids, start=1):
+            key = (cid, args.view_id)
+            if key in reusable:
+                records.append(reusable[key])
+                print(
+                    f"[{idx}/{len(sharded_ids)}] {cid} ({args.view_id}): reused verified export",
+                    file=sys.stderr,
                 )
-                save_drr_qa_overlay(result, ov_path)
-                saved_excluded_overlays.append(ov_path.as_posix())
-            elif len(saved_overlays) < args.qa_overlays_limit:
-                ov_path = overlays_dir / f"{result.ct_id}_{result.view_id}_drr_qa.png"
-                save_drr_qa_overlay(result, ov_path)
-                saved_overlays.append(ov_path.as_posix())
+                continue
 
-        print(
-            f"  -> {result.ct_id} [{split}] QA={result.qa_status.upper()} | "
-            f"ribs={int(result.valid_channels.sum())}/20 | "
-            f"overlap={result.overlap_stats['overlap_pixel_count']}px "
-            f"({result.overlap_stats['overlap_fraction_of_union'] * 100:.1f}%) | "
-            f"render={result.effective_geometry['render_time_sec']:.2f}s | "
-            f"png={drr_rec['image_size_bytes'] // 1024}KB npz={drr_rec['mask_size_bytes'] // 1024}KB",
-            file=sys.stderr,
-        )
-
-        # Explicitly release ~300 MB 3D CT volume from RAM after each case
-        del vol, result
-        gc.collect()
-
-        # Periodic atomic manifest checkpoint so --resume recovers after crash/preemption
-        if args.checkpoint_every > 0 and (newly_rendered % args.checkpoint_every == 0):
-            write_drr_manifest(
-                manifest_path,
-                records,
-                split_manifest,
-                camera_config,
-                ct_manifest_sha256=ct_manifest_sha256,
-                dataset_info={
-                    "source_mode": source_mode,
-                    "camera_config_path": Path(args.camera_config).as_posix(),
-                    "split_manifest_path": split_path.as_posix(),
-                    "shard_index": args.shard_index,
-                    "num_shards": args.num_shards,
-                    "status": "in_progress_checkpoint",
-                    "completed_so_far": len(records),
-                    "requested_ct_count": len(sharded_ids),
-                },
+            split = assign_drr_views_to_split(cid, split_manifest)
+            print(
+                f"[{idx}/{len(sharded_ids)}] Loading & auditing {cid} (split={split})...",
+                file=sys.stderr,
             )
+            assert ct_source is not None and seg_source is not None
+            audit_rec, vol = audit_case(
+                ct_source,
+                seg_source,
+                cid,
+                qa_config=ct_qa_cfg,
+                author_errata=errata,
+                split=split,
+            )
+            if vol is None or audit_rec.qa_status != "valid":
+                skipped_ct_qa.append(
+                    {
+                        "ct_id": cid,
+                        "split": split,
+                        "ct_qa_status": audit_rec.qa_status,
+                        "ct_qa_reasons": audit_rec.qa_reasons,
+                    }
+                )
+                print(
+                    f"  [CT QA excluded] {cid}: {audit_rec.qa_reasons}",
+                    file=sys.stderr,
+                )
+                continue
+
+            result = render_pa_drr(
+                vol,
+                camera_config,
+                view_id=args.view_id,
+                qa_config=drr_qa_cfg,
+                device=args.device,
+            )
+            drr_rec = export_drr_sample(result, out_dir, split_manifest=split_manifest)
+            records.append(drr_rec)
+            newly_rendered += 1
+
+            if overlays_dir is not None:
+                if result.qa_status != "valid" and len(saved_excluded_overlays) < 50:
+                    ov_path = (
+                        overlays_dir
+                        / f"{result.ct_id}_{result.view_id}_EXCLUDED_drr_qa.png"
+                    )
+                    save_drr_qa_overlay(result, ov_path)
+                    saved_excluded_overlays.append(ov_path.as_posix())
+                elif len(saved_overlays) < args.qa_overlays_limit:
+                    ov_path = (
+                        overlays_dir / f"{result.ct_id}_{result.view_id}_drr_qa.png"
+                    )
+                    save_drr_qa_overlay(result, ov_path)
+                    saved_overlays.append(ov_path.as_posix())
+
+            print(
+                f"  -> {result.ct_id} [{split}] QA={result.qa_status.upper()} | "
+                f"ribs={int(result.valid_channels.sum())}/20 | "
+                f"overlap={result.overlap_stats['overlap_pixel_count']}px "
+                f"({result.overlap_stats['overlap_fraction_of_union'] * 100:.1f}%) | "
+                f"render={result.effective_geometry['render_time_sec']:.2f}s | "
+                f"png={drr_rec['image_size_bytes'] // 1024}KB npz={drr_rec['mask_size_bytes'] // 1024}KB",
+                file=sys.stderr,
+            )
+
+            # Explicitly release ~300 MB 3D CT volume from RAM after each case
+            del vol, result
+            gc.collect()
+            if newly_rendered % 25 == 0 and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+            # Periodic atomic manifest checkpoint so --resume recovers after crash/preemption
+            if args.checkpoint_every > 0 and (
+                newly_rendered % args.checkpoint_every == 0
+            ):
+                write_drr_manifest(
+                    manifest_path,
+                    records,
+                    split_manifest,
+                    camera_config,
+                    ct_manifest_sha256=ct_manifest_sha256,
+                    dataset_info={
+                        "source_mode": source_mode,
+                        "camera_config_path": Path(args.camera_config).as_posix(),
+                        "split_manifest_path": split_path.as_posix(),
+                        "shard_index": args.shard_index,
+                        "num_shards": args.num_shards,
+                        "status": "in_progress_checkpoint",
+                        "completed_so_far": len(records),
+                        "requested_ct_count": len(sharded_ids),
+                    },
+                )
+    except BaseException:
+        if newly_rendered > 0 and records:
+            try:
+                write_drr_manifest(
+                    manifest_path,
+                    records,
+                    split_manifest,
+                    camera_config,
+                    ct_manifest_sha256=ct_manifest_sha256,
+                    dataset_info={
+                        "source_mode": source_mode,
+                        "camera_config_path": Path(args.camera_config).as_posix(),
+                        "split_manifest_path": split_path.as_posix(),
+                        "shard_index": args.shard_index,
+                        "num_shards": args.num_shards,
+                        "status": "interrupted_checkpoint",
+                        "completed_so_far": len(records),
+                        "requested_ct_count": len(sharded_ids),
+                    },
+                )
+                print(
+                    f"[checkpoint] Saved emergency checkpoint with {len(records)} records to {manifest_path}",
+                    file=sys.stderr,
+                )
+            except (OSError, ValueError, TypeError) as cp_exc:
+                print(
+                    f"[warn] Failed to flush emergency checkpoint manifest: {cp_exc}",
+                    file=sys.stderr,
+                )
+        raise
 
     dataset_info = {
         "source_mode": source_mode,

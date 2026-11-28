@@ -36,8 +36,8 @@
 #SBATCH --partition=small
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
-#SBATCH --mem=16G
-#SBATCH --time=12:00:00
+#SBATCH --mem=24G
+#SBATCH --time=24:00:00
 #SBATCH --gres=gpu:1g.18gb:1
 
 set -Eeuo pipefail
@@ -180,8 +180,8 @@ fi
 
 if ! python3 -c "import nibabel, cv2, yaml, PIL, ribmapx.drr" &> /dev/null; then
     echo "[env] Installing missing DRR dependencies (nibabel, editable ribmapx)..."
-    python3 -m pip install -q "nibabel>=5.2" "opencv-python-headless>=4.9" "PyYAML>=6,<7" "pillow>=10"
-    python3 -m pip install -q --no-deps -e "${PROJECT_DIR}"
+    python3 -m pip install --no-cache-dir -q "nibabel>=5.2" "opencv-python-headless>=4.9" "PyYAML>=6,<7" "pillow>=10"
+    python3 -m pip install --no-cache-dir -q --no-deps -e "${PROJECT_DIR}"
 fi
 python3 -c "import torch, nibabel, cv2, yaml, PIL, ribmapx.drr"
 
@@ -323,7 +323,7 @@ if split_file and Path(split_file).is_file():
         "seed": sp["seed"],
         "val_fraction": sp["val_fraction"],
         "partitions": sp["partitions"],
-        "excluded": sp["excluded"],
+        "excluded_ids": sorted(sp["excluded"].keys()),
     }
     core_sha = hashlib.sha256(
         json.dumps(core, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
@@ -762,60 +762,85 @@ except Exception:
     raise
 PY
 
-# Helper: auto-generate frozen split & CT manifest if absent on HPC (0 GB CTs)
+# Helper: auto-generate frozen split & CT manifest if absent on HPC (0 GB CTs),
+# and unconditionally verify canonical split integrity.
 ensure_ct_split_manifest() {
     local seg_zip="$1"
     local errata_csv="$2"
-    if [ -f "${SPLIT_MANIFEST}" ]; then
-        return 0
+    if [ ! -f "${SPLIT_MANIFEST}" ]; then
+        if [ "${NUM_SHARDS}" -gt 1 ]; then
+            echo "ERROR: Multi-shard mode (NUM_SHARDS=${NUM_SHARDS}) requires an existing ${SPLIT_MANIFEST}." >&2
+            echo "Parallel shards cannot safely initialize ${SPLIT_MANIFEST} concurrently." >&2
+            echo "Fix: copy data/splits/ribseg_ct_v1.json or generate it once first:" >&2
+            echo "  python3 scripts/inspect_ribseg.py --remote --seg-source ${seg_zip} --qa-samples 0 --split-out ${SPLIT_MANIFEST} --manifest-out ${CT_MANIFEST}" >&2
+            exit 1
+        fi
+        CURRENT_STEP="ensure_split"
+        echo "Split manifest ${SPLIT_MANIFEST} missing; generating deterministically from remote CT metadata + ${seg_zip}..."
+        mkdir -p "$(dirname "${SPLIT_MANIFEST}")" "$(dirname "${CT_MANIFEST}")"
+        local inspect_args=(
+            --remote
+            --seg-source "${seg_zip}"
+            --qa-samples 0
+            --split-out "${SPLIT_MANIFEST}"
+            --manifest-out "${CT_MANIFEST}"
+        )
+        if [ -f "${errata_csv}" ]; then
+            inspect_args+=(--author-errata-csv "${errata_csv}")
+        fi
+        python3 -u "${PROJECT_DIR}/scripts/inspect_ribseg.py" "${inspect_args[@]}"
     fi
-    if [ "${NUM_SHARDS}" -gt 1 ]; then
-        echo "ERROR: Multi-shard mode (NUM_SHARDS=${NUM_SHARDS}) requires an existing ${SPLIT_MANIFEST}." >&2
-        echo "Parallel shards cannot safely initialize ${SPLIT_MANIFEST} concurrently." >&2
-        echo "Fix: copy data/splits/ribseg_ct_v1.json or generate it once first:" >&2
-        echo "  python3 scripts/inspect_ribseg.py --remote --seg-source ${seg_zip} --qa-samples 0 --split-out ${SPLIT_MANIFEST} --manifest-out ${CT_MANIFEST}" >&2
-        exit 1
-    fi
-    CURRENT_STEP="ensure_split"
-    echo "Split manifest ${SPLIT_MANIFEST} missing; generating deterministically from remote CT metadata + ${seg_zip}..."
-    mkdir -p "$(dirname "${SPLIT_MANIFEST}")" "$(dirname "${CT_MANIFEST}")"
-    local inspect_args=(
-        --remote
-        --seg-source "${seg_zip}"
-        --qa-samples 0
-        --split-out "${SPLIT_MANIFEST}"
-        --manifest-out "${CT_MANIFEST}"
-    )
-    if [ -f "${errata_csv}" ]; then
-        inspect_args+=(--author-errata-csv "${errata_csv}")
-    fi
-    python3 -u "${PROJECT_DIR}/scripts/inspect_ribseg.py" "${inspect_args[@]}"
+
+    CURRENT_STEP="verify_split"
     python3 -u - "${SPLIT_MANIFEST}" <<'PY'
 import hashlib
 import json
 import sys
 from pathlib import Path
 
-expected_core_sha = "4b64e3be4a951f829a5162e4ea6d55445cc991f13f6a8688a170ae00af7f6e75"
+from ribmapx.drr.ribseg_data import validate_ct_split_manifest
+
+expected_core_sha = "a92c523264cb1f9aba4a7b6a1249262f367b26f7f36e39499c94d6f3a6e8241b"
 sp = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+validate_ct_split_manifest(sp)
 core = {
     "seed": sp["seed"],
     "val_fraction": sp["val_fraction"],
     "partitions": sp["partitions"],
-    "excluded": sp["excluded"],
+    "excluded_ids": sorted(sp["excluded"].keys()),
 }
 actual_core_sha = hashlib.sha256(
     json.dumps(core, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
 ).hexdigest()
 if actual_core_sha != expected_core_sha:
     raise SystemExit(
-        f"ERROR: Generated split core partitions SHA-256 {actual_core_sha} != locked {expected_core_sha}"
+        f"ERROR: Split core partitions SHA-256 {actual_core_sha} != locked {expected_core_sha}"
     )
 overlap = sp.get("vindr_cross_audit", {}).get("overlapping_ids", [])
 if overlap:
     raise SystemExit(f"ERROR: VinDr cross-dataset ID overlap detected: {overlap}")
 print(f"[OK] Verified locked CT core partitions SHA-256: {actual_core_sha} (split_sha256={sp['sha256']})")
 PY
+}
+
+maybe_append_ct_manifest() {
+    if [ ! -f "${CT_MANIFEST}" ]; then
+        return 0
+    fi
+    if python3 -u - "${CT_MANIFEST}" "${SPLIT_MANIFEST}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+ct_m = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+sp = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+sys.exit(0 if ct_m.get("split_sha256") == sp.get("sha256") else 1)
+PY
+    then
+        COMMON_ARGS+=(--ct-manifest "${CT_MANIFEST}")
+    else
+        echo "[warn] Ignoring stale CT manifest ${CT_MANIFEST} (split_sha256 != ${SPLIT_MANIFEST}); rendering directly from frozen split." >&2
+    fi
 }
 
 # ------------------------------------------------------------------------------
@@ -845,9 +870,7 @@ case "${MODE_SELECTED}" in
         ERRATA_CSV="${JOB_TMP}/raw/ribseg_v2_description.csv"
         ensure_ct_split_manifest "${SEG_ZIP}" "${ERRATA_CSV}"
 
-        if [ -f "${CT_MANIFEST}" ]; then
-            COMMON_ARGS+=(--ct-manifest "${CT_MANIFEST}")
-        fi
+        maybe_append_ct_manifest
         EXTRA_ARGS=()
         if [ -f "${ERRATA_CSV}" ]; then
             EXTRA_ARGS+=(--author-errata-csv "${ERRATA_CSV}")
@@ -875,9 +898,7 @@ case "${MODE_SELECTED}" in
         ERRATA_CSV="${JOB_TMP}/raw/ribseg_v2_description.csv"
         ensure_ct_split_manifest "${SEG_ZIP}" "${ERRATA_CSV}"
 
-        if [ -f "${CT_MANIFEST}" ]; then
-            COMMON_ARGS+=(--ct-manifest "${CT_MANIFEST}")
-        fi
+        maybe_append_ct_manifest
         EXTRA_ARGS=()
         if [ -f "${ERRATA_CSV}" ]; then
             EXTRA_ARGS+=(--author-errata-csv "${ERRATA_CSV}")
@@ -912,9 +933,7 @@ case "${MODE_SELECTED}" in
             fi
         done
 
-        if [ -f "${CT_MANIFEST}" ]; then
-            COMMON_ARGS+=(--ct-manifest "${CT_MANIFEST}")
-        fi
+        maybe_append_ct_manifest
         EXTRA_ARGS=()
         if [ -f "${ERRATA_CSV}" ]; then
             EXTRA_ARGS+=(--author-errata-csv "${ERRATA_CSV}")

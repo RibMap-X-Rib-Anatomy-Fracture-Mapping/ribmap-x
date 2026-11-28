@@ -28,6 +28,7 @@ import http.client
 import io
 import itertools
 import json
+import logging
 import math
 import os
 import random
@@ -553,11 +554,11 @@ def _http_fetch(
                     retry_after = e.headers.get("Retry-After") if e.headers else None
                     if retry_after is not None:
                         try:
-                            delay = max(delay, min(float(retry_after), 30.0))
+                            delay = max(delay, min(float(retry_after), 60.0))
                         except ValueError:
-                            delay = max(delay, min(5.0 * (attempt + 1), 30.0))
+                            delay = max(delay, min(5.0 * (attempt + 1), 60.0))
                     else:
-                        delay = max(delay, min(5.0 * (attempt + 1), 30.0))
+                        delay = max(delay, min(5.0 * (attempt + 1), 60.0))
                 time.sleep(delay)
     assert last_exc is not None
     raise last_exc
@@ -608,6 +609,7 @@ class _RemoteHttpRangeFile:
         tail_cache_bytes: int = 256 * 1024,
     ):
         _validate_http_url(url)
+        self.orig_url = url
         self.user_agent = user_agent
         self.timeout = timeout
         _, hdrs, final_url = _http_fetch(
@@ -656,6 +658,16 @@ class _RemoteHttpRangeFile:
         self.pos = max(0, min(self.size, self.pos))
         return self.pos
 
+    def refresh_url(self) -> str:
+        """Re-resolve redirected/signed presigned URL from ``orig_url``."""
+        _, _, final_url = _http_fetch(
+            self.orig_url,
+            headers={"User-Agent": self.user_agent, "Range": "bytes=0-0"},
+            timeout=self.timeout,
+        )
+        self.url = final_url
+        return final_url
+
     def read(self, size: int = -1) -> bytes:
         if self.pos >= self.size:
             return b""
@@ -666,14 +678,28 @@ class _RemoteHttpRangeFile:
             data = self._tail_buf[rel_start:rel_end]
             self.pos += len(data)
             return data
-        data, _, _ = _http_fetch(
-            self.url,
-            headers={
-                "User-Agent": self.user_agent,
-                "Range": f"bytes={self.pos}-{end}",
-            },
-            timeout=self.timeout,
-        )
+        try:
+            data, _, _ = _http_fetch(
+                self.url,
+                headers={
+                    "User-Agent": self.user_agent,
+                    "Range": f"bytes={self.pos}-{end}",
+                },
+                timeout=self.timeout,
+            )
+        except urllib.error.HTTPError as exc:
+            if exc.code in {401, 403, 410} and self.url != self.orig_url:
+                self.refresh_url()
+                data, _, _ = _http_fetch(
+                    self.url,
+                    headers={
+                        "User-Agent": self.user_agent,
+                        "Range": f"bytes={self.pos}-{end}",
+                    },
+                    timeout=self.timeout,
+                )
+            else:
+                raise
         self.pos += len(data)
         return data
 
@@ -807,8 +833,38 @@ class RemoteZipNiftiSource(VolumeSource):
                     or f"{zlib.crc32(cached_bytes) & 0xFFFFFFFF:08x}" == expected_crc
                 ):
                     return cached_bytes
-        with self._lock, zipfile.ZipFile(self._remote_file) as archive:
-            raw = archive.read(meta["member"])
+        raw: bytes = b""
+        for attempt in range(3):
+            try:
+                with self._lock, zipfile.ZipFile(self._remote_file) as archive:
+                    raw = archive.read(meta["member"])
+                break
+            except (
+                zipfile.BadZipFile,
+                zlib.error,
+                EOFError,
+                OSError,
+                urllib.error.URLError,
+                http.client.HTTPException,
+                TimeoutError,
+            ):
+                if attempt + 1 >= 3:
+                    raise
+                refresh = getattr(self._remote_file, "refresh_url", None)
+                if callable(refresh):
+                    try:
+                        refresh()
+                    except (
+                        OSError,
+                        urllib.error.URLError,
+                        http.client.HTTPException,
+                        TimeoutError,
+                        ValueError,
+                    ) as refresh_exc:
+                        logging.getLogger(__name__).warning(
+                            "URL refresh failed for %s: %s", case_id, refresh_exc
+                        )
+                time.sleep(2.0 * (attempt + 1))
         if self.cache_dir is not None:
             _atomic_write_bytes(self.cache_dir / meta["filename"], raw)
         return raw
