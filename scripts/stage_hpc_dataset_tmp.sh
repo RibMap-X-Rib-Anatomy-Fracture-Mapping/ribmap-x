@@ -173,7 +173,7 @@ check_free_space_mb() {
 check_outbound_net() {
     local host_ok=1
     for url in "https://huggingface.co" "https://zenodo.org"; do
-        if curl -fsIL --connect-timeout 10 --max-time 20 -A "ribmapx-stage/1.0" "${url}" > /dev/null; then
+        if curl -4 -fsIL --connect-timeout 10 --max-time 20 -A "ribmapx-stage/1.0" "${url}" > /dev/null; then
             echo "[net] OK: ${url} reachable"
         else
             echo "[net] FAILED: ${url} unreachable from $(hostname)" >&2
@@ -195,19 +195,21 @@ fetch_asset() {
     mkdir -p "$(dirname "${dst_file}")"
     if [[ "${src}" == http://* || "${src}" == https://* ]]; then
         echo "[fetch] Downloading ${src} -> ${dst_file}"
-        curl -fL -C - -A "ribmapx-stage/1.0" "${src}" -o "${dst_file}"
+        curl -4 -fL --connect-timeout 15 --retry 3 --retry-delay 2 -C - -A "ribmapx-stage/1.0" "${src}" -o "${dst_file}"
     elif [[ "${src}" == gdrive:* ]]; then
         local file_id="${src#gdrive:}"
         if [[ -z "${file_id}" ]]; then
             echo "ERROR: Empty Google Drive file ID in '${src}'." >&2
             exit 1
         fi
-        if command -v gdown &> /dev/null; then
-            gdown "${file_id}" -O "${dst_file}"
-        else
-            curl -fL -A "ribmapx-stage/1.0" \
-                "https://drive.usercontent.google.com/download?id=${file_id}&export=download&confirm=t" \
-                -o "${dst_file}"
+        if ! curl -4 -fL --connect-timeout 15 --retry 3 --retry-delay 2 -A "ribmapx-stage/1.0" \
+            "https://drive.usercontent.google.com/download?id=${file_id}&export=download&confirm=t" \
+            -o "${dst_file}"; then
+            if command -v gdown &> /dev/null; then
+                gdown "${file_id}" -O "${dst_file}"
+            else
+                exit 1
+            fi
         fi
     elif [[ "${src}" == rclone:* ]]; then
         local remote_src="${src#rclone:}"

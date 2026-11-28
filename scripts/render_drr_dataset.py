@@ -432,7 +432,7 @@ def _open_sources(
                 "[sources] Connecting to zero-download remote streams (RAM-only)...",
                 file=sys.stderr,
             )
-        errata = _fetch_errata(args.author_errata_csv, allow_remote=True)
+        errata = _fetch_errata(args.author_errata_csv, allow_remote=False)
         if args.seg_source:
             seg_source = open_local_sources(
                 args.seg_source, suffix_filter=args.seg_suffix

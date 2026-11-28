@@ -250,13 +250,13 @@ else
     fi
     # If a genuine partial ZIP remains, try resuming once before falling back to a clean download
     if [[ -f "${RIBSEG_ZIP}" ]]; then
-        if ! curl -fL -C - -A "ribmapx-fetch/1.0" "${RIBSEG_URL}" -o "${RIBSEG_ZIP}" || ! verify_ribseg_zip "${RIBSEG_ZIP}"; then
+        if ! curl -4 -fL --connect-timeout 15 --retry 3 --retry-delay 2 -C - -A "ribmapx-fetch/1.0" "${RIBSEG_URL}" -o "${RIBSEG_ZIP}" || ! verify_ribseg_zip "${RIBSEG_ZIP}"; then
             echo "  [WARN] Resumed download failed or produced an invalid ${RIBSEG_ZIP}; removing and retrying cleanly..." >&2
             rm -f "${RIBSEG_ZIP}"
         fi
     fi
     if [[ ! -f "${RIBSEG_ZIP}" ]]; then
-        if ! curl -fL -A "ribmapx-fetch/1.0" "${RIBSEG_URL}" -o "${RIBSEG_ZIP}" || ! verify_ribseg_zip "${RIBSEG_ZIP}"; then
+        if ! curl -4 -fL --connect-timeout 15 --retry 3 --retry-delay 2 -A "ribmapx-fetch/1.0" "${RIBSEG_URL}" -o "${RIBSEG_ZIP}" || ! verify_ribseg_zip "${RIBSEG_ZIP}"; then
             rm -f "${RIBSEG_ZIP}"
             if command -v gdown &> /dev/null; then
                 echo "  [WARN] Direct curl did not produce a valid ribseg_v2.zip; falling back to gdown..." >&2
@@ -274,28 +274,32 @@ else
     echo "  [OK] Verified ribseg_v2.zip (660 .nii.gz members)."
 fi
 
-# Also download official author errata sheet CSV (~4 KB)
+# Best-effort download of official author errata sheet CSV (~4 KB).
+# Built-in AUTHOR_UNQUALIFIED_REASONS in ribseg_data.py already covers all author errata,
+# so a Google Sheets CDN block/timeout on HPC compute nodes must never abort the job.
 ERRATA_CSV="${TARGET_DIR}/ribseg_v2_description.csv"
 ERRATA_TMP="${ERRATA_CSV}.tmp.$$"
-if ! curl -fsSL -A "ribmapx-fetch/1.0" \
+if curl -4 -fsSL --connect-timeout 10 --max-time 20 -A "ribmapx-fetch/1.0" \
     "https://docs.google.com/spreadsheets/d/1lz9liWPy8yHybKCdO3BCA9K76QH8a54XduiZS_9fK70/export?format=csv" \
-    -o "${ERRATA_TMP}"; then
+    -o "${ERRATA_TMP}" 2>/dev/null; then
+    ERRATA_HEADER="$(LC_ALL=C head -n 1 "${ERRATA_TMP}" 2>/dev/null | LC_ALL=C tr -d '\r' | LC_ALL=C tr '[:upper:]' '[:lower:]' || true)"
+    ERRATA_HEADER="${ERRATA_HEADER#$'\xef\xbb\xbf'}"
+    if [[ -s "${ERRATA_TMP}" ]] \
+        && ! is_html_file "${ERRATA_TMP}" \
+        && [[ "${ERRATA_HEADER}" == data_id,* ]] \
+        && LC_ALL=C grep -qi "ribfrac" "${ERRATA_TMP}"; then
+        mv -f "${ERRATA_TMP}" "${ERRATA_CSV}"
+        echo "  -> Saved ${RIBSEG_ZIP} and ribseg_v2_description.csv"
+    else
+        rm -f "${ERRATA_TMP}"
+        echo "  [WARN] Google Sheets returned non-CSV payload for ribseg_v2_description.csv; using built-in AUTHOR_UNQUALIFIED_REASONS." >&2
+        echo "  -> Saved ${RIBSEG_ZIP}"
+    fi
+else
     rm -f "${ERRATA_TMP}"
-    echo "ERROR: Failed to download ribseg_v2_description.csv." >&2
-    exit 1
+    echo "  [WARN] Google Sheets CDN unreachable for optional ribseg_v2_description.csv; using built-in AUTHOR_UNQUALIFIED_REASONS." >&2
+    echo "  -> Saved ${RIBSEG_ZIP}"
 fi
-ERRATA_HEADER="$(LC_ALL=C head -n 1 "${ERRATA_TMP}" 2>/dev/null | LC_ALL=C tr -d '\r' | LC_ALL=C tr '[:upper:]' '[:lower:]' || true)"
-ERRATA_HEADER="${ERRATA_HEADER#$'\xef\xbb\xbf'}"
-if [[ ! -s "${ERRATA_TMP}" ]] \
-    || is_html_file "${ERRATA_TMP}" \
-    || [[ "${ERRATA_HEADER}" != data_id,* ]] \
-    || ! LC_ALL=C grep -qi "ribfrac" "${ERRATA_TMP}"; then
-    rm -f "${ERRATA_TMP}"
-    echo "ERROR: Downloaded ribseg_v2_description.csv is empty, malformed, or an HTML error page." >&2
-    exit 1
-fi
-mv -f "${ERRATA_TMP}" "${ERRATA_CSV}"
-echo "  -> Saved ${RIBSEG_ZIP} and ribseg_v2_description.csv"
 
 if [[ "${LABELS_ONLY}" -eq 1 ]]; then
     echo "Done (--labels-only). You can stream individual CTs via HuggingFace/Zenodo API without downloading 78 GB."
