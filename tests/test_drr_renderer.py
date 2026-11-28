@@ -2201,3 +2201,25 @@ def test_hybrid_remote_ct_with_local_temp_seg_cli(
     assert man_data["dataset_info"]["mode"] == "hybrid_remote_ct_local_seg"
     assert man_data["qa_status_counts"]["valid"] == 1
     assert man_data["qa_status_counts"]["pending_full_volume_qc"] == 4
+
+
+def test_render_pa_drr_never_calls_torch_cumsum_for_cuda_determinism(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Guard against regressions calling torch.cumsum (which fails CUDA deterministic mode)."""
+    vol = _make_volume_from_arrays(*_make_anatomical_ribcage_phantom())
+    cfg = _fast_camera_config()
+
+    def _forbid_torch_cumsum(*_args, **_kwargs):
+        raise RuntimeError(
+            "cumsum_cuda_kernel does not have a deterministic implementation"
+        )
+
+    monkeypatch.setattr(torch, "cumsum", _forbid_torch_cumsum)
+    was_det = torch.are_deterministic_algorithms_enabled()
+    try:
+        torch.use_deterministic_algorithms(True)
+        res = render_pa_drr(vol, cfg, device="cpu")
+    finally:
+        torch.use_deterministic_algorithms(was_det)
+    assert res.qa_status == "valid"

@@ -173,7 +173,7 @@ check_free_space_mb() {
 check_outbound_net() {
     local host_ok=1
     for url in "https://huggingface.co" "https://zenodo.org"; do
-        if curl -fsIL --connect-timeout 10 --max-time 20 "${url}" > /dev/null; then
+        if curl -fsIL --connect-timeout 10 --max-time 20 -A "ribmapx-stage/1.0" "${url}" > /dev/null; then
             echo "[net] OK: ${url} reachable"
         else
             echo "[net] FAILED: ${url} unreachable from $(hostname)" >&2
