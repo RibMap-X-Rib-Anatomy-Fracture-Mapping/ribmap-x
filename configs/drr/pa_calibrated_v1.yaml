@@ -1,0 +1,76 @@
+# RibMap-X — Calibrated & Locked PA-like Cone-Beam Beer-Lambert DRR Config (v1.0)
+# Conforms to docs/RibMap-X_experiment_protocol.md v1.1 (§3.1–§3.5).
+#
+# Empirically calibrated on 6 maximally diverse real RibSeg v2 CTs (zero holdout CXR
+# contact; VinDr-RibCXR 49 official holdout images were NEVER viewed or used):
+#   - RibFrac1   (train, LPS, FOV 423mm, Z 416mm, ribcage 301x210x339mm)
+#   - RibFrac138 (train, LPS, FOV 446mm, Z 586mm — tallest scan, ribcage 301x204x390mm)
+#   - RibFrac147 (train, LPS, FOV 285mm — tightest FOV, ribcage 242x177x303mm)
+#   - RibFrac164 (val,   LPS, FOV 500mm — widest FOV, ribcage 317x231x357mm)
+#   - RibFrac491 (train, RAS -> standardized to LPS, ribcage 263x167x286mm)
+#   - RibFrac639 (train, LPS, Zenodo test subset, Z 226.5mm, dz 1.5mm)
+#
+# Key calibration findings:
+#   1. centering_mode='ribcage_center' is mandatory: 'volume_center' clipped R1/L1 out of
+#      frame on tall chest+abdomen CTs like RibFrac138 (Z_vol_center=293mm vs rib=386mm).
+#   2. SDD=1800mm (clinical 1.8m erect PA), SOD=1600mm (ODD=200mm, M_iso=1.125x):
+#      - Anterior rib magnification 1.05-1.07x (clinical PA cardiac/anterior rib fidelity).
+#      - Posterior rib magnification 1.19-1.21x (authentic PA cone-beam divergence).
+#      - >=84mm clearance between anterior ribs and virtual detector even on 500mm FOV CTs.
+#   3. detector=460x460mm (0.8984mm/px at 512x512): frames 242..317mm wide & 226..390mm tall
+#      ribcages with zero dropped ribs and zero top/bottom border clipping even on RibFrac138.
+#   4. ray_step_mm=1.0mm + mask_hit_threshold_mm=0.5mm: relative L2 DRR error 0.056% and
+#      20-channel mask Macro Dice 0.9968 vs dt=0.5mm reference at ~2x throughput.
+
+drr_protocol:
+  id: PA-DRR-V1
+  protocol_version: '1.1'
+  renderer_version: ribmapx-pa-drr-v1.0
+  status: calibrated_and_locked
+  experiment_stage: SEG-S1-DRR-PRETRAIN
+  view_id: pa_00
+  single_view_primary_benchmark: true
+  calibration_cohort:
+    - RibFrac1
+    - RibFrac138
+    - RibFrac147
+    - RibFrac164
+    - RibFrac491
+    - RibFrac639
+  calibration_results_local_ref: outputs/drr_calibration/calibration_sweep.json
+  anti_leakage_attestation: >-
+    Calibrated strictly on RibSeg v2 CTs (zero use of VinDr-RibCXR 49 holdout images).
+
+camera:
+  projection_mode: perspective_pa
+  sdd_mm: 1800.0
+  sod_mm: 1600.0
+  detector_width_mm: 460.0
+  detector_height_mm: 460.0
+  output_size: [512, 512]
+  ray_step_mm: 1.0
+  centering_mode: ribcage_center
+  isocenter_offset_mm: [0.0, 0.0, 0.0]
+  yaw_deg: 0.0
+  pitch_deg: 0.0
+  roll_deg: 0.0
+  hu_min: -1000.0
+  hu_max: 2000.0
+  mu_water_per_mm: 0.02
+  attenuation_mode: beer_lambert_log
+  mask_hit_threshold_mm: 0.5
+  slab_chunk_steps: 16
+
+qa:
+  min_valid_ribs: 16
+  require_zero_dropped_ribs: true
+  min_rib_area_px: 20
+  min_lr_separation_px: 40.0
+  max_si_order_inversions: 1
+  require_anatomical_overlap: true
+  min_overlap_pixels: 50
+  min_bone_contrast_delta: 0.0
+  min_p99_p1_dynamic_range: 0.5
+  max_border_clipped_ribs: 4
+  max_saturated_high_fraction: 0.05
+  min_detector_clearance_mm: 0.0
