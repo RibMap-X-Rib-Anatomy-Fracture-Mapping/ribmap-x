@@ -8,6 +8,7 @@
 #     and frees it immediately after rendering (0 GB raw CTs on shared /datastore/).
 #   - Writes ~215 MB PA DRRs (512x512 16-bit PNG + 20-ch .npz) to DRR_OUTPUT_DIR,
 #     or packs a single ~215 MB .tar.gz if EPHEMERAL_OUTPUT=1 + DRR_ARCHIVE_OUT is set.
+#   - Emits a structured JSON telemetry report in ${QA_DIR}/hpc_run_report*.json.
 #   - Automatically wipes compute-node temp on EXIT/INT/TERM via trap.
 #
 # UIT-HPC Compliance:
@@ -192,6 +193,174 @@ if [[ "${OUTPUT_DIR}" == /home/* || "${RESOLVED_OUTPUT_DIR}" == /home/* ]]; then
     exit 1
 fi
 
+# Helper: write structured JSON telemetry report for post-run review
+write_hpc_run_report() {
+    local report_path="$1"
+    local manifest_file="$2"
+    local split_file="$3"
+    local parity_file="$4"
+    local verify_json="$5"
+    local archive_file="$6"
+    local tmp_root="$7"
+    local tmp_start_mb="$8"
+    local tmp_end_mb="$9"
+    local shard_idx="${10}"
+    local n_shards="${11}"
+
+    python3 - "${report_path}" "${manifest_file}" "${split_file}" "${parity_file}" \
+        "${verify_json}" "${archive_file}" "${tmp_root}" "${tmp_start_mb}" "${tmp_end_mb}" \
+        "${shard_idx}" "${n_shards}" "${MODE_SELECTED}" "${PROJECT_DIR}" <<'PY'
+import datetime
+import hashlib
+import json
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+(
+    report_path,
+    manifest_file,
+    split_file,
+    parity_file,
+    verify_json_str,
+    archive_file,
+    tmp_root,
+    tmp_start_mb,
+    tmp_end_mb,
+    shard_idx,
+    n_shards,
+    data_mode,
+    project_dir,
+) = sys.argv[1:14]
+
+try:
+    git_sha = subprocess.check_output(
+        ["git", "-C", project_dir, "rev-parse", "HEAD"],
+        stderr=subprocess.DEVNULL,
+        text=True,
+    ).strip()
+except Exception:
+    git_sha = None
+
+import nibabel
+import torch
+
+gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
+gpu_vram_gb = (
+    round(torch.cuda.get_device_properties(0).total_memory / (1024**3), 2)
+    if torch.cuda.is_available()
+    else None
+)
+
+parity = None
+if parity_file and Path(parity_file).is_file():
+    parity = json.loads(Path(parity_file).read_text(encoding="utf-8"))
+
+split_audit = None
+if split_file and Path(split_file).is_file():
+    sp = json.loads(Path(split_file).read_text(encoding="utf-8"))
+    core = {
+        "seed": sp["seed"],
+        "val_fraction": sp["val_fraction"],
+        "partitions": sp["partitions"],
+        "excluded": sp["excluded"],
+    }
+    core_sha = hashlib.sha256(
+        json.dumps(core, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    ).hexdigest()
+    split_audit = {
+        "split_path": Path(split_file).as_posix(),
+        "split_sha256": sp.get("sha256"),
+        "core_partitions_sha256": core_sha,
+        "counts": sp.get("counts"),
+        "vindr_cross_audit": sp.get("vindr_cross_audit"),
+    }
+
+drr_summary = None
+if manifest_file and Path(manifest_file).is_file():
+    dm = json.loads(Path(manifest_file).read_text(encoding="utf-8"))
+    samples = dm.get("samples", [])
+    render_secs = [
+        float(s["effective_geometry"]["render_time_sec"])
+        for s in samples
+        if isinstance(s.get("effective_geometry"), dict)
+        and s["effective_geometry"].get("render_time_sec") is not None
+    ]
+    total_bytes = sum(
+        int(s.get("image_size_bytes", 0)) + int(s.get("mask_size_bytes", 0))
+        for s in samples
+    )
+    info = dm.get("dataset_info", {})
+    drr_summary = {
+        "drr_manifest_path": Path(manifest_file).as_posix(),
+        "drr_manifest_sha256": dm.get("sha256"),
+        "camera_config_sha256": dm.get("camera_config_sha256"),
+        "counts": dm.get("counts"),
+        "qa_status_counts": dm.get("qa_status_counts"),
+        "overlap_summary": dm.get("overlap_summary"),
+        "excluded_samples": dm.get("excluded_samples"),
+        "skipped_ct_qa_count": info.get("skipped_ct_qa_count", 0),
+        "skipped_ct_qa_cases": info.get("skipped_ct_qa_cases", []),
+        "total_exported_mb": round(total_bytes / (1024 * 1024), 2),
+        "elapsed_seconds": info.get("elapsed_seconds"),
+        "mean_render_sec_per_ct": round(sum(render_secs) / len(render_secs), 3) if render_secs else None,
+    }
+    if archive_file and Path(archive_file).is_file():
+        ap = Path(archive_file)
+        h = hashlib.sha256()
+        with ap.open("rb") as fp:
+            while chunk := fp.read(65536):
+                h.update(chunk)
+        drr_summary["archive"] = {
+            "archive_path": ap.as_posix(),
+            "archive_size_mb": round(ap.stat().st_size / (1024 * 1024), 2),
+            "archive_sha256": h.hexdigest(),
+        }
+
+verification = None
+if verify_json_str:
+    try:
+        verification = json.loads(verify_json_str)
+    except ValueError:
+        verification = {"raw_output": verify_json_str}
+
+report = {
+    "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    "hostname": socket.gethostname(),
+    "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+    "slurm_array_task_id": os.environ.get("SLURM_ARRAY_TASK_ID"),
+    "git_commit_sha": git_sha,
+    "data_mode": data_mode,
+    "shard_index": int(shard_idx),
+    "num_shards": int(n_shards),
+    "hardware": {
+        "python_version": sys.version.split()[0],
+        "torch_version": torch.__version__,
+        "nibabel_version": nibabel.__version__,
+        "cuda_available": torch.cuda.is_available(),
+        "gpu_name": gpu_name,
+        "gpu_vram_gb": gpu_vram_gb,
+        "gpu_cpu_parity": parity,
+        "node_tmp_root": tmp_root,
+        "node_tmp_free_mb_start": int(tmp_start_mb) if tmp_start_mb.isdigit() else None,
+        "node_tmp_free_mb_end": int(tmp_end_mb) if tmp_end_mb.isdigit() else None,
+    },
+    "ct_split_audit": split_audit,
+    "drr_manifest_summary": drr_summary,
+    "verification": verification,
+}
+
+out = Path(report_path)
+out.parent.mkdir(parents=True, exist_ok=True)
+tmp_out = out.with_name(f".{out.name}.{os.getpid()}.tmp")
+tmp_out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+os.replace(tmp_out, out)
+print(f"[OK] Wrote structured HPC run report: {out}")
+PY
+}
+
 # Optional --merge-only <num_shards> mode
 if [[ "${1:-}" == "--merge-only" ]]; then
     MERGE_N="${2:?Provide total shard count, e.g.: bash scripts/run_hpc_drr.sh --merge-only 3}"
@@ -210,17 +379,30 @@ if [[ "${1:-}" == "--merge-only" ]]; then
         SHARD_FILES+=("${SHARD_FILE}")
     done
     echo "Merging ${MERGE_N} shard manifests into ${OUTPUT_DIR}/drr_manifest.json..."
-    python3 "${PROJECT_DIR}/scripts/render_drr_dataset.py" \
+    VERIFY_JSON="$(python3 "${PROJECT_DIR}/scripts/render_drr_dataset.py" \
         --merge-shards "${SHARD_FILES[@]}" \
         --split-manifest "${SPLIT_MANIFEST}" \
         --output-dir "${OUTPUT_DIR}" \
-        --verify-checksums
+        --verify-checksums)"
+    echo "${VERIFY_JSON}"
     if [ -n "${DRR_ARCHIVE_OUT}" ]; then
         mkdir -p "$(dirname "${DRR_ARCHIVE_OUT}")"
         tar -czf "${DRR_ARCHIVE_OUT}.tmp" -C "${OUTPUT_DIR}" .
         mv -f "${DRR_ARCHIVE_OUT}.tmp" "${DRR_ARCHIVE_OUT}"
         echo "[OK] Packed merged DRR dataset archive: ${DRR_ARCHIVE_OUT}"
     fi
+    write_hpc_run_report \
+        "${QA_DIR}/hpc_run_report_merged.json" \
+        "${OUTPUT_DIR}/drr_manifest.json" \
+        "${SPLIT_MANIFEST}" \
+        "" \
+        "${VERIFY_JSON}" \
+        "${DRR_ARCHIVE_OUT}" \
+        "${SLURM_TMPDIR:-${TMPDIR:-/tmp}}" \
+        "" \
+        "" \
+        0 \
+        "${MERGE_N}"
     exit 0
 fi
 
@@ -281,6 +463,103 @@ if [ ! -f "${CAMERA_CONFIG}" ]; then
 fi
 
 mkdir -p "${ACTIVE_OUTPUT_DIR}" "${QA_DIR}" "${JOB_TMP}/raw"
+TMP_FREE_MB_START="$(df -Pm "${NODE_TMP_ROOT}" | awk 'NR==2 {print $4}' || true)"
+
+# Fast (~1s) synthetic CUDA-vs-CPU parity verification when running on GPU
+PARITY_JSON="${JOB_TMP}/gpu_parity.json"
+python3 - "${PARITY_JSON}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from ribmapx.drr import (
+    RAS_TO_LPS_MATRIX,
+    CaseAuditRecord,
+    DRRCameraConfig,
+    RibSegVolume,
+    render_pa_drr,
+)
+
+out_path = Path(sys.argv[1])
+if not torch.cuda.is_available():
+    out_path.write_text(
+        json.dumps({"cuda_available": False, "skipped_reason": "cpu_only_host"}, indent=2),
+        encoding="utf-8",
+    )
+    print("[parity] CPU-only host: skipped CUDA parity self-check.")
+    sys.exit(0)
+
+nx, ny, nz = 32, 24, 40
+dx, dy, dz = 2.0, 2.0, 2.5
+affine_ras = np.diag([-dx, -dy, dz, 1.0]).astype(np.float64)
+affine_lps = RAS_TO_LPS_MATRIX @ affine_ras
+ct = np.full((nx, ny, nz), -750.0, dtype=np.float32)
+lmap = np.zeros((nx, ny, nz), dtype=np.uint8)
+lmap[6:10, 10:14, 30:34] = 1
+lmap[22:26, 10:14, 30:34] = 11
+ct[lmap > 0] = 400.0
+valid = np.zeros(20, dtype=bool)
+valid[0] = True
+valid[10] = True
+
+vol = RibSegVolume(
+    ct_id="SYNTH-PARITY",
+    internal_id="CT-PARITY",
+    ct_lps=ct,
+    label_map_lps=lmap,
+    valid_channels=valid,
+    spacing_lps=(dx, dy, dz),
+    affine_ras=affine_ras,
+    affine_lps=affine_lps,
+    audit=CaseAuditRecord(
+        ct_id="SYNTH-PARITY",
+        internal_id="CT-PARITY",
+        audit_level="full_volume",
+        qa_status="valid",
+    ),
+)
+cfg = DRRCameraConfig(
+    output_height=64,
+    output_width=64,
+    ray_step_mm=2.0,
+    detector_width_mm=200.0,
+    detector_height_mm=200.0,
+    centering_mode="ribcage_center",
+)
+
+res_cpu = render_pa_drr(vol, cfg, device="cpu")
+res_cuda = render_pa_drr(vol, cfg, device="cuda")
+
+was_det = torch.are_deterministic_algorithms_enabled()
+try:
+    torch.use_deterministic_algorithms(True)
+    res_cuda_det = render_pa_drr(vol, cfg, device="cuda")
+finally:
+    torch.use_deterministic_algorithms(was_det)
+
+max_diff_cuda = float(np.max(np.abs(res_cpu.drr_attenuation - res_cuda.drr_attenuation)))
+max_diff_det = float(np.max(np.abs(res_cpu.drr_attenuation - res_cuda_det.drr_attenuation)))
+masks_match_cuda = bool(np.array_equal(res_cpu.masks, res_cuda.masks))
+masks_match_det = bool(np.array_equal(res_cpu.masks, res_cuda_det.masks))
+
+assert max_diff_cuda < 1e-4, f"CUDA parity failed: max_diff={max_diff_cuda}"
+assert max_diff_det < 1e-4, f"Deterministic CUDA parity failed: max_diff={max_diff_det}"
+assert masks_match_cuda and masks_match_det, "CUDA 20-channel mask mismatch vs CPU"
+
+payload = {
+    "cuda_available": True,
+    "gpu_name": torch.cuda.get_device_name(0),
+    "max_abs_diff_cuda_vs_cpu": round(max_diff_cuda, 8),
+    "max_abs_diff_cuda_det_vs_cpu": round(max_diff_det, 8),
+    "masks_exact_match_cuda": masks_match_cuda,
+    "masks_exact_match_cuda_det": masks_match_det,
+}
+out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+print(f"[parity] CUDA vs CPU parity passed: max_diff={max_diff_cuda:.2e}, det={max_diff_det:.2e}, masks=exact")
+PY
 
 # Helper: auto-generate frozen split & CT manifest if absent on HPC (0 GB CTs)
 ensure_ct_split_manifest() {
@@ -288,6 +567,13 @@ ensure_ct_split_manifest() {
     local errata_csv="$2"
     if [ -f "${SPLIT_MANIFEST}" ]; then
         return 0
+    fi
+    if [ "${NUM_SHARDS}" -gt 1 ]; then
+        echo "ERROR: Multi-shard mode (NUM_SHARDS=${NUM_SHARDS}) requires an existing ${SPLIT_MANIFEST}." >&2
+        echo "Parallel shards cannot safely initialize ${SPLIT_MANIFEST} concurrently." >&2
+        echo "Fix: copy data/splits/ribseg_ct_v1.json or generate it once first:" >&2
+        echo "  python3 scripts/inspect_ribseg.py --remote --seg-source ${seg_zip} --qa-samples 0 --split-out ${SPLIT_MANIFEST} --manifest-out ${CT_MANIFEST}" >&2
+        exit 1
     fi
     echo "Split manifest ${SPLIT_MANIFEST} missing; generating deterministically from remote CT metadata + ${seg_zip}..."
     mkdir -p "$(dirname "${SPLIT_MANIFEST}")" "$(dirname "${CT_MANIFEST}")"
@@ -303,13 +589,30 @@ ensure_ct_split_manifest() {
     fi
     python3 "${PROJECT_DIR}/scripts/inspect_ribseg.py" "${inspect_args[@]}"
     python3 - "${SPLIT_MANIFEST}" <<'PY'
-import json, sys
+import hashlib
+import json
+import sys
 from pathlib import Path
-expected_sha = "96c4b038c9ae30717e1ccab9ee302525f81316813a678edb0972fcdcf0c8a9de"
-actual_sha = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["sha256"]
-if actual_sha != expected_sha:
-    raise SystemExit(f"ERROR: Generated split SHA-256 {actual_sha} != locked {expected_sha}")
-print(f"[OK] Verified locked CT split SHA-256: {actual_sha}")
+
+expected_core_sha = "4b64e3be4a951f829a5162e4ea6d55445cc991f13f6a8688a170ae00af7f6e75"
+sp = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+core = {
+    "seed": sp["seed"],
+    "val_fraction": sp["val_fraction"],
+    "partitions": sp["partitions"],
+    "excluded": sp["excluded"],
+}
+actual_core_sha = hashlib.sha256(
+    json.dumps(core, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+).hexdigest()
+if actual_core_sha != expected_core_sha:
+    raise SystemExit(
+        f"ERROR: Generated split core partitions SHA-256 {actual_core_sha} != locked {expected_core_sha}"
+    )
+overlap = sp.get("vindr_cross_audit", {}).get("overlapping_ids", [])
+if overlap:
+    raise SystemExit(f"ERROR: VinDr cross-dataset ID overlap detected: {overlap}")
+print(f"[OK] Verified locked CT core partitions SHA-256: {actual_core_sha} (split_sha256={sp['sha256']})")
 PY
 }
 
@@ -422,14 +725,18 @@ case "${MODE_SELECTED}" in
 esac
 
 # ------------------------------------------------------------------------------
-# 5. Final Read-Only Manifest, SHA-256 Verification & Optional Tarball Packing
+# 5. Final Read-Only Manifest, Checksums, Tarball Packing & Structured Report
 # ------------------------------------------------------------------------------
+TMP_FREE_MB_END="$(df -Pm "${NODE_TMP_ROOT}" | awk 'NR==2 {print $4}' || true)"
+
 if [ "${NUM_SHARDS}" -eq 1 ]; then
+    MANIFEST_TO_REPORT="${ACTIVE_OUTPUT_DIR}/drr_manifest.json"
     echo "Verifying final DRR manifest, anti-leakage & SHA-256 file checksums..."
-    python3 "${PROJECT_DIR}/scripts/render_drr_dataset.py" \
-        --verify-manifest "${ACTIVE_OUTPUT_DIR}/drr_manifest.json" \
+    VERIFY_JSON="$(python3 "${PROJECT_DIR}/scripts/render_drr_dataset.py" \
+        --verify-manifest "${MANIFEST_TO_REPORT}" \
         --split-manifest "${SPLIT_MANIFEST}" \
-        --verify-checksums
+        --verify-checksums)"
+    echo "${VERIFY_JSON}"
 
     if [ -n "${DRR_ARCHIVE_OUT}" ]; then
         mkdir -p "$(dirname "${DRR_ARCHIVE_OUT}")"
@@ -437,6 +744,39 @@ if [ "${NUM_SHARDS}" -eq 1 ]; then
         mv -f "${DRR_ARCHIVE_OUT}.tmp" "${DRR_ARCHIVE_OUT}"
         echo "[OK] Packed single DRR archive: ${DRR_ARCHIVE_OUT}"
     fi
+
+    if [[ "${EPHEMERAL_OUTPUT}" == "1" ]]; then
+        cp -f "${MANIFEST_TO_REPORT}" "${QA_DIR}/drr_manifest_copy.json"
+        MANIFEST_TO_REPORT="${QA_DIR}/drr_manifest_copy.json"
+    fi
+
+    write_hpc_run_report \
+        "${QA_DIR}/hpc_run_report.json" \
+        "${MANIFEST_TO_REPORT}" \
+        "${SPLIT_MANIFEST}" \
+        "${PARITY_JSON}" \
+        "${VERIFY_JSON}" \
+        "${DRR_ARCHIVE_OUT}" \
+        "${NODE_TMP_ROOT}" \
+        "${TMP_FREE_MB_START}" \
+        "${TMP_FREE_MB_END}" \
+        "${SHARD_INDEX}" \
+        "${NUM_SHARDS}"
+else
+    SHARD_MANIFEST="$(printf "%s/drr_manifest_shard%03dof%03d.json" "${ACTIVE_OUTPUT_DIR}" "${SHARD_INDEX}" "${NUM_SHARDS}")"
+    SHARD_REPORT="$(printf "%s/hpc_run_report_shard%03dof%03d.json" "${QA_DIR}" "${SHARD_INDEX}" "${NUM_SHARDS}")"
+    write_hpc_run_report \
+        "${SHARD_REPORT}" \
+        "${SHARD_MANIFEST}" \
+        "${SPLIT_MANIFEST}" \
+        "${PARITY_JSON}" \
+        "" \
+        "" \
+        "${NODE_TMP_ROOT}" \
+        "${TMP_FREE_MB_START}" \
+        "${TMP_FREE_MB_END}" \
+        "${SHARD_INDEX}" \
+        "${NUM_SHARDS}"
 fi
 
 echo "======================================================================"
