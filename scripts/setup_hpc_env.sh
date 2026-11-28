@@ -125,6 +125,7 @@ pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
 pip install \
     "segmentation-models-pytorch>=0.3.3" \
     "pydicom>=3.0.2" \
+    "nibabel>=5.2" \
     "opencv-python-headless>=4.9.0" \
     "scipy>=1.11.0" \
     "pillow>=10.0.0" \

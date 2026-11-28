@@ -41,7 +41,6 @@
 *.pickle
 *.rle
 
-
 # Raster images are blocked by default: could be medical images or embedded labels.
 # Whitelist specific, reviewed non-patient assets later if truly needed.
 *.png

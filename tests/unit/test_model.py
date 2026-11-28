@@ -54,3 +54,34 @@ def test_rejects_incompatible_s0_model_contract(config, key, value):
     config["model"][key] = value
     with pytest.raises(ValueError, match=key):
         build_model(config, pretrained=False)
+
+
+def test_build_model_supports_s1_pretrain_and_enforces_parity():
+    s1_path = (
+        Path(__file__).resolve().parents[2] / "configs/segmentation/s1_pretrain.yaml"
+    )
+    s1_cfg = yaml.safe_load(s1_path.read_text(encoding="utf-8"))
+    model = build_model(s1_cfg, pretrained=False).eval()
+    image = torch.randn(1, 3, 64, 64)
+    with torch.no_grad():
+        logits = model(image)
+    assert logits.shape == (1, 20, 64, 64)
+    assert torch.isfinite(logits).all()
+
+    # S1 must have drr_pretraining=True and must NEVER initialize from S0 checkpoint
+    bad_drr_flag = yaml.safe_load(s1_path.read_text(encoding="utf-8"))
+    bad_drr_flag["model"]["drr_pretraining"] = False
+    with pytest.raises(ValueError, match="drr_pretraining"):
+        build_model(bad_drr_flag, pretrained=False)
+
+    bad_s0_init = yaml.safe_load(s1_path.read_text(encoding="utf-8"))
+    bad_s0_init["model"]["init_from_s0_checkpoint"] = True
+    with pytest.raises(ValueError, match="init_from_s0_checkpoint"):
+        build_model(bad_s0_init, pretrained=False)
+
+    bad_s0_path = yaml.safe_load(s1_path.read_text(encoding="utf-8"))
+    bad_s0_path["model"]["init_from_s0_checkpoint"] = (
+        "models/checkpoints/SEG-S0-42_best.pt"
+    )
+    with pytest.raises(ValueError, match="init_from_s0_checkpoint"):
+        build_model(bad_s0_path, pretrained=False)

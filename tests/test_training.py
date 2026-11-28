@@ -487,6 +487,9 @@ def test_resume_rejects_mismatched_run_before_mutating_live_state(
     config, tmp_path, mismatch
 ):
     seed_everything(42)
+    config = deepcopy(config)
+    if mismatch == "seed":
+        config["experiment"]["seeds"] = [42, 123]
     metadata = {"dataset_sha256": "dataset-v1", "split_sha256": "split-v1"}
     original = make_trainer(
         TinySegmenter(), config, tmp_path / "original", metadata=metadata

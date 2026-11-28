@@ -1,4 +1,4 @@
-﻿# Task 1 — Handoff Data Processing
+# Task 1 — Handoff Data Processing
 
 Ngày bàn giao: 2026-11-19. Protocol: v1.0. Phạm vi: triển khai và kiểm tra có giới hạn; chưa huấn luyện S0, chưa đánh giá holdout.
 
@@ -16,7 +16,7 @@ Nguồn local nằm ngoài Git: `../VinDR-RibCXR/VinDR-RibCXR dataset/{Data.zip,
 
 - Manifest: `data/splits/vindr_ribcxr_real_v1.json` (Git ignored).
 - Số lượng thực tế: **156 train, 40 internal validation, 49 official holdout**.
-- Split seed: 42. Ba training seeds 42/123/2026 dùng cùng manifest.
+- Split seed: 42. (Protocol v1.1 khóa 1 training seed 42 duy nhất cho S0 và S1; cùng sử dụng manifest này; v1.0 cũ từng dự kiến 42/123/2026).
 - Split SHA-256: `e3d5ce8c2648b4a9966244b11bd09aea9b130aa6fec2321eb957ea1162610bb6`.
 - Quy tắc: sắp xếp group ID; shuffle bằng Python Random(42); lấy ceil(20% số group) làm validation. Không phụ thuộc thứ tự JSON.
 - Không có patient ID đã xác minh: manifest ghi `image_id_only_patient_identity_unavailable`. Đây không phải bằng chứng không trùng bệnh nhân. Không suy ra patient ID từ tên ảnh.

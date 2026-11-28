@@ -1,11 +1,11 @@
-# RibMap-X — SEG-S0 (real-only); follows docs/experiment_protocol.md v1.0
+# RibMap-X — SEG-S0 (real-only); follows docs/RibMap-X_experiment_protocol.md v1.1
 # Project-defined configuration; NOT the original authors' main.py/config schema.
 experiment:
   id: SEG-S0
-  protocol_version: '1.0'
+  protocol_version: '1.1'
   status: locked
   run_id_pattern: 'SEG-S0-{seed}-{sequence:03d}'
-  seeds: [42, 123, 2026]
+  seeds: [42]  # Reduced from [42, 123, 2026] in protocol v1.1
 
 # All dataset paths below are LOCAL ONLY, never committed with actual patient data.
 data:

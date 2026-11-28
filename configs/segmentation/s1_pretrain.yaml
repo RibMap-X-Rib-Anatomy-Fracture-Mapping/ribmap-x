@@ -1,0 +1,113 @@
+# RibMap-X — SEG-S1 Stage 1 (DRR Pretraining); follows docs/RibMap-X_experiment_protocol.md v1.1 (§3–§4)
+# Starts strictly from ImageNet EfficientNet-B0 encoder weights (NEVER from SEG-S0 checkpoint).
+# Best DRR validation checkpoint initializes Stage 2 fine-tuning on real VinDr-RibCXR (seed 42).
+experiment:
+  id: SEG-S1-PRETRAIN
+  protocol_version: '1.1'
+  status: locked
+  run_id_pattern: 'SEG-S1-PRETRAIN-{seed}-{sequence:03d}'
+  seeds: [42]
+
+# All dataset paths below are LOCAL / HPC /datastore/ ONLY, never committed with medical images.
+data:
+  dataset: RibSeg_v2_PA_DRR
+  local_root: data/processed/drr_pa_v1
+  drr_manifest: data/processed/drr_pa_v1/drr_manifest.json
+  camera_config: configs/drr/pa_calibrated_v1.yaml
+  frozen_ct_split_manifest: data/splits/ribseg_ct_v1.json
+  ct_split_seed: 42
+  ct_split_val_fraction: 0.20
+  label_order: [R1, R2, R3, R4, R5, R6, R7, R8, R9, R10,
+                L1, L2, L3, L4, L5, L6, L7, L8, L9, L10]
+  mask_format: 20_independent_binary_channels_uint8_npz_no_argmax
+  missing_annotations_are_negative: false
+  preserve_overlapping_masks: true
+
+# 100% identical preprocessing parity with SEG-S0 (configs/segmentation/s0.yaml)
+preprocessing:
+  input_size: [512, 512]
+  keep_aspect_ratio: true
+  image_interpolation: bilinear
+  mask_interpolation: nearest
+  padding: zero
+  grayscale: true
+  dicom_invert_monochrome1_when_applicable: true
+  intensity_clip_percentiles: [1, 99]
+  intensity_scale: [0.0, 1.0]
+  repeat_to_three_channels: true
+  imagenet_mean: [0.485, 0.456, 0.406]
+  imagenet_std: [0.229, 0.224, 0.225]
+
+model:
+  architecture: unetplusplus
+  encoder: efficientnet-b0
+  encoder_weights: imagenet
+  init_from_s0_checkpoint: false  # Strictly prohibited by Protocol v1.1 parity invariant
+  in_channels: 3
+  out_channels: 20
+  output: logits
+  activation_for_inference: sigmoid
+  threshold: 0.50
+  drr_pretraining: true
+
+# Protocol v1.1 §4 DRR pretraining hyperparameters
+training:
+  max_epochs: 60
+  micro_batch_size: 1
+  gradient_accumulation_steps: 16
+  effective_batch_size: 16
+  optimizer:
+    name: AdamW
+    learning_rate: 0.0003
+    weight_decay: 0.0001
+  loss:
+    name: bce_soft_dice
+    bce_weight: 0.5
+    soft_dice_weight: 0.5
+    epsilon: 0.000001
+    ignore_unverified_channels: true
+  scheduler:
+    name: ReduceLROnPlateau
+    monitor: val_macro_dice
+    mode: max
+    factor: 0.5
+    patience: 5
+    min_lr: 0.000001
+  early_stopping:
+    monitor: val_macro_dice
+    mode: max
+    patience: 12
+  precision:
+    cuda_amp: true
+    gradient_scaling: true
+  augmentations:
+    train_only: true
+    rotation_degrees: [-5, 5]
+    translation_fraction: [-0.03, 0.03]
+    scale: [0.95, 1.05]
+    brightness_fraction: [-0.10, 0.10]
+    contrast_fraction: [-0.10, 0.10]
+    horizontal_flip: false
+    vertical_flip: false
+    geometric_transform_image_and_mask_together: true
+
+evaluation:
+  checkpoint_selection: best_val_macro_dice
+  primary_metric: macro_dice
+  secondary_metrics: [iou, precision, recall]
+  threshold: 0.50
+  compute_per_rib_metrics: true
+  holdout_test_usage: prohibited_in_pretraining
+
+tracking:
+  save_resolved_config: true
+  save_git_commit_sha: true
+  save_dataset_and_split_hashes: true
+  save_drr_manifest_and_camera_hashes: true
+  save_seed_and_software_versions: true
+  save_validation_metrics_and_best_epoch: true
+  save_checkpoint_sha256: true
+  local_runs_dir: experiments/runs
+  local_checkpoints_dir: models/checkpoints
+  approved_hf_model_repo: ribmap-x-team/rib-seg-drr-ft
+  hf_upload: reviewed_best_checkpoint_only
