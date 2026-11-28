@@ -1142,13 +1142,16 @@ def render_pa_drr(
         step_widths_list = [cfg.ray_step_mm] * n_full
         if rem > 1e-5 or not step_widths_list:
             step_widths_list.append(max(rem, 1e-6))
-        step_widths = torch.tensor(step_widths_list, device=dev, dtype=torch.float32)
-        cum_edges = torch.cumsum(step_widths, dim=0)
-        t_samples = t_start + cum_edges - 0.5 * step_widths
-        # Precompute CPU step midpoints & min ray length once to avoid per-chunk GPU->CPU syncs
-        t_samples_cpu = t_samples.detach().cpu().tolist()
+        step_widths_np = np.asarray(step_widths_list, dtype=np.float32)
+        cum_edges_np = np.cumsum(step_widths_np, dtype=np.float64)
+        t_samples_np = (
+            t_start + cum_edges_np - 0.5 * step_widths_np.astype(np.float64)
+        ).astype(np.float32)
+        t_samples_cpu = t_samples_np.tolist()
+        step_widths = torch.from_numpy(step_widths_np).to(dev)
+        t_samples = torch.from_numpy(t_samples_np).to(dev)
         min_ray_len = float(ray_lengths.min().item())
-        n_steps = int(step_widths.numel())
+        n_steps = int(step_widths_np.size)
         dt_eff = span_t / float(n_steps)
 
         # Coronal-contiguous layout (1, 1, D=Ny, H=Nz, W=Nx) yields ~2-7x better cache locality
