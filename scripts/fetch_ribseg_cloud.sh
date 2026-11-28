@@ -256,14 +256,12 @@ else
         fi
     fi
     if [[ ! -f "${RIBSEG_ZIP}" ]]; then
-        if command -v gdown &> /dev/null; then
-            if ! gdown "1ZZGGrhd0y1fLyOZGo_Y-wlVUP4lkHVgm" -O "${RIBSEG_ZIP}" || ! verify_ribseg_zip "${RIBSEG_ZIP}"; then
-                echo "  [WARN] gdown did not produce a valid ribseg_v2.zip; removing partial/corrupt file and falling back to curl..." >&2
-                rm -f "${RIBSEG_ZIP}"
-                curl -fL -A "ribmapx-fetch/1.0" "${RIBSEG_URL}" -o "${RIBSEG_ZIP}"
+        if ! curl -fL -A "ribmapx-fetch/1.0" "${RIBSEG_URL}" -o "${RIBSEG_ZIP}" || ! verify_ribseg_zip "${RIBSEG_ZIP}"; then
+            rm -f "${RIBSEG_ZIP}"
+            if command -v gdown &> /dev/null; then
+                echo "  [WARN] Direct curl did not produce a valid ribseg_v2.zip; falling back to gdown..." >&2
+                gdown "1ZZGGrhd0y1fLyOZGo_Y-wlVUP4lkHVgm" -O "${RIBSEG_ZIP}" || rm -f "${RIBSEG_ZIP}"
             fi
-        else
-            curl -fL -A "ribmapx-fetch/1.0" "${RIBSEG_URL}" -o "${RIBSEG_ZIP}"
         fi
     fi
     if ! verify_ribseg_zip "${RIBSEG_ZIP}"; then

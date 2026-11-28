@@ -107,6 +107,7 @@ fi
 PARENT_DIR="$(cd "${PROJECT_DIR}/.." && pwd)"
 cd "${PROJECT_DIR}"
 mkdir -p "${PROJECT_DIR}/logs"
+sed -i 's/\r$//' "${PROJECT_DIR}"/scripts/*.sh 2>/dev/null || true
 
 export PYTHONPATH="${PROJECT_DIR}/src:${PYTHONPATH:-}"
 export PYTHONUNBUFFERED=1
@@ -633,6 +634,19 @@ fi
 
 mkdir -p "${ACTIVE_OUTPUT_DIR}" "${QA_DIR}" "${JOB_TMP}/raw"
 TMP_FREE_MB_START="$(df -Pm "${NODE_TMP_ROOT}" | awk 'NR==2 {print $4}' || true)"
+OUT_FREE_MB_START="$(df -Pm "${ACTIVE_OUTPUT_DIR}" | awk 'NR==2 {print $4}' || true)"
+HOME_FREE_MB_START="$(df -Pm "${HOME}" | awk 'NR==2 {print $4}' || true)"
+echo "[disk] Free MB at start -> output(${ACTIVE_OUTPUT_DIR})=${OUT_FREE_MB_START:-?} MB | home(${HOME})=${HOME_FREE_MB_START:-?} MB | tmp(${NODE_TMP_ROOT})=${TMP_FREE_MB_START:-?} MB"
+
+# Clean up any 0-byte corrupted files left by a prior interrupted/quota-hit run
+find "${QA_DIR}" "${ACTIVE_OUTPUT_DIR}" -type f -empty -delete 2>/dev/null || true
+
+if [[ "${OUT_FREE_MB_START}" =~ ^[0-9]+$ ]] && (( OUT_FREE_MB_START < 250 )); then
+    msg="ERROR: Insufficient free space on output filesystem (${ACTIVE_OUTPUT_DIR}): ${OUT_FREE_MB_START} MB free (< 250 MB required). Free space on /datastore (e.g. conda clean --all -y) or run with EPHEMERAL_OUTPUT=1."
+    echo "${msg}"
+    echo "${msg}" >&2
+    exit 1
+fi
 
 # Fast (~1s) synthetic CUDA-vs-CPU parity verification when running on GPU
 CURRENT_STEP="gpu_parity"
@@ -968,10 +982,22 @@ if [ "${NUM_SHARDS}" -eq 1 ]; then
 
     if [ -n "${DRR_ARCHIVE_OUT}" ]; then
         CURRENT_STEP="pack_archive"
-        mkdir -p "$(dirname "${DRR_ARCHIVE_OUT}")"
-        tar -czf "${DRR_ARCHIVE_OUT}.tmp" -C "${ACTIVE_OUTPUT_DIR}" .
-        mv -f "${DRR_ARCHIVE_OUT}.tmp" "${DRR_ARCHIVE_OUT}"
-        echo "[OK] Packed single DRR archive: ${DRR_ARCHIVE_OUT}"
+        ARCHIVE_DIR="$(dirname "${DRR_ARCHIVE_OUT}")"
+        mkdir -p "${ARCHIVE_DIR}"
+        ARCH_FREE_MB="$(df -Pm "${ARCHIVE_DIR}" | awk 'NR==2 {print $4}' || true)"
+        if [[ "${EPHEMERAL_OUTPUT}" != "1" && "${ARCH_FREE_MB}" =~ ^[0-9]+$ ]] && (( ARCH_FREE_MB < 300 )); then
+            echo "[warn] Low free space on ${ARCHIVE_DIR} (${ARCH_FREE_MB} MB < 300 MB); skipping duplicate .tar.gz archive and keeping verified DRR directory ${ACTIVE_OUTPUT_DIR}."
+            DRR_ARCHIVE_OUT=""
+        elif tar -czf "${DRR_ARCHIVE_OUT}.tmp" -C "${ACTIVE_OUTPUT_DIR}" . && mv -f "${DRR_ARCHIVE_OUT}.tmp" "${DRR_ARCHIVE_OUT}"; then
+            echo "[OK] Packed single DRR archive: ${DRR_ARCHIVE_OUT}"
+        elif [[ "${EPHEMERAL_OUTPUT}" != "1" ]]; then
+            rm -f "${DRR_ARCHIVE_OUT}.tmp"
+            echo "[warn] Packing ${DRR_ARCHIVE_OUT} failed (likely disk quota); keeping verified DRR directory ${ACTIVE_OUTPUT_DIR}."
+            DRR_ARCHIVE_OUT=""
+        else
+            rm -f "${DRR_ARCHIVE_OUT}.tmp"
+            exit 1
+        fi
     fi
 
     if [[ "${EPHEMERAL_OUTPUT}" == "1" ]]; then
