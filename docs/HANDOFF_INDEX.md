@@ -1,0 +1,48 @@
+# RibMap-X — Multi-Agent Context & Task Handoff Index
+
+> **Mandatory Entrypoint for All Contributors & AI Agents (Antigravity, Claude Code, Codex, Cursor, Copilot, Gemini CLI, Orca):**
+>
+> 1. **AT SESSION START (Before coding or planning):** Read `AGENTS.md`, `docs/RibMap-X_experiment_protocol.md` (v1.1), this `docs/HANDOFF_INDEX.md`, `docs/filepath.md`, and **all upstream `docs/*handoff*.md` files** listed below for your track (also scan `docs/` for any newer `*_handoff*.md` files). **Do NOT guess file paths, tensor contracts, label orders, split hashes, or external data links.**
+> 2. **AT TASK COMPLETION (Before pushing/merging to `main`):** Create `docs/<track>_task<N>_handoff.md` (or `docs/<scope>_handoff.md`) following `docs/HANDOFF_TEMPLATE.md`, update this `docs/HANDOFF_INDEX.md` and `docs/filepath.md`, and verify CI rules (`LF` line endings, `ruff`, `pytest`, zero committed images/weights/archives).
+
+---
+
+## 1. Track & Task Handoff Registry
+
+| Track / Task ID | Description | Status | Handoff & Context Docs (Read These!) | Upstream Dependencies | Downstream Next Task |
+|---|---|---|---|---|---|
+| **S0-Task1** | VinDr-RibCXR DICOM/PNG + polygon loader, frozen 156/40/49 split (`seed=42`) | `DONE` | [task1_handoff.md](task1_handoff.md) | Protocol v1.1, `s0.yaml` | `S0-Task2`, `S0-Task3`, `S0-Task4`, `S1-Task3` |
+| **S0-Task2** | `SEG-S0` U-Net++/EfficientNet-B0 (`build_model`, `Trainer`, Masked BCE+SoftDice) | `DONE` | [filepath.md](filepath.md#L39-L145) | `S0-Task1`, `s0.yaml` | `S0-Task4`, `S1-Task3` |
+| **S0-Task3 / Eval** | 20-channel spatial & clinical metrics (`ValidationDiceAccumulator`, `evaluate_dataset`, HD95/ASSD) | `IMPLEMENTED` | [metrics.py](../src/ribmapx/evaluation/metrics.py), [evaluate_s0.py](../scripts/evaluate_s0.py) | `S0-Task1`, `S0-Task2` | `S0-S1-Ablation` *(verify inference wiring before holdout test)* |
+| **S0-Task4 (Run `SEG-S0-42-001`)** | `scripts/train_s0.py` + `SEG-S0` real-only baseline (`seed=42`) | `DONE (Run Archived)` | [train_s0.py](../scripts/train_s0.py), [RibMap-X_experiment_protocol.md](RibMap-X_experiment_protocol.md#L16) | `S0-Task1..3` | Author `docs/s0_task4_handoff.md` when sharing `SEG-S0-42-001` Drive/HF weights for final ablation |
+| **S1-Task1** | RibSeg v2 + RibFrac 660-CT audit, `LPS` alignment, `24->20` mapping, frozen 517/130/13 split (`seed=42`) | `DONE` | [s1_task1_handoff.md](s1_task1_handoff.md), [ribseg_v2_data_guide.md](ribseg_v2_data_guide.md) | Protocol v1.1 | `S1-Task2` |
+| **S1-Task2** | PA cone-beam DRR calibration (`pa_calibrated_v1.yaml`), H200 647-CT render (`646 VALID`, `1 EXCLUDED`), `DRRSegmentationDataset` | `DONE` | [s1_task2_handoff.md](s1_task2_handoff.md), [s1_drr_hpc_run_report.json](s1_drr_hpc_run_report.json) | `S1-Task1`, `S0-Task1/2` | **`S1-Task3`** (`SEG-S1` Pretrain + Fine-tune) |
+| **S1-Task3** | `SEG-S1` Stage 1 (DRR Pretrain on `drr_pa_v1`, 60 ep, `lr=3e-4`) -> Stage 2 (VinDr Fine-tune, 100 ep, `lr=1e-4`, `seed=42`) | `READY TO START` | Read [s1_task1_handoff.md](s1_task1_handoff.md), [s1_task2_handoff.md](s1_task2_handoff.md), [task1_handoff.md](task1_handoff.md), [filepath.md](filepath.md#L39-L145) | `S1-Task2`, `S0-Task1`, `S0-Task2` | Must author `docs/s1_task3_handoff.md` -> `S0-S1-Ablation` |
+| **S0-S1-Ablation** | Paired bootstrap (`2000` resamples, 95% CI, $\Delta\text{Dice}$) on **49 VinDr official holdout** (ONE final test only) | `PENDING` | [RibMap-X_experiment_protocol.md](RibMap-X_experiment_protocol.md) | `S0-Task4`, `S1-Task3`, `S0-Task3` | Must author `docs/eval_ablation_handoff.md` |
+| **FRAC / ASSOC / APP** | Fracture detection, rib-fracture geometric association, uncertainty & demo pipeline | `PENDING` | [RIBMAP_X_ROADMAP.md](RIBMAP_X_ROADMAP.md) | Segmentation + VinDr-CXR audit | Must author `docs/frac_*_handoff.md` / `docs/pipeline_handoff.md` |
+
+---
+
+## 2. Git-Tracked Splits & Off-Git Shared Team Artifacts
+
+Because `.gitignore` and CI (`.github/workflows/ci.yml`) block binaries, medical images, and checkpoints from GitHub, large artifacts are distributed off-Git and **always verified by SHA-256**:
+
+| Artifact | Availability / Storage Location | Size | Canonical SHA-256 / Hash | Purpose |
+|---|---|---|---|---|
+| **Frozen CT 80/20 Split (`517 train / 130 val / 13 excluded`)** | **Tracked on `main`:** [configs/splits/ribseg_ct_v1.json](../configs/splits/ribseg_ct_v1.json) *(copy to `data/splits/ribseg_ct_v1.json`)* | ~60 KB | `core_partitions_sha256 = a92c523264cb1f9aba4a7b6a1249262f367b26f7f36e39499c94d6f3a6e8241b` *(Git file SHA: `96c4b038...`; HPC audit SHA: `c6d48e84...` — both equivalent)* | Required for `DRRSegmentationDataset` & split checks |
+| **Full 647-CT PA DRR Archive (`drr_pa_v1.tar.gz`)** | Team Google Drive: `<PENDING_UPDATE_FILE_ID>` *(HPC archive: `/datastore/khanhnd/vixray/data/drr_pa_v1.tar.gz`)* | `224.38 MiB` (`235,283,680 B`) | `15efa73f2f08dcba7b1b8a7a580aa3f80d19353c89f025e2a3a56bd36801e685` | **Mandatory input for `S1-Task3` DRR Pretraining (`646 VALID`: `516 train`, `130 val`, `1 excluded`)** |
+| **S1 Task 1 + Pilot Verification Bundle (`ribseg_task1_handoff_bundle.zip`)** | Team Google Drive: `<PENDING_UPDATE_FILE_ID>` | `29.96 MiB` (`31,420,573 B`) | *(Local bundle; contains `ribseg_ct_manifest.json`, `drr_pa_pilot_v1/`, `ribseg_qa/`, `drr_qa/`)* | Optional audit, 12-CT pilot debugging & visual QA inspection |
+| **VinDr-RibCXR Real CXR Dataset (`Data.zip`, `Annotations.zip`)** | Team local/Colab/Drive/HPC storage *(see [HPC_VINDR_DEPLOYMENT_GUIDE.md](HPC_VINDR_DEPLOYMENT_GUIDE.md))* | ~2.5 GB | Frozen split manifest `e3d5ce8c2648b4a9966244b11bd09aea9b130aa6fec2321eb957ea1162610bb6` (`156 train / 40 val / 49 holdout`) | Used in `SEG-S0`, `SEG-S1` Stage 2 fine-tune, and ONE final holdout evaluation |
+| **`SEG-S0-42-001` Checkpoint (`best.pt`)** | Team external storage *(Author of `S0-Task4` to add Drive/HF link + SHA-256 here)* | ~TBD | `<PENDING_UPDATE_SHA256>` | Baseline comparison only (**NEVER initialize `SEG-S1` from this!**) |
+
+> **Tip:** Once a file (such as `drr_pa_v1.tar.gz` or `SEG-S1` checkpoints) is uploaded to the shared Google Drive or Private Hugging Face Hub, replace `<PENDING_UPDATE_FILE_ID>` in this table and inside the corresponding `docs/*_handoff.md` and push to `main` so every teammate's AI agent knows the exact `gdrive:<FILE_ID>` automatically.
+
+---
+
+## 3. Handoff Authoring Checklist (When You Finish a Task)
+
+1. Copy [docs/HANDOFF_TEMPLATE.md](HANDOFF_TEMPLATE.md) to `docs/<track>_task<N>_handoff.md`.
+2. Fill **every** section honestly: scope boundaries, locked invariants, API/tensor contracts, exact external URIs + SHA-256s + staging commands, tested `pytest`/`ruff` outputs, and downstream action checklist.
+3. Add or update the row in Section 1 (and Section 2 if any external asset/checkpoint changed) of this `docs/HANDOFF_INDEX.md`.
+4. Update [docs/filepath.md](filepath.md) with any newly added modules, configs, scripts, tests, or docs.
+5. Verify LF line endings (`0` `\r` bytes on `.sh/.py/.yaml/.json/.md`), run `ruff check`, `ruff format --check`, and `pytest -q tests`, then commit and push/merge to `main`.
