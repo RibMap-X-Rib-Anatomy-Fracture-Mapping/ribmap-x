@@ -66,3 +66,25 @@ When assigned specific tasks, read and apply the corresponding skill guide:
   * `main`: Protected, deployable/reproducible code only.
   * Feature branches: `feat/seg-s0`, `feat/drr-simulation`, `feat/seg-s1`, `feat/fracture-det`.
 * **Run Artifacts**: Output run configs, locked seed (`42` under Protocol v1.1; historical S0 runs retain seed provenance), git commit hash, and split SHA-256 to `experiments/runs/`.
+
+---
+
+## 5. Mandatory Multi-Agent Context & Task Handoff Protocol
+
+Every AI agent (Antigravity, Codex, Claude Code, Cursor, Copilot, Gemini CLI, Orca) and contributor **MUST** follow this closed-loop handoff workflow so cross-member sessions never lose context, duplicate work, or guess conventions:
+
+1. **On Session Start — Automatic Context Bootstrap (READ FIRST):**
+   Before planning, answering architectural questions, or editing any file, automatically read in order:
+   1. [AGENTS.md](AGENTS.md) and [docs/RibMap-X_experiment_protocol.md](docs/RibMap-X_experiment_protocol.md) (`v1.1`).
+   2. [docs/HANDOFF_INDEX.md](docs/HANDOFF_INDEX.md) — master registry of completed/active tasks, upstream-to-downstream dependencies, external Google Drive / HF / HPC artifact links, and canonical SHA-256 checksums.
+   3. [docs/filepath.md](docs/filepath.md) — module layout, ownership, and data/tensor/checkpoint contracts.
+   4. All relevant upstream `docs/*handoff*.md` files (e.g., [docs/task1_handoff.md](docs/task1_handoff.md), [docs/s1_task1_handoff.md](docs/s1_task1_handoff.md), [docs/s1_task2_handoff.md](docs/s1_task2_handoff.md)) and referenced telemetry reports (e.g., [docs/s1_drr_hpc_run_report.json](docs/s1_drr_hpc_run_report.json)). Always scan `docs/` for any newer `*_handoff*.md` files not yet listed in the index.
+   * **Zero-Guesswork Rule:** Never invent or re-derive label orders, NIfTI/PA axes, split partitions, SHA-256 hashes, Drive/HPC URIs, or checkpoint loading rules that are already locked in an upstream handoff doc.
+
+2. **On Task Completion — Mandatory Handoff Creation (WRITE BEFORE PUSH/MERGE TO `main`):**
+   Whenever finishing a task, milestone, or PR-ready feature, BEFORE declaring the task complete or pushing/merging to `main`, you **MUST**:
+   1. Create (or update) a dedicated Markdown handoff file inside `docs/` using [docs/HANDOFF_TEMPLATE.md](docs/HANDOFF_TEMPLATE.md) and naming it:
+      `docs/<track>_task<N>_handoff.md` (examples: `docs/s0_task3_handoff.md`, `docs/s1_task3_handoff.md`, `docs/frac_task1_handoff.md`), or `docs/<scope>_handoff.md` for cross-track milestones (`docs/eval_ablation_handoff.md`, `docs/pipeline_handoff.md`).
+   2. Fill all template sections honestly with **maximum reproducible context**: scope boundaries (done vs NOT done), locked invariants, modified files + exact Python API / tensor / checkpoint contracts, external off-Git artifact URIs/Drive `FILE_ID`s + SHA-256 checksums + 1-command staging snippets, directly observed `pytest`/`ruff`/GPU telemetry, and an actionable checklist for the next teammate's AI.
+   3. Register/update the task row and external artifact table in [docs/HANDOFF_INDEX.md](docs/HANDOFF_INDEX.md), and update [docs/filepath.md](docs/filepath.md) if new files or public APIs were added.
+   4. **Keep Git Clean:** NEVER embed or commit images (`.png`, `.nii.gz`, `.dcm`), checkpoints (`.pt`, `.pth`, `.ckpt`), archives (`.zip`, `.tar.gz`), or files inside `data/`, `outputs/`, `models/`, or `experiments/runs/`. Ensure `LF` line endings (per `.gitattributes`), `ruff check`, `ruff format --check`, and `pytest -q tests` pass before committing and pushing/merging to `main`.

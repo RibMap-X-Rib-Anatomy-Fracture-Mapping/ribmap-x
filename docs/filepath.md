@@ -157,7 +157,12 @@ Completed under Protocol v1.1 (`docs/RibMap-X_experiment_protocol.md`) with 120 
 | `configs/segmentation/s1_pretrain.yaml` | Locked `SEG-S1` DRR pretraining configuration (`max_epochs=60`, `lr=3e-4`, `patience=12`, `seed=42`, `init_from_s0_checkpoint=false`). |
 | `configs/splits/ribseg_ct_v1.json` | Git-tracked copy of the frozen 80/20 RibSeg v2 CT split (`517 train`, `130 val`, `13 excluded`, `seed=42`, `core_partitions_sha256=a92c523264cb1f9aba4a7b6a1249262f367b26f7f36e39499c94d6f3a6e8241b`) so every team member has the exact split immediately upon `git pull`. |
 | `docs/s1_drr_hpc_run_report.json` | Git-tracked structured telemetry report from the full 647-CT NVIDIA H200 run (`job 198225`: `646 valid = 516 train + 130 val`, `1 excluded = RibFrac439`, `drr_manifest_sha256=1e75441f87e42306c282097f026a32c49b79d93af5471554155b8a518f0e6f8b`). |
-| `docs/s1_task1_handoff.md` | Full technical AI handoff specification for Task 1 -> Task 2 / Task 3. |
+| `docs/s1_task1_handoff.md` | Full technical AI handoff specification for S1 Task 1 -> S1 Task 2 / Task 3. |
+| `docs/s1_task2_handoff.md` | Full technical AI handoff specification for S1 Task 2 -> S1 Task 3 (DRR Pretraining & VinDr Fine-tuning). |
+| `docs/HANDOFF_INDEX.md` | **Mandatory Session-Start Registry**: central index of all `docs/*handoff*.md` files, track dependencies, and off-Git Drive/HF/HPC artifact SHA-256s. |
+| `docs/HANDOFF_TEMPLATE.md` | Standardized 6-section full-context handoff template every contributor/agent must fill upon completing any task. |
+| `.github/copilot-instructions.md` | GitHub Copilot entry instructions pointing to `AGENTS.md`, `docs/HANDOFF_INDEX.md`, and `docs/HANDOFF_TEMPLATE.md`. |
+| `.github/pull_request_template.md` | Pull Request checklist enforcing Protocol v1.1 invariants, handoff authoring, and CI checks. |
 | `docs/ribseg_v2_data_guide.md` | Cloud/HPC/Colab data acquisition, calibration findings, and standalone handover instructions. |
 | `scripts/inspect_ribseg.py` | Task 1 CLI for local/remote CT audit, split generation, and manifest verification. |
 | `scripts/render_drr_dataset.py` | Task 2 CLI for camera calibration, local/remote/hybrid DRR rendering, sharding, and SHA-256 verification. |
