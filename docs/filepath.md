@@ -143,3 +143,23 @@ Synthetic scores are not research results. The spreadsheet, locked protocol and
 experiment configuration are unchanged; no code or weights were pushed.
 
 Architecture reference: [authors' model factory at pinned revision](https://github.com/vinbigdata-medical/MIDL2021-VinDr-RibCXR/blob/6bf79f19e3f56f7d3a77c7b90bf6c0af107774bc/cvcore/model/model_zoo.py).
+
+## S1 Task 1 & Task 2 — RibSeg v2 CT Prep & PA DRR Pipeline
+
+Completed under Protocol v1.1 (`docs/RibMap-X_experiment_protocol.md`) with 120 passing offline tests (`tests/test_ribseg_data.py`, `tests/test_drr_renderer.py`) and full 647-CT production rendering verified on UIT-HPC NVIDIA H200 (`job 198225`).
+
+| File | Responsibility |
+| --- | --- |
+| `src/ribmapx/drr/ribseg_data.py` | Task 1: NIfTI loader (local dir, `.zip`, Zenodo HTTP Range, Hugging Face stream), canonical `LPS` reorientation, author-verified `24 -> 20` rib mapping (`R1..R10, L1..L10`), 3D QA gate, frozen 80/20 split manager (`seed=42`), `RibSegVolume`, `RibSegCTDataset`, `load_ct_and_rib_masks`. |
+| `src/ribmapx/drr/renderer.py` | Task 2: Perspective PA cone-beam Beer-Lambert DRR ray-caster (CPU & deterministic CUDA), synchronous 20-channel binary mask projection (zero argmax/softmax), 2D QA gate (`evaluate_drr_qa`), 4-panel visual QA overlays (`save_drr_qa_overlay`). |
+| `src/ribmapx/drr/dataset.py` | Task 2: Lossless 16-bit PNG + compressed 20-channel `.npz` exporter, SHA-256 manifest builder/merger/validator, `DRRSegmentationDataset` + `collate_drr` (100% preprocessing/augmentation parity with `VinDrDataset` and `Trainer`). |
+| `configs/drr/pa_calibrated_v1.yaml` | Locked PA camera configuration (`SDD=1800mm`, `SOD=1600mm`, `detector=460x460mm`, `512x512`, `ray_step=1.0mm`, `centering_mode=ribcage_center`, `mask_hit_threshold=0.5mm`, `camera_config_sha256=b1c5a7bc029d69f156d9a4b1d0a2613e9d27f43d88b7a2d1d08356b2911452a6`). |
+| `configs/segmentation/s1_pretrain.yaml` | Locked `SEG-S1` DRR pretraining configuration (`max_epochs=60`, `lr=3e-4`, `patience=12`, `seed=42`, `init_from_s0_checkpoint=false`). |
+| `configs/splits/ribseg_ct_v1.json` | Git-tracked copy of the frozen 80/20 RibSeg v2 CT split (`517 train`, `130 val`, `13 excluded`, `seed=42`, `core_partitions_sha256=a92c523264cb1f9aba4a7b6a1249262f367b26f7f36e39499c94d6f3a6e8241b`) so every team member has the exact split immediately upon `git pull`. |
+| `docs/s1_drr_hpc_run_report.json` | Git-tracked structured telemetry report from the full 647-CT NVIDIA H200 run (`job 198225`: `646 valid = 516 train + 130 val`, `1 excluded = RibFrac439`, `drr_manifest_sha256=1e75441f87e42306c282097f026a32c49b79d93af5471554155b8a518f0e6f8b`). |
+| `docs/s1_task1_handoff.md` | Full technical AI handoff specification for Task 1 -> Task 2 / Task 3. |
+| `docs/ribseg_v2_data_guide.md` | Cloud/HPC/Colab data acquisition, calibration findings, and standalone handover instructions. |
+| `scripts/inspect_ribseg.py` | Task 1 CLI for local/remote CT audit, split generation, and manifest verification. |
+| `scripts/render_drr_dataset.py` | Task 2 CLI for camera calibration, local/remote/hybrid DRR rendering, sharding, and SHA-256 verification. |
+| `scripts/run_hpc_drr.sh` & `scripts/stage_hpc_dataset_tmp.sh` | Self-contained 1-command UIT-HPC Slurm runner and ephemeral compute-node `/tmp` staging utility. |
+

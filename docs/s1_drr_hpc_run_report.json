@@ -1,0 +1,108 @@
+{
+  "timestamp_utc": "2026-11-29T03:11:05.054235+00:00",
+  "hostname": "h200node01",
+  "slurm_job_id": "198225",
+  "slurm_array_task_id": null,
+  "git_commit_sha": "9313bcd75bc9670b6f8e8942b457292e716fc68e",
+  "data_mode": "stream_tmp",
+  "shard_index": 0,
+  "num_shards": 1,
+  "hardware": {
+    "python_version": "3.12.16",
+    "torch_version": "2.5.1+cu121",
+    "nibabel_version": "5.5.0",
+    "cuda_available": true,
+    "gpu_name": "NVIDIA H200 MIG 1g.18gb",
+    "gpu_vram_gb": 16.0,
+    "gpu_cpu_parity": {
+      "cuda_available": true,
+      "gpu_name": "NVIDIA H200 MIG 1g.18gb",
+      "max_abs_diff_cuda_vs_cpu": 7e-07,
+      "max_abs_diff_cuda_det_vs_cpu": 7e-07,
+      "max_abs_diff_cuda_vs_det": 0.0,
+      "mask_macro_dice_cuda_vs_cpu": 1.0,
+      "mask_macro_dice_det_vs_cpu": 1.0,
+      "masks_exact_cuda_vs_det": true
+    },
+    "node_tmp_root": "/tmp",
+    "node_tmp_free_mb_start": 1348933,
+    "node_tmp_free_mb_end": 1340605
+  },
+  "ct_split_audit": {
+    "split_path": "/datastore/khanhnd/vixray/ribmap-x/data/splits/ribseg_ct_v1.json",
+    "split_sha256": "c6d48e849383e277b4e3da1ac0932c4f9bfe871c7c7e0710cd00c6863584e1d4",
+    "core_partitions_sha256": "a92c523264cb1f9aba4a7b6a1249262f367b26f7f36e39499c94d6f3a6e8241b",
+    "counts": {
+      "total_catalog": 660,
+      "eligible": 647,
+      "train": 517,
+      "val": 130,
+      "excluded": 13,
+      "unique_groups": 647
+    },
+    "vindr_cross_audit": {
+      "checked": true,
+      "vindr_manifest_path": "data/splits/vindr_ribcxr_real_v1.json",
+      "vindr_id_count": 245,
+      "overlapping_ids": []
+    }
+  },
+  "drr_manifest_summary": {
+    "drr_manifest_path": "/datastore/khanhnd/vixray/data/drr_pa_v1/drr_manifest.json",
+    "drr_manifest_sha256": "1e75441f87e42306c282097f026a32c49b79d93af5471554155b8a518f0e6f8b",
+    "camera_config_sha256": "b1c5a7bc029d69f156d9a4b1d0a2613e9d27f43d88b7a2d1d08356b2911452a6",
+    "counts": {
+      "total_rendered": 647,
+      "valid": 646,
+      "excluded": 1,
+      "train_valid": 516,
+      "val_valid": 130,
+      "unique_valid_cts": 646
+    },
+    "qa_status_counts": {
+      "valid": 646,
+      "excluded": 1
+    },
+    "overlap_summary": {
+      "mean_overlap_pixels": 14262.2,
+      "min_overlap_pixels": 4729,
+      "mean_overlap_fraction": 0.2715
+    },
+    "excluded_samples": {
+      "RIBSEG-0439_pa_00": [
+        "dropped_3d_ribs_in_projection"
+      ]
+    },
+    "skipped_ct_qa_count": 0,
+    "skipped_ct_qa_cases": [],
+    "total_exported_mb": 227.66,
+    "elapsed_seconds": 31541.65,
+    "mean_render_sec_per_ct": 1.775,
+    "archive": {
+      "archive_path": "/datastore/khanhnd/vixray/data/drr_pa_v1.tar.gz",
+      "archive_size_mb": 224.38,
+      "archive_sha256": "15efa73f2f08dcba7b1b8a7a580aa3f80d19353c89f025e2a3a56bd36801e685"
+    }
+  },
+  "verification": {
+    "status": "OK",
+    "drr_manifest": "/datastore/khanhnd/vixray/data/drr_pa_v1/drr_manifest.json",
+    "drr_manifest_sha256": "1e75441f87e42306c282097f026a32c49b79d93af5471554155b8a518f0e6f8b",
+    "ct_split_sha256": "c6d48e849383e277b4e3da1ac0932c4f9bfe871c7c7e0710cd00c6863584e1d4",
+    "camera_config_sha256": "b1c5a7bc029d69f156d9a4b1d0a2613e9d27f43d88b7a2d1d08356b2911452a6",
+    "counts": {
+      "total_rendered": 647,
+      "valid": 646,
+      "excluded": 1,
+      "train_valid": 516,
+      "val_valid": 130,
+      "unique_valid_cts": 646
+    },
+    "qa_status_counts": {
+      "valid": 646,
+      "excluded": 1
+    },
+    "split_manifest_verified": true,
+    "file_checksums_verified": true
+  }
+}

@@ -101,6 +101,20 @@ from ribmapx.drr.ribseg_data import (
 )
 
 DEFAULT_SPLIT_MANIFEST: str = "data/splits/ribseg_ct_v1.json"
+TRACKED_SPLIT_MANIFEST: str = "configs/splits/ribseg_ct_v1.json"
+
+
+def _resolve_split_path(split_arg: str | None) -> Path:
+    if split_arg is not None:
+        return Path(split_arg)
+    default_p = Path(DEFAULT_SPLIT_MANIFEST)
+    if default_p.is_file():
+        return default_p
+    tracked_p = Path(TRACKED_SPLIT_MANIFEST)
+    if tracked_p.is_file():
+        return tracked_p
+    return default_p
+
 
 # Default maximally diverse 12-CT calibration & pilot QC cohort spanning all 4 RibFrac subsets,
 # train+val partitions, smallest/largest FOV (285..500 mm), shortest/tallest Z (226..586 mm),
@@ -743,7 +757,7 @@ def _verify_only(args: argparse.Namespace) -> int:
             )
         split_manifest = json.loads(split_path.read_text(encoding="utf-8"))
     else:
-        default_split = Path(DEFAULT_SPLIT_MANIFEST)
+        default_split = _resolve_split_path(None)
         if default_split.is_file():
             split_manifest = json.loads(default_split.read_text(encoding="utf-8"))
     validate_drr_manifest(
@@ -772,7 +786,7 @@ def _verify_only(args: argparse.Namespace) -> int:
 
 
 def _merge_shards_only(args: argparse.Namespace) -> int:
-    split_path = Path(args.split_manifest or DEFAULT_SPLIT_MANIFEST)
+    split_path = _resolve_split_path(args.split_manifest)
     if not split_path.is_file():
         raise FileNotFoundError(f"Frozen CT split manifest not found: {split_path}")
     split_manifest = json.loads(split_path.read_text(encoding="utf-8"))
@@ -826,7 +840,7 @@ def main(argv: list[str] | None = None) -> int:
             f"Invalid shard arguments: shard_index={args.shard_index}, num_shards={args.num_shards}"
         )
 
-    split_path = Path(args.split_manifest or DEFAULT_SPLIT_MANIFEST)
+    split_path = _resolve_split_path(args.split_manifest)
     if not split_path.is_file():
         raise FileNotFoundError(f"Frozen CT split manifest not found: {split_path}")
     split_manifest = json.loads(split_path.read_text(encoding="utf-8"))
