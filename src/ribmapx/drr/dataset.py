@@ -48,6 +48,14 @@ collate_drr = collate_vindr
 _VALID_QA_STATUSES: frozenset[str] = frozenset({"valid", "excluded"})
 _SHA256_HEX_RE: re.Pattern[str] = re.compile(r"^[0-9a-f]{64}$")
 _SAFE_ID_TOKEN_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+# Local (--qa-samples 8) and HPC (--qa-samples 0, vindr_cross_audit.checked=True) locked v1 split
+# hashes share identical 517 train / 130 val / 13 excluded partitions (core_sha256 = a92c5232...).
+_LOCKED_V1_EQUIVALENT_SPLIT_SHAS: frozenset[str] = frozenset(
+    {
+        "96c4b038c9ae30717e1ccab9ee302525f81316813a678edb0972fcdcf0c8a9de",
+        "c6d48e849383e277b4e3da1ac0932c4f9bfe871c7c7e0710cd00c6863584e1d4",
+    }
+)
 
 
 def _safe_relpath(relpath: str) -> str:
@@ -608,7 +616,12 @@ def validate_drr_manifest(
 
     if split_manifest is not None:
         validate_ct_split_manifest(split_manifest)
-        if manifest.get("ct_split_sha256") != split_manifest["sha256"]:
+        m_split_sha = manifest.get("ct_split_sha256")
+        s_sha = split_manifest["sha256"]
+        if m_split_sha != s_sha and not (
+            m_split_sha in _LOCKED_V1_EQUIVALENT_SPLIT_SHAS
+            and s_sha in _LOCKED_V1_EQUIVALENT_SPLIT_SHAS
+        ):
             raise ValueError(
                 "DRR manifest ct_split_sha256 does not match frozen CT split manifest"
             )
