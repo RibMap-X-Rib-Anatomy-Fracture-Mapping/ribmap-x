@@ -202,12 +202,24 @@ fetch_asset() {
             echo "ERROR: Empty Google Drive file ID in '${src}'." >&2
             exit 1
         fi
-        if ! curl -4 -fL --connect-timeout 15 --retry 3 --retry-delay 2 -A "ribmapx-stage/1.0" \
+        local gdrive_ok=0
+        if curl -4 -fL --connect-timeout 15 --retry 3 --retry-delay 2 -A "ribmapx-stage/1.0" \
             "https://drive.usercontent.google.com/download?id=${file_id}&export=download&confirm=t" \
             -o "${dst_file}"; then
+            if [[ -s "${dst_file}" ]] && ! head -c 512 "${dst_file}" 2>/dev/null | grep -qiE '<html|<!doctype'; then
+                gdrive_ok=1
+            else
+                echo "[fetch] curl received Google Drive HTML interstitial; falling back to gdown..." >&2
+                rm -f -- "${dst_file}"
+            fi
+        fi
+        if [[ "${gdrive_ok}" -eq 0 ]]; then
             if command -v gdown &> /dev/null; then
                 gdown "${file_id}" -O "${dst_file}"
+            elif "${PY_BIN:-python3}" -c "import gdown" &> /dev/null; then
+                "${PY_BIN:-python3}" -m gdown "${file_id}" -O "${dst_file}"
             else
+                echo "ERROR: Google Drive download failed and gdown is not installed (run: pip install gdown)." >&2
                 exit 1
             fi
         fi
