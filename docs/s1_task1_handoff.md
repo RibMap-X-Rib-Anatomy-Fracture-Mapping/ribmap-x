@@ -203,3 +203,39 @@ Ngoài toàn bộ yêu cầu của Task 1, trên nhánh `main` hiện tại cũn
 - **Cấu hình Camera PA đã hiệu chuẩn & khóa:** `configs/drr/pa_calibrated_v1.yaml` (`SDD=1800mm`, `SOD=1600mm`, `detector=460x460mm`, `512x512`, `ray_step=1.0mm`, `centering_mode=ribcage_center`, `mask_hit_threshold=0.5mm`, `camera_config_sha256 = b1c5a7bc029d69f156d9a4b1d0a2613e9d27f43d88b7a2d1d08356b2911452a6`).
 - **Exporter & PyTorch Dataset cho `SEG-S1`:** `src/ribmapx/drr/dataset.py` (`export_drr_sample`, `write_drr_manifest`, `validate_drr_manifest`, `DRRSegmentationDataset`, `collate_drr`) + config `configs/segmentation/s1_pretrain.yaml`.
 - **Kết quả chạy 12 ca Pilot Local (`data/processed/drr_pa_pilot_v1/`) & 647 ca Full Run (`outputs/drr_qa_bulk/`):** Đạt `12/12 VALID` trên tập Pilot và `646/647 VALID` (`516 train`, `130 val`, `1 excluded = RibFrac439`) trên toàn bộ 647 CT.
+
+---
+
+## 7. Cách Mọi Thành viên trong Nhóm Lấy Đủ 100% File & Context
+
+Vì GitHub Actions CI (`.github/workflows/ci.yml`) chặn commit các thư mục `data/`, `outputs/` và các đuôi file ảnh/nén (`.png`, `.npz`, `.zip`, `.tar.gz`), nhóm quản lý tài nguyên theo đúng kiến trúc 2 tầng sau để **bất kỳ thành viên nào (Thành viên 1, 2, 3, 4) hay AI Agent nào** cũng có đủ 100% context ngay lập tức:
+
+### Tầng 1 — Có sẵn 100% trên GitHub nhánh `main` (Chỉ cần `git pull origin main`)
+Không cần copy thủ công file split hay báo cáo nữa vì các file JSON/Markdown chuẩn đã được đưa vào các đường dẫn hợp lệ trên `main`:
+1. **`configs/splits/ribseg_ct_v1.json`**: Bản sao chính thức được Git theo dõi của Frozen CT Split 80/20 (`517 train`, `130 val`, `13 excluded`, `seed=42`, `core_partitions_sha256 = a92c523264cb1f9aba4a7b6a1249262f367b26f7f36e39499c94d6f3a6e8241b`). Script `scripts/render_drr_dataset.py` tự động fallback sang `configs/splits/ribseg_ct_v1.json` nếu máy thành viên chưa có `data/splits/ribseg_ct_v1.json`.
+2. **`docs/s1_drr_hpc_run_report.json`**: Toàn bộ thông số telemetry, checksum SHA-256 và thống kê QA từ lần chạy full 647 CT trên NVIDIA H200 (`job 198225`).
+3. **`docs/s1_task1_handoff.md`**, **`docs/ribseg_v2_data_guide.md`**, **`docs/filepath.md`**: Toàn bộ đặc tả kỹ thuật, hợp đồng API và sơ đồ file cho cả 4 thành viên.
+4. **Lệnh tự tái tạo `data/splits/ribseg_ct_v1.json` & `data/processed/ribseg_ct_manifest.json` trên máy bất kỳ (0 GB tải CT):**
+   ```bash
+   mkdir -p data/splits
+   cp configs/splits/ribseg_ct_v1.json data/splits/ribseg_ct_v1.json
+   # Hoặc chạy kiểm kê lại metadata 660 CT từ xa trong ~25 giây:
+   python scripts/inspect_ribseg.py --remote --qa-samples 0 --reuse-existing-split
+   ```
+
+### Tầng 2 — Chia sẻ Gói Ảnh DRR / QA Binary (`~30 MB` Pilot hoặc `~224 MB` Full 647 DRR) cho Cả Nhóm
+Đối với các file ảnh nhị phân (`.png`, `.npz`, `.tar.gz`, `.zip`) bị cấm trên GitHub:
+1. **Kho Hugging Face Private của nhóm (`ribmap-x-team`, xem `docs/huggingface.md`, có sẵn 100 GB Private Storage):**
+   Upload gói `drr_pa_v1.tar.gz` (`224.38 MB`, `sha256 = 15efa73f2f08dcba7b1b8a7a580aa3f80d19353c89f025e2a3a56bd36801e685`) và `ribseg_task1_handoff_bundle.zip` (`29.96 MB`) lên 1 Private Dataset Repo của nhóm (ví dụ `ribmap-x-team/ribseg-drr-pa-v1`) hoặc thư mục **Google Drive chung của nhóm**.
+2. **Tải và giải nén bằng 1 lệnh duy nhất (hỗ trợ cả đường dẫn local, `https://`, `gdrive:<FILE_ID>`, `rclone:`):**
+   ```bash
+   # Dùng script có sẵn trong repo để tải, giải nén và tự động kiểm tra SHA-256 toàn bộ 647 mẫu DRR:
+   bash scripts/stage_hpc_dataset_tmp.sh \
+       --mode drr-archive \
+       --source gdrive:<GDRIVE_FILE_ID_CUA_DRR_PA_V1_TAR_GZ> \
+       --split-manifest configs/splits/ribseg_ct_v1.json \
+       --verify-checksums \
+       --allow-persistent \
+       --dest data/processed
+   ```
+
