@@ -328,3 +328,43 @@ val_ds = DRRSegmentationDataset(
 train_loader = DataLoader(train_ds, batch_size=1, shuffle=True, collate_fn=collate_drr)
 # Trả về đúng contract Trainer S0/S1: image [B,3,512,512], masks [B,20,512,512], valid_channels [B,20]
 ```
+
+---
+
+### 5.5. Kết quả nghiệm thu thực tế 647 CT trên UIT-HPC NVIDIA H200 (Job `198225`) & Hướng dẫn Bàn giao
+
+Toàn bộ 647 CT hợp lệ đã được stream, render, hậu kiểm QA 2D và đóng gói trên node **`h200node01` (`NVIDIA H200 MIG 1g.18gb`)**:
+
+- **Trạng thái Job `198225`:** `SUCCEEDED` (`exit_code = 0`, commit `9313bcd75bc9670b6f8e8942b457292e716fc68e`).
+- **CUDA vs CPU Deterministic Parity:** `max_abs_diff = 7.00e-07`, `cuda_vs_det_diff = 0.0`, `mask_macro_dice = 1.0`, `masks_exact_cuda_vs_det = True`.
+- **Thống kê Split & Anti-Leakage:**
+  - Tổng catalog: `660` CT (`659 LPS`, `1 RAS` = `RibFrac491` đã chuẩn hóa về `LPS`).
+  - Loại trừ ở Task 1 (3D CT QA / Author Errata): `13` CT (`RibFrac446, 448, 452, 461, 462, 471, 474, 485, 487, 490, 540, 570, 652`).
+  - Đưa vào render Task 2: `647` CT (`517 train`, `130 val`).
+  - `core_partitions_sha256` (bất biến theo `seed=42`, `partitions`, `excluded_ids`): `a92c523264cb1f9aba4a7b6a1249262f367b26f7f36e39499c94d6f3a6e8241b`.
+  - `ct_split_sha256` (kèm đối chiếu `vindr_ribcxr_real_v1.json`, `overlaps = 0`): `c6d48e849383e277b4e3da1ac0932c4f9bfe871c7c7e0710cd00c6863584e1d4`.
+- **Thống kê 2D PA DRR Dataset (`drr_pa_v1`):**
+  - Tổng số ca đã render: `647 / 647` (`mean = 1.775 s/CT`, tổng dung lượng `227.66 MB`).
+  - Đạt chuẩn `QA = VALID`: **`646 / 647` ca (`99.85%`)** — gồm **`516` mẫu `train`** và **`130` mẫu `val`**.
+  - Bị bộ lọc 2D QA tự động loại (`QA = EXCLUDED`): **`1` ca** (`RIBSEG-0439_pa_00` / `RibFrac439`, lý do `dropped_3d_ribs_in_projection` do mảnh nhãn `R4` dị biệt sát trung thất).
+  - Bảo toàn chồng lấp xương sườn trên 20 kênh độc lập: trung bình **`14,262.2 px` / ảnh (`27.15%` diện tích xương)**, tối thiểu `4,729 px`.
+  - `drr_manifest_sha256`: `1e75441f87e42306c282097f026a32c49b79d93af5471554155b8a518f0e6f8b` (`file_checksums_verified = True`).
+  - Bản nén `.tar.gz`: `drr_pa_v1.tar.gz` (**`224.38 MB`**, `sha256 = 15efa73f2f08dcba7b1b8a7a580aa3f80d19353c89f025e2a3a56bd36801e685`).
+
+#### Quy trình giải nén & sử dụng gói dữ liệu bàn giao (dành cho thành viên không dùng chung HPC cũ)
+
+Vì GitHub không lưu ảnh y tế và thư mục `/data/` (theo `.gitignore` và `AGENTS.md`), người nhận bàn giao chỉ cần kéo nhánh `main` về và nhận gói dữ liệu **`drr_pa_v1.tar.gz` (`224.38 MB`) + `ribseg_ct_v1.json` + `ribseg_ct_manifest.json`** (qua Google Drive / OneDrive), sau đó đặt vào cây thư mục local hoặc HPC/Colab của mình:
+
+```bash
+# 1. Giải nén bộ DRR 2D (~224 MB) vào data/processed/drr_pa_v1
+mkdir -p data/processed/drr_pa_v1 data/splits
+tar -xzf drr_pa_v1.tar.gz -C data/processed/drr_pa_v1
+
+# 2. Đặt ribseg_ct_v1.json vào data/splits/ và ribseg_ct_manifest.json vào data/processed/
+#    rồi chạy kiểm tra toàn vẹn SHA-256 của toàn bộ 647 ảnh PNG + 647 mask NPZ:
+python scripts/render_drr_dataset.py \
+    --verify-manifest data/processed/drr_pa_v1/drr_manifest.json \
+    --split-manifest data/splits/ribseg_ct_v1.json \
+    --verify-checksums
+```
+
