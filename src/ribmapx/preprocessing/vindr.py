@@ -82,8 +82,11 @@ class Source:
         candidates = list(dict.fromkeys([path, tail, f"Data/{tail}", f"data/{tail}"]))
         matches = [p for p in candidates if self.exists(p)]
         if not self.zipped:
-            # Windows resolves Data/data to the same file; do not count twice.
-            unique = {(self.path / p).resolve(): p for p in matches}
+            # Case-insensitive filesystems may resolve Data/data to one inode.
+            unique = {}
+            for candidate in matches:
+                info = (self.path / candidate).stat()
+                unique[(info.st_dev, info.st_ino)] = candidate
             matches = list(unique.values())
         if len(matches) != 1:
             raise ValueError("Image path missing or ambiguous")

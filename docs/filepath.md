@@ -168,3 +168,26 @@ Completed under Protocol v1.1 (`docs/RibMap-X_experiment_protocol.md`) with 120 
 | `scripts/render_drr_dataset.py` | Task 2 CLI for camera calibration, local/remote/hybrid DRR rendering, sharding, and SHA-256 verification. |
 | `scripts/run_hpc_drr.sh` & `scripts/stage_hpc_dataset_tmp.sh` | Self-contained 1-command UIT-HPC Slurm runner and ephemeral compute-node `/tmp` staging utility. |
 
+## S1 Task 3 — Two-stage Training (Thành Nguyên)
+
+| File | Responsibility |
+| --- | --- |
+| `configs/segmentation/s1.yaml` | Orchestration links to locked S0, DRR pretrain and real fine-tune configs. |
+| `configs/segmentation/s1_finetune.yaml` | Real Stage B settings identical to S0; S1 experiment/DRR origin and approved HF tracking. |
+| `src/ribmapx/segmentation/s1.py` | `load_stage_configs`, `run_pipeline`: DRR best full-model transfer, fresh Stage B training state, dataset hashes, immutable completed stages and same-directory epoch resume. Reuses existing model/Trainer/preprocessing/metrics. |
+| `scripts/train_s1.py` | Production or offline synthetic CLI; explicit stage selection, resume and absolute exclusive pause boundary. |
+| `tests/test_s1_pipeline.py` | 34 behavioral cases covering transfer, optimizer reset, resume, interruption recovery and provenance/config/overwrite rejection. |
+| `docs/s1_task3_handoff.md` | Full API, locked decisions, artifact provenance, exercised commands, verification limits and production-run checklist. |
+
+Also updated `src/ribmapx/preprocessing/vindr.py`: directory aliases differing
+only by `Data`/`data` deduplicate by device/inode on case-insensitive filesystems.
+The existing regression failed before this fix and passed afterward.
+
+Verification: **154 tests passed**; Ruff lint/format and syntax checks passed.
+Native U-Net++/EfficientNet-B0 CLI smoke completed 2 epochs in each stage on CPU.
+A native-model epoch-1 pause/resume matched uninterrupted model/optimizer,
+scheduler/scaler, history and RNG state exactly. Compact local-only evidence:
+`experiments/runs/s1-task3-smoke-summary.json`; temporary synthetic checkpoints
+were removed. **No production S1 training, CUDA verification, HF upload or final
+holdout result is claimed.** See the handoff before running production.
+
