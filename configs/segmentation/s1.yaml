@@ -1,0 +1,9 @@
+# SEG-S1 Task 3 orchestration; Protocol v1.1, single seed 42.
+# Stage configs are repository-relative. Data paths remain local-only.
+experiment:
+  id: SEG-S1
+  protocol_version: '1.1'
+  seeds: [42]
+s0_config: configs/segmentation/s0.yaml
+pretrain_config: configs/segmentation/s1_pretrain.yaml
+finetune_config: configs/segmentation/s1_finetune.yaml
