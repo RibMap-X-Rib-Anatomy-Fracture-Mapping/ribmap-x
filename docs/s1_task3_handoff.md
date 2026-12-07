@@ -24,7 +24,7 @@ Not claimed: production DRR/VinDr training, ImageNet download in the new pipelin
 - Both: seed 42, microbatch 1, accumulation 16, masked BCE + SoftDice, weight decay `1e-4`, ReduceLROnPlateau and CUDA AMP as already locked. No SEG-S0 initialization.
 - No split regeneration. CT partitions are checked through `DRRSegmentationDataset`; real split must be the existing canonical S0 manifest. Holdout annotations are read for integrity, never holdout pixel decoding/training/selection. ZIP provenance hashes compressed source bytes, not decoded holdout pixels.
 - Smoke overrides exist only in resolved synthetic configs: 64×64, 2 epochs/stage, accumulation 2, random offline initialization in A. Synthetic artifacts cannot resume as production.
-- Exact epoch-boundary resume uses `num_workers=0`, the same absolute run directory, linked config hashes and data/source identity. Moving runs or changing data paths is deliberately rejected; same software/hardware is required for reproducibility.
+- Exact epoch-boundary resume uses `num_workers=0`, the same absolute run directory, linked config hashes and content-bound data/source identity (`dataset_sha256` excludes transient mount paths such as `$SLURM_TMPDIR` while still recording `dataset_paths` outside `identity`). Moving runs or tampering with dataset bytes is rejected; same software/hardware is required for reproducibility.
 - Full-state checkpoints use trusted local pickle files (`weights_only=False`). SHA-256 detects inconsistency, not authenticity of attacker-controlled bundles.
 
 ## 3. Repository Files & Public API Contracts
@@ -35,7 +35,8 @@ Not claimed: production DRR/VinDr training, ImageNet download in the new pipelin
 | `configs/segmentation/s1_finetune.yaml` | S0-parity Stage B config; S1 experiment/DRR initialization/tracking origin. |
 | `src/ribmapx/segmentation/s1.py` | `load_stage_configs`, `run_pipeline`, production data/provenance and stage lifecycle. |
 | `scripts/train_s1.py` | CLI for all/pretrain/finetune, explicit resume, synthetic smoke and absolute exclusive pause boundary. |
-| `tests/test_s1_pipeline.py` | 34 cases: best-vs-last/full-model transfer, fresh AdamW, exact resume, interruption recovery, overwrite/config/data/source rejection. |
+| `scripts/run_hpc_s1.sh` | UIT-HPC Slurm 1-command runner: `/home`-safe caches (`TORCH_HOME`), DRR archive SHA-256 verify + `$SLURM_TMPDIR` staging, GPU smoke check, `train_s1.py` execution, `RUN_SUMMARY.md`, non-overwriting checkpoint export. |
+| `tests/test_s1_pipeline.py` | Behavioral cases covering best-vs-last/full-model transfer, fresh AdamW, exact resume, path-agnostic `$SLURM_TMPDIR` resume, CWD-safe path resolution, live `stderr` logging, interruption recovery, overwrite/config/data/source rejection. |
 | `src/ribmapx/preprocessing/vindr.py` | Deduplicate directory aliases using device/inode rather than differently cased resolved path strings. |
 | `docs/HANDOFF_INDEX.md`, `docs/filepath.md` | Register this implementation and its honest production status. |
 
@@ -50,7 +51,7 @@ summary = run_pipeline(
 )
 ```
 
-Stage config links resolve relative to the repository; relative dataset paths resolve from the working directory. Run commands from repository root. Images: float `[B,3,H,W]`; masks: `[B,20,H,W]`; valid channels: boolean `[B,20]`. Existing `collate_vindr` and Trainer contracts are unchanged.
+Stage config and data-manifest links resolve relative to the repository regardless of CWD (`_resolve_repo_path`); explicit CLI paths resolve from the working directory. Images: float `[B,3,H,W]`; masks: `[B,20,H,W]`; valid channels: boolean `[B,20]`. Existing `collate_vindr` and Trainer contracts are unchanged. Each stage streams live epoch logs to both `training.log` and `stderr` (keeping `stdout` clean for CLI JSON) and updates `peak_vram_bytes` at every completed epoch.
 
 Artifacts: `pipeline_metadata.json` at run root; each `pretrain/` and `finetune/` contains `best.pt`, `last.pt`, `history.json`, `training_history.csv`, `training.log`, `resolved_config.yaml`, `run_metadata.json`. Checkpoint `metadata` is the stable stage `identity`; mutable run metadata records sessions, timing, status and artifact hashes. Epoch indices are zero-based. Errors retain the last complete epoch; resume rechecks original A source even when B already has a checkpoint. Completed stages cannot be overwritten.
 
@@ -78,6 +79,13 @@ Observed on the uncommitted implementation, 2026-11-30:
 - Python 3.11.15, Torch 2.5.1, torchvision 0.20.1, SMP 0.3.4, NumPy 1.26.4, OpenCV headless 4.10.0.84, pydicom 3.0.2. CPU only; CUDA unavailable.
 - Limits: production data/weights, CUDA and final holdout not exercised. Production command below is an operational recipe, not an observed production run.
 
+Observed on `feat/s1-hpc-runner` after UIT-HPC hardening, 2026-12-07:
+
+- `.venv/Scripts/python.exe -m pytest -q tests`: **157 passed in 137.90s** (adds path-agnostic `$SLURM_TMPDIR` cross-directory resume, external CWD path resolution, and `stderr` stream/handler cleanup tests).
+- `ruff check src scripts tests`, `ruff format --check src scripts tests` (27 files), `python -m compileall -q src scripts tests`, `bash -n scripts/run_hpc_s1.sh`, and LF (`0` `\r` bytes) checks all passed.
+- Real `data/drr_pa_v1.tar.gz` dataset loading via `s1._datasets()` verified: `516` train / `130` val samples, `[3, 512, 512]` image & `[20, 512, 512]` masks, canonical `drr_manifest_sha256` / `camera_config_sha256` match, and identical `dataset_sha256` across different extraction directories.
+- End-to-end CPU CLI smoke via `scripts/train_s1.py --smoke-test` completed `['pretrain', 'finetune']` with live epoch logs on `stderr` and clean JSON summary on `stdout`.
+
 Reproduce the exercised offline path in a fresh directory:
 
 ```bash
@@ -90,7 +98,7 @@ OMP_NUM_THREADS=1 python scripts/train_s1.py \
 
 1. Read this handoff and upstream registry after syncing the team repository. Commit/push remains the contributor's action.
 2. Acquire the authorized PA DRR directory, VinDr images/annotations and **existing** S0 real split. The archive's team Drive ID is still absent upstream; use the documented HPC artifact or have its owner publish the authorized URI. Do not regenerate the real split.
-3. On an allocated GPU compute node, set `DRR_ROOT`, `VINDR_IMAGES`, `VINDR_ANNOTATIONS`, `REAL_SPLIT` to existing authorized paths, then run from repository root:
+3. On UIT-HPC, submit directly via Slurm (`sbatch scripts/run_hpc_s1.sh`, or `STAGE=pretrain sbatch scripts/run_hpc_s1.sh` followed by `STAGE=finetune RESUME=1 sbatch scripts/run_hpc_s1.sh`), or on an interactive GPU compute node set `DRR_ROOT`, `VINDR_IMAGES`, `VINDR_ANNOTATIONS`, `REAL_SPLIT` and run from repository root:
 
    ```bash
    python scripts/train_s1.py --config configs/segmentation/s1.yaml \

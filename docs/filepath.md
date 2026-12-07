@@ -176,7 +176,8 @@ Completed under Protocol v1.1 (`docs/RibMap-X_experiment_protocol.md`) with 120 
 | `configs/segmentation/s1_finetune.yaml` | Real Stage B settings identical to S0; S1 experiment/DRR origin and approved HF tracking. |
 | `src/ribmapx/segmentation/s1.py` | `load_stage_configs`, `run_pipeline`: DRR best full-model transfer, fresh Stage B training state, dataset hashes, immutable completed stages and same-directory epoch resume. Reuses existing model/Trainer/preprocessing/metrics. |
 | `scripts/train_s1.py` | Production or offline synthetic CLI; explicit stage selection, resume and absolute exclusive pause boundary. |
-| `tests/test_s1_pipeline.py` | 34 behavioral cases covering transfer, optimizer reset, resume, interruption recovery and provenance/config/overwrite rejection. |
+| `scripts/run_hpc_s1.sh` | UIT-HPC Slurm runner: `/home`-safe caches, DRR archive SHA-256 verification & `$SLURM_TMPDIR` extraction, GPU smoke test, live `stderr` epoch streaming, `RUN_SUMMARY.md`, and non-overwriting checkpoint export. |
+| `tests/test_s1_pipeline.py` | Behavioral cases covering transfer, optimizer reset, resume (including cross-dir `$SLURM_TMPDIR` resume), CWD resolution, live logging, interruption recovery, and provenance/config/overwrite rejection. |
 | `docs/s1_task3_handoff.md` | Full API, locked decisions, artifact provenance, exercised commands, verification limits and production-run checklist. |
 
 Also updated `src/ribmapx/preprocessing/vindr.py`: directory aliases differing
