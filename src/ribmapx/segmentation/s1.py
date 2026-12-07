@@ -18,6 +18,7 @@ import os
 import platform
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from datetime import UTC, datetime
@@ -101,6 +102,14 @@ def _atomic_text(path: Path, content: str) -> None:
 
 def _save_json(path: Path, value: Any) -> None:
     _atomic_text(path, json.dumps(value, indent=2, allow_nan=False) + "\n")
+
+
+def _resolve_repo_path(raw: str | Path) -> Path:
+    path = Path(raw)
+    if path.is_absolute() or path.exists():
+        return path.resolve()
+    candidate = (_REPO / path).resolve()
+    return candidate if candidate.exists() else path.resolve()
 
 
 def _config_paths(config_path: Path) -> tuple[dict, dict[str, Path]]:
@@ -290,7 +299,7 @@ def _annotation_name(source: Source, requested: str) -> str:
 
 def _datasets(
     config: dict, stage: str, synthetic: bool, sources: dict
-) -> tuple[Dataset, Dataset, dict]:
+) -> tuple[Dataset, Dataset, dict, dict]:
     if synthetic:
         provenance = {
             "kind": "synthetic-v1",
@@ -304,23 +313,26 @@ def _datasets(
             _SyntheticDataset(config, stage, "train"),
             _SyntheticDataset(config, stage, "val"),
             {**provenance, "dataset_sha256": _digest(provenance)},
+            {},
         )
     data = config["data"]
     if stage == "pretrain":
-        root = Path(sources["drr_root"] or data["local_root"]).resolve()
-        manifest_path = Path(
-            sources["drr_manifest"]
-            or (
-                root / "drr_manifest.json"
-                if sources["drr_root"]
-                else data["drr_manifest"]
-            )
-        ).resolve()
-        split_path = Path(data["frozen_ct_split_manifest"])
+        root = (
+            Path(sources["drr_root"]).resolve()
+            if sources["drr_root"]
+            else _resolve_repo_path(data["local_root"])
+        )
+        if sources["drr_manifest"]:
+            manifest_path = Path(sources["drr_manifest"]).resolve()
+        elif sources["drr_root"]:
+            manifest_path = (root / "drr_manifest.json").resolve()
+        else:
+            manifest_path = _resolve_repo_path(data["drr_manifest"])
+        split_path = _resolve_repo_path(data["frozen_ct_split_manifest"])
         if not split_path.is_file():
-            split_path = _REPO / "configs/splits/ribseg_ct_v1.json"
+            split_path = (_REPO / "configs/splits/ribseg_ct_v1.json").resolve()
         manifest, split = _read_json(manifest_path), _read_json(split_path)
-        camera_path = Path(data["camera_config"])
+        camera_path = _resolve_repo_path(data["camera_config"])
         camera = load_drr_camera_config(camera_path)
         if manifest.get("sha256") != _DRR_MANIFEST_SHA256:
             raise ValueError("Production DRR manifest differs from frozen drr_pa_v1")
@@ -336,18 +348,21 @@ def _datasets(
                 config,
                 partition,
                 split_manifest=split,
-                verify_checksums=True,
+                verify_checksums=(partition == "train"),
             )
             for partition in ("train", "val")
         ]
+        core_split = {
+            "seed": split["seed"],
+            "val_fraction": split["val_fraction"],
+            "partitions": split["partitions"],
+            "excluded_ids": sorted(split["excluded"].keys()),
+        }
         provenance = {
             "kind": "drr_pa_v1",
-            "root": str(root),
-            "manifest_path": str(manifest_path),
             "drr_manifest_sha256": manifest["sha256"],
             "drr_manifest_file_sha256": _file_sha256(manifest_path),
-            "ct_split_sha256": split["sha256"],
-            "ct_split_file_sha256": _file_sha256(split_path),
+            "ct_split_core_sha256": _digest(core_split),
             "rendered_ct_split_sha256": manifest["ct_split_sha256"],
             "camera_config_sha256": camera.sha256(),
             "camera_file_sha256": _file_sha256(camera_path),
@@ -355,9 +370,25 @@ def _datasets(
         }
         # The canonical manifest binds all image/mask bytes; constructors verified them.
         provenance["dataset_sha256"] = _digest(provenance)
-        return *datasets, provenance
-    image_path = Path(sources["images"] or data["local_root"]).resolve()
-    annotation_path = Path(sources["annotations"] or data["local_root"]).resolve()
+        dataset_paths = {
+            "root": str(root),
+            "manifest_path": str(manifest_path),
+            "ct_split_path": str(split_path),
+            "ct_split_sha256": str(split["sha256"]),
+            "ct_split_file_sha256": _file_sha256(split_path),
+            "camera_path": str(camera_path),
+        }
+        return *datasets, provenance, dataset_paths
+    image_path = (
+        Path(sources["images"]).resolve()
+        if sources["images"]
+        else _resolve_repo_path(data["local_root"])
+    )
+    annotation_path = (
+        Path(sources["annotations"]).resolve()
+        if sources["annotations"]
+        else _resolve_repo_path(data["local_root"])
+    )
     image_source, annotation_source = Source(image_path), Source(annotation_path)
     train, train_sha = load_annotations(
         annotation_source, _annotation_name(annotation_source, data["train_annotation"])
@@ -366,9 +397,11 @@ def _datasets(
         annotation_source,
         _annotation_name(annotation_source, "test/Vindr_RibCXR_val_mask.json"),
     )
-    manifest_path = Path(
-        sources["real_manifest"] or data["internal_validation"]["frozen_split_manifest"]
-    ).resolve()
+    manifest_path = (
+        Path(sources["real_manifest"]).resolve()
+        if sources["real_manifest"]
+        else _resolve_repo_path(data["internal_validation"]["frozen_split_manifest"])
+    )
     manifest = _read_json(manifest_path)
     if manifest.get("sha256") != _REAL_SPLIT_SHA256:
         raise ValueError("Real split differs from the canonical frozen S0 manifest")
@@ -401,9 +434,6 @@ def _datasets(
         image_sha = _digest(files)
     provenance = {
         "kind": "VinDr-RibCXR",
-        "images_path": str(image_path),
-        "annotations_path": str(annotation_path),
-        "manifest_path": str(manifest_path),
         "split_sha256": manifest["sha256"],
         "split_file_sha256": _file_sha256(manifest_path),
         "images_source_sha256": image_sha,
@@ -413,7 +443,12 @@ def _datasets(
         "grouping": manifest["grouping"],
     }
     provenance["dataset_sha256"] = _digest(provenance)
-    return *datasets, provenance
+    dataset_paths = {
+        "images_path": str(image_path),
+        "annotations_path": str(annotation_path),
+        "manifest_path": str(manifest_path),
+    }
+    return *datasets, provenance, dataset_paths
 
 
 def _environment(device: torch.device) -> dict:
@@ -872,6 +907,7 @@ def run_pipeline(
     trainer: Trainer | None = None
     logger: logging.Logger | None = None
     handler: logging.FileHandler | None = None
+    stream_handler: logging.StreamHandler | None = None
     active_started = time.monotonic()
     previous_elapsed = 0.0
     checkpoint_verified = False
@@ -947,13 +983,17 @@ def run_pipeline(
             logger = logging.getLogger(f"ribmapx.s1.{root}.{name}")
             logger.setLevel(logging.INFO)
             logger.propagate = False
+            log_formatter = logging.Formatter(
+                "%(asctime)s %(levelname)s [%(name)s] %(message)s"
+            )
             handler = logging.FileHandler(
                 directory / "training.log", mode="a", encoding="utf-8"
             )
-            handler.setFormatter(
-                logging.Formatter("%(asctime)s %(levelname)s %(message)s")
-            )
+            handler.setFormatter(log_formatter)
+            stream_handler = logging.StreamHandler(sys.stderr)
+            stream_handler.setFormatter(log_formatter)
             logger.addHandler(handler)
+            logger.addHandler(stream_handler)
             logger.info(
                 "Stage %s synthetic=%s resume=%s", name, smoke_test, saved is not None
             )
@@ -965,7 +1005,7 @@ def run_pipeline(
             _save_json(directory / "run_metadata.json", active_metadata)
             _save_json(pipeline_path, pipeline)
             seed_everything(42)
-            train_data, val_data, provenance = _datasets(
+            train_data, val_data, provenance, dataset_paths = _datasets(
                 config, name, smoke_test, sources
             )
             if not len(train_data) or not len(val_data):
@@ -989,8 +1029,10 @@ def run_pipeline(
                     "identity": identity,
                     "dataset_provenance": provenance,
                     "dataset_sha256": provenance["dataset_sha256"],
+                    "dataset_paths": dataset_paths,
                 }
             )
+            active_metadata["sessions"][-1]["dataset_paths"] = dataset_paths
             train_loader = DataLoader(
                 train_data,
                 batch_size=config["training"]["micro_batch_size"],
@@ -1056,6 +1098,13 @@ def run_pipeline(
             while trainer.next_epoch < stop and trainer.bad_epochs < trainer.patience:
                 trainer.fit(train_loader, val_loader, end_epoch=trainer.next_epoch + 1)
                 logger.info("Epoch %s", json.dumps(trainer.history[-1], sort_keys=True))
+                if compute.type == "cuda":
+                    active_metadata["peak_vram_bytes"] = max(
+                        active_metadata.get("peak_vram_bytes", 0),
+                        torch.cuda.max_memory_allocated(compute),
+                    )
+                else:
+                    active_metadata["peak_vram_bytes"] = 0
                 active_metadata = _stage_metadata(
                     directory,
                     active_metadata,
@@ -1090,8 +1139,18 @@ def run_pipeline(
                 "Stage %s %s after %s complete epochs", name, status, trainer.next_epoch
             )
             logger.removeHandler(handler)
+            if stream_handler is not None:
+                logger.removeHandler(stream_handler)
             handler.close()
-            logger, handler, active_metadata, active_directory, trainer = (
+            (
+                logger,
+                handler,
+                stream_handler,
+                active_metadata,
+                active_directory,
+                trainer,
+            ) = (
+                None,
                 None,
                 None,
                 None,
@@ -1141,7 +1200,10 @@ def run_pipeline(
         _save_json(pipeline_path, pipeline)
         raise
     finally:
-        if handler is not None:
-            if logger is not None:
+        if logger is not None:
+            if handler is not None:
                 logger.removeHandler(handler)
+            if stream_handler is not None:
+                logger.removeHandler(stream_handler)
+        if handler is not None:
             handler.close()

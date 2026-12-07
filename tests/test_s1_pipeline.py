@@ -3,6 +3,8 @@
 import csv
 import hashlib
 import json
+import logging
+import shutil
 from copy import deepcopy
 from pathlib import Path
 
@@ -498,3 +500,169 @@ def test_production_config_parity_mutations_are_rejected(
     paths[stage].write_text(yaml.safe_dump(config), encoding="utf-8")
     with pytest.raises(ValueError):
         s1.load_stage_configs(orchestration)
+
+
+def _write_tiny_drr_dataset(target_dir: Path, camera_cfg, split_manifest: dict) -> dict:
+    from ribmapx.drr.dataset import export_drr_sample, write_drr_manifest
+    from ribmapx.drr.renderer import DRRRenderResult
+
+    records = []
+    for ct_id, internal_id, split_name in (
+        ("RibFrac1", "RIBSEG-0001", "train"),
+        ("RibFrac11", "RIBSEG-0011", "val"),
+    ):
+        img = np.full((64, 64), 1000, dtype=np.uint16)
+        img[12:52, 12:52] = 20000
+        masks = np.zeros((20, 64, 64), dtype=np.uint8)
+        masks[0, 16:24, 14:28] = 1
+        masks[10, 16:24, 36:50] = 1
+        valid = np.zeros(20, dtype=bool)
+        valid[0] = True
+        valid[10] = True
+        res = DRRRenderResult(
+            ct_id=ct_id,
+            internal_id=internal_id,
+            view_id="pa_00",
+            split=split_name,
+            drr_attenuation=img.astype(np.float32) / 10000.0,
+            drr_transmission=np.exp(-img.astype(np.float32) / 10000.0),
+            drr_uint16=img,
+            uint16_scale_max=6.5535,
+            masks=masks,
+            valid_channels=valid,
+            camera_config=camera_cfg,
+            effective_geometry={"render_time_sec": 0.01},
+            overlap_stats={
+                "overlap_pixel_count": 0,
+                "overlap_fraction_of_union": 0.0,
+            },
+            qa_status="valid",
+            qa_checks={},
+            qa_reasons=[],
+            qa_warnings=[],
+        )
+        records.append(
+            export_drr_sample(res, target_dir, split_manifest=split_manifest)
+        )
+    return write_drr_manifest(
+        target_dir / "drr_manifest.json", records, split_manifest, camera_cfg
+    )
+
+
+def test_resume_succeeds_when_dataset_directory_moves_with_identical_content(
+    tmp_path, tiny_models, monkeypatch
+):
+    from ribmapx.drr.renderer import load_drr_camera_config
+
+    camera_cfg = load_drr_camera_config(ROOT / "configs/drr/pa_calibrated_v1.yaml")
+    split_manifest = load_json(ROOT / "configs/splits/ribseg_ct_v1.json")
+    dir_a = tmp_path / "slot_a/drr_pa_v1"
+    manifest = _write_tiny_drr_dataset(dir_a, camera_cfg, split_manifest)
+    dir_b = tmp_path / "slot_b/drr_pa_v1"
+    shutil.copytree(dir_a, dir_b)
+    dir_c = tmp_path / "slot_c/drr_pa_v1"
+    shutil.copytree(dir_a, dir_c)
+    png_path = dir_c / manifest["samples"][0]["image_relpath"]
+    png_bytes = bytearray(png_path.read_bytes())
+    png_bytes[-1] ^= 0xFF
+    png_path.write_bytes(bytes(png_bytes))
+
+    monkeypatch.setattr(s1, "_DRR_MANIFEST_SHA256", manifest["sha256"])
+
+    pretrain_cfg, _ = s1.load_stage_configs(CONFIG)
+    _, _, prov_a, paths_a = s1._datasets(
+        pretrain_cfg, "pretrain", False, {"drr_root": dir_a, "drr_manifest": None}
+    )
+    _, _, prov_b, paths_b = s1._datasets(
+        pretrain_cfg, "pretrain", False, {"drr_root": dir_b, "drr_manifest": None}
+    )
+    assert prov_a == prov_b
+    assert paths_a["root"] != paths_b["root"]
+
+    full_run = tmp_path / "full_drr"
+    moved_run = tmp_path / "moved_drr"
+    s1.run_pipeline(
+        CONFIG,
+        run_dir=full_run,
+        stage="pretrain",
+        device="cpu",
+        smoke_test=False,
+        end_epoch=2,
+        drr_root=dir_a,
+    )
+    paused = s1.run_pipeline(
+        CONFIG,
+        run_dir=moved_run,
+        stage="pretrain",
+        device="cpu",
+        smoke_test=False,
+        end_epoch=1,
+        drr_root=dir_a,
+    )
+    assert paused["status"] == "paused"
+    resumed = s1.run_pipeline(
+        CONFIG,
+        run_dir=moved_run,
+        stage="pretrain",
+        device="cpu",
+        smoke_test=False,
+        resume=True,
+        end_epoch=2,
+        drr_root=dir_b,
+    )
+    assert resumed["status"] == "paused"
+    assert_training_equal(moved_run / "pretrain", full_run / "pretrain")
+    assert resumed["stages"]["pretrain"]["dataset_paths"]["root"] == str(
+        dir_b.resolve()
+    )
+
+    last_before = (moved_run / "pretrain/last.pt").read_bytes()
+    with pytest.raises(ValueError):
+        s1.run_pipeline(
+            CONFIG,
+            run_dir=moved_run,
+            stage="pretrain",
+            device="cpu",
+            smoke_test=False,
+            resume=True,
+            end_epoch=3,
+            drr_root=dir_c,
+        )
+    assert (moved_run / "pretrain/last.pt").read_bytes() == last_before
+
+
+def test_load_stage_configs_and_smoke_work_from_external_cwd(
+    tmp_path, tiny_models, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    pretrain_cfg, _ = s1.load_stage_configs(CONFIG)
+    assert s1._resolve_repo_path(pretrain_cfg["data"]["camera_config"]).is_file()
+    assert s1._resolve_repo_path("configs/splits/ribseg_ct_v1.json").is_file()
+    summary = run(tmp_path / "ext_cwd")
+    assert summary["status"] == "completed"
+
+
+def test_stage_logger_streams_to_stderr_and_cleans_up_handlers(
+    tmp_path, tiny_models, capsys
+):
+    run_ok = tmp_path / "log_ok"
+    run(run_ok)
+    captured = capsys.readouterr()
+    assert "Epoch " in captured.err
+    assert "Stage pretrain completed" in captured.err
+    assert "Stage finetune completed" in captured.err
+    for stage in ("pretrain", "finetune"):
+        assert (run_ok / stage / "training.log").is_file()
+        assert (
+            logging.getLogger(f"ribmapx.s1.{run_ok.resolve()}.{stage}").handlers == []
+        )
+
+    def fail_build(config, *, pretrained=True):
+        raise RuntimeError("boom")
+
+    run_fail = tmp_path / "log_fail"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(s1, "build_model", fail_build)
+        with pytest.raises(RuntimeError, match="boom"):
+            run(run_fail)
+    assert logging.getLogger(f"ribmapx.s1.{run_fail.resolve()}.pretrain").handlers == []
