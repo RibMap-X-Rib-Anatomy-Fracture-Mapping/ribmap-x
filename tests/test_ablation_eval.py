@@ -120,11 +120,7 @@ def test_load_eval_result_from_json_and_metadata_validation(tmp_path: Path) -> N
 
     res = _make_eval_result(["img_0", "img_1"], [0.5, 0.7])
     payload = res.to_dict()
-    payload["metadata"] = {
-        "threshold": 0.50,
-        "split_sha256": "abc123",
-        "checkpoint_sha256": "ckpt_s0",
-    }
+    payload["metadata"] = _eval_metadata("1", "2")
     json_path = tmp_path / "eval_s0.json"
     json_path.write_text(json.dumps(payload), encoding="utf-8")
 
@@ -133,19 +129,120 @@ def test_load_eval_result_from_json_and_metadata_validation(tmp_path: Path) -> N
     assert loaded.dataset_macro_dice == pytest.approx(0.6)
     assert [img.image_id for img in loaded.images] == ["img_0", "img_1"]
 
-    _validate_eval_metadata(
-        {"threshold": 0.50, "split_sha256": "abc123", "checkpoint_sha256": "ckpt_s0"},
-        {"threshold": 0.50, "split_sha256": "abc123", "checkpoint_sha256": "ckpt_s1"},
-        expected_threshold=0.50,
-    )
+    _validate_eval_metadata(_eval_metadata("1", "2"), _eval_metadata("3", "2"), 0.50)
 
     with pytest.raises(ValueError, match="threshold"):
-        _validate_eval_metadata({"threshold": 0.40}, {"threshold": 0.50}, 0.50)
+        _validate_eval_metadata(
+            _eval_metadata("1", "2", threshold=0.40), _eval_metadata("3", "2"), 0.50
+        )
 
     with pytest.raises(ValueError, match="Split SHA-256 mismatch"):
-        _validate_eval_metadata({"split_sha256": "aaa"}, {"split_sha256": "bbb"}, 0.50)
+        _validate_eval_metadata(
+            _eval_metadata("1", "2"), _eval_metadata("3", "4"), 0.50
+        )
 
     with pytest.raises(ValueError, match="must be distinct"):
         _validate_eval_metadata(
-            {"checkpoint_sha256": "same"}, {"checkpoint_sha256": "same"}, 0.50
+            _eval_metadata("1", "2"), _eval_metadata("1", "2"), 0.50
         )
+
+    with pytest.raises(ValueError, match="missing"):
+        _validate_eval_metadata({}, _eval_metadata("3", "2"), 0.50)
+
+    with pytest.raises(ValueError, match="49 holdout images"):
+        _validate_eval_metadata(
+            _eval_metadata("1", "2", num_images=48), _eval_metadata("3", "2"), 0.50
+        )
+
+
+def _eval_metadata(
+    checkpoint_digit: str,
+    split_digit: str,
+    *,
+    threshold: float = 0.50,
+    num_images: int = 49,
+) -> dict[str, object]:
+    return {
+        "split": "test",
+        "threshold": threshold,
+        "split_sha256": split_digit * 64,
+        "checkpoint_sha256": checkpoint_digit * 64,
+        "num_images": num_images,
+    }
+
+
+def test_evaluate_s0_main_inference_smoke(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    import torch
+    import yaml
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from ribmapx.segmentation.model import build_model
+    from scripts import evaluate_s0
+
+    config = yaml.safe_load(
+        Path("configs/segmentation/s0.yaml").read_text(encoding="utf-8")
+    )
+    model = build_model(config, pretrained=False)
+    ckpt_path = tmp_path / "best.pt"
+    torch.save({"model": model.state_dict()}, ckpt_path)
+
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps({"sha256": "test_split_sha"}), encoding="utf-8")
+
+    class _DummyVinDrDataset:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.n = 2
+
+        def __len__(self) -> int:
+            return self.n
+
+        def __getitem__(self, idx: int) -> dict[str, object]:
+            return {
+                "image": torch.zeros((3, 64, 64), dtype=torch.float32),
+                "masks": torch.zeros((20, 64, 64), dtype=torch.float32),
+                "valid_channels": torch.ones(20, dtype=torch.bool),
+                "split": "val",
+                "metadata": {
+                    "image_id": f"dummy_{idx:03d}",
+                    "original_shape": (64, 64),
+                },
+            }
+
+    monkeypatch.setattr(
+        evaluate_s0, "_resolve_sources", lambda *a, **kw: (tmp_path, tmp_path)
+    )
+    monkeypatch.setattr(evaluate_s0, "Source", lambda p: p)
+    monkeypatch.setattr(
+        evaluate_s0, "load_annotations", lambda *a, **kw: ({}, "ann_sha")
+    )
+    monkeypatch.setattr(evaluate_s0, "VinDrDataset", _DummyVinDrDataset)
+
+    out_dir = tmp_path / "eval_out"
+    rc = evaluate_s0.main(
+        [
+            "--config",
+            "configs/segmentation/s0.yaml",
+            "--checkpoint",
+            str(ckpt_path),
+            "--manifest",
+            str(manifest_path),
+            "--split",
+            "val",
+            "--output-dir",
+            str(out_dir),
+            "--skip-surface-distances",
+        ]
+    )
+    assert rc == 0
+    full_json = json.loads(
+        (out_dir / "evaluation_full.json").read_text(encoding="utf-8")
+    )
+    assert full_json["num_images"] == 2
+    assert full_json["metadata"]["split"] == "val"
+    assert full_json["metadata"]["threshold"] == pytest.approx(0.50)
+    assert full_json["metadata"]["split_sha256"] == "test_split_sha"
+    assert len(full_json["metadata"]["checkpoint_sha256"]) == 64

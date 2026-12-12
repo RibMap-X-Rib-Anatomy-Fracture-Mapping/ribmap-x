@@ -20,7 +20,7 @@ Evaluated `SEG-S0-42-001` (ImageNet → VinDr-RibCXR) against `SEG-S1-42-001` (I
 | Model | Run ID | Protocol / Git SHA | Best Epoch | Val Macro Dice | GPU Cost | Checkpoint SHA-256 | Storage / `run_dir` |
 |---|---|---|---:|---:|---:|---|---|
 | **SEG-S0** | `SEG-S0-42-001` | v1.0 / `2964c21` | 98 | `0.4878` | `5.995 GPU-h` | `5194474bae21cb75775ad7980c8291fe11edbf6f9c6f86328063410527712eb6` | `experiments/runs/SEG-S0-42-001/best.pt` *(off-Git)* |
-| **SEG-S1** | `SEG-S1-42-001` | v1.1 / `cf3c83e` | 59 (A) / 34 (B) | `0.7609` (A) / `0.6899` (B) | `4.749 GPU-h` (`1.158` A + `3.591` B, from `run_metadata.json`) | `14c1bbe553091b0199f046e359e28425a0b84e3d9eedcb88c901bb9f396a6af8` | `experiments/runs/SEG-S1-42-001/stage_b/best.pt` *(`<PENDING_UPLOAD_URI>`)* |
+| **SEG-S1** | `SEG-S1-42-001` | v1.1 / `cf3c83e` | 59 (A) / 34 (B) | `0.7609` (A) / `0.6899` (B) | `4.749 GPU-h` (`1.158` A + `3.591` B, from `run_metadata.json`) | `14c1bbe553091b0199f046e359e28425a0b84e3d9eedcb88c901bb9f396a6af8` | `experiments/runs/SEG-S1-42-001/finetune/best.pt` / `models/checkpoints/SEG-S1-42-001_finetune_best.pt` *(`<PENDING_UPLOAD_URI>`)* |
 
 - **Real Split SHA-256:** `e3d5ce8c2648b4a9966244b11bd09aea9b130aa6fec2321eb957ea1162610bb6` (identical between S0 and S1 Stage B).
 - **Stage B Parity:** `configs/segmentation/s1_finetune.yaml` matches `configs/segmentation/s0.yaml` on data, preprocessing, model, optimizer, loss (`0.5*BCE + 0.5*SoftDice`), and evaluation.
@@ -35,8 +35,8 @@ Evaluated `SEG-S0-42-001` (ImageNet → VinDr-RibCXR) against `SEG-S1-42-001` (I
 | **Macro IoU** | `0.3599` | `0.5512` | **`+0.1913`** |
 | **Precision** | `0.5911` | `0.7366` | `+0.1455` |
 | **Recall** | `0.4485` | `0.6571` | `+0.2086` |
-| **HD95** (px) | `53.3614` | `27.4659` | `-25.8955` |
-| **ASSD** (px) | `16.1871` | `6.0908` | `-10.0963` |
+| **HD95** (`512×512` px) | `53.3614` | `27.4659` | `-25.8955` |
+| **ASSD** (`512×512` px) | `16.1871` | `6.0908` | `-10.0963` |
 | **Rib ID Recall** | `0.1776` | `0.6071` | **`+0.4296`** |
 
 - **Paired Bootstrap (2,000 resamples, image-level, 49 units):**
