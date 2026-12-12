@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import re
 import sys
 from pathlib import Path
 
@@ -75,23 +77,55 @@ def _validate_eval_metadata(
     s1_meta: dict[str, object],
     expected_threshold: float,
 ) -> None:
-    """Verify threshold, split SHA-256, and checkpoint provenance across S0/S1."""
+    """Fail closed unless both results prove locked 49-image holdout provenance."""
+    required = {
+        "split",
+        "threshold",
+        "split_sha256",
+        "checkpoint_sha256",
+        "num_images",
+    }
     for label, meta in (("S0", s0_meta), ("S1", s1_meta)):
-        if "threshold" in meta:
-            actual = float(meta["threshold"])  # type: ignore[arg-type]
-            if abs(actual - expected_threshold) > 1e-6:
+        if not isinstance(meta, dict):
+            raise TypeError(f"{label} evaluation metadata must be a JSON object")
+        missing = sorted(required - meta.keys())
+        if missing:
+            raise ValueError(
+                f"{label} evaluation metadata is missing: {', '.join(missing)}"
+            )
+        if meta["split"] != "test":
+            raise ValueError(f"{label} evaluation split must be 'test'")
+        try:
+            actual_threshold = float(meta["threshold"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{label} evaluation threshold must be numeric") from exc
+        if not math.isfinite(actual_threshold) or not math.isclose(
+            actual_threshold, expected_threshold, abs_tol=1e-6
+        ):
+            raise ValueError(
+                f"{label} evaluation threshold {actual_threshold} != expected {expected_threshold}"
+            )
+        try:
+            image_count = int(meta["num_images"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{label} num_images must be an integer") from exc
+        if image_count != 49:
+            raise ValueError(f"{label} evaluation must contain 49 holdout images")
+        for key in ("split_sha256", "checkpoint_sha256"):
+            value = meta[key]
+            if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
                 raise ValueError(
-                    f"{label} evaluation threshold {actual} != expected {expected_threshold}"
+                    f"{label} {key} must be a 64-character lowercase SHA-256"
                 )
     s0_split = s0_meta.get("split_sha256")
     s1_split = s1_meta.get("split_sha256")
-    if s0_split and s1_split and s0_split != s1_split:
+    if s0_split != s1_split:
         raise ValueError(
             f"Split SHA-256 mismatch between S0 ({s0_split}) and S1 ({s1_split})"
         )
     s0_ckpt = s0_meta.get("checkpoint_sha256")
     s1_ckpt = s1_meta.get("checkpoint_sha256")
-    if s0_ckpt and s1_ckpt and s0_ckpt == s1_ckpt:
+    if s0_ckpt == s1_ckpt:
         raise ValueError(
             f"S0 and S1 checkpoint SHA-256 must be distinct (got {s0_ckpt})"
         )

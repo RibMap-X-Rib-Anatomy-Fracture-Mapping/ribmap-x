@@ -486,8 +486,13 @@ def evaluate_image(
         pred_masks.shape[1],
         pred_masks.shape[2],
     ):
-        restored_pred = restore_mask_to_original(clean_pred, original_shape)
-        restored_gt = restore_mask_to_original(clean_gt, original_shape)
+        target_size = (pred_masks.shape[1], pred_masks.shape[2])
+        restored_pred = restore_mask_to_original(
+            clean_pred, original_shape, target_size=target_size
+        )
+        restored_gt = restore_mask_to_original(
+            clean_gt, original_shape, target_size=target_size
+        )
     else:
         restored_pred = clean_pred
         restored_gt = clean_gt
