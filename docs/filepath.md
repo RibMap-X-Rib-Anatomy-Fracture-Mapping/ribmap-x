@@ -148,6 +148,14 @@ Architecture reference: [authors' model factory at pinned revision](https://gith
 
 Completed under Protocol v1.1 (`docs/RibMap-X_experiment_protocol.md`) with 120 passing offline tests (`tests/test_ribseg_data.py`, `tests/test_drr_renderer.py`) and full 647-CT production rendering verified on UIT-HPC NVIDIA H200 (`job 198225`).
 
+## S0 vs S1 Ablation Evaluation
+
+| File | Responsibility |
+| --- | --- |
+| `src/ribmapx/evaluation/ablation.py` | `paired_bootstrap_delta`, `identify_failure_cases`, `evaluate_ablation`, `export_ablation_report`. |
+| `scripts/evaluate_ablation.py` | CLI entrypoint (`--synthetic-smoke` or `--s0-eval-json` + `--s1-eval-json`) with threshold/split/checkpoint provenance checks. |
+| `tests/test_ablation_eval.py` | Unit and integration tests for paired bootstrap, JSON loading, and metadata validation. |
+
 | File | Responsibility |
 | --- | --- |
 | `src/ribmapx/drr/ribseg_data.py` | Task 1: NIfTI loader (local dir, `.zip`, Zenodo HTTP Range, Hugging Face stream), canonical `LPS` reorientation, author-verified `24 -> 20` rib mapping (`R1..R10, L1..L10`), 3D QA gate, frozen 80/20 split manager (`seed=42`), `RibSegVolume`, `RibSegCTDataset`, `load_ct_and_rib_masks`. |
