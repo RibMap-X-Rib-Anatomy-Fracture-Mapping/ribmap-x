@@ -70,6 +70,33 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _validate_eval_metadata(
+    s0_meta: dict[str, object],
+    s1_meta: dict[str, object],
+    expected_threshold: float,
+) -> None:
+    """Verify threshold, split SHA-256, and checkpoint provenance across S0/S1."""
+    for label, meta in (("S0", s0_meta), ("S1", s1_meta)):
+        if "threshold" in meta:
+            actual = float(meta["threshold"])  # type: ignore[arg-type]
+            if abs(actual - expected_threshold) > 1e-6:
+                raise ValueError(
+                    f"{label} evaluation threshold {actual} != expected {expected_threshold}"
+                )
+    s0_split = s0_meta.get("split_sha256")
+    s1_split = s1_meta.get("split_sha256")
+    if s0_split and s1_split and s0_split != s1_split:
+        raise ValueError(
+            f"Split SHA-256 mismatch between S0 ({s0_split}) and S1 ({s1_split})"
+        )
+    s0_ckpt = s0_meta.get("checkpoint_sha256")
+    s1_ckpt = s1_meta.get("checkpoint_sha256")
+    if s0_ckpt and s1_ckpt and s0_ckpt == s1_ckpt:
+        raise ValueError(
+            f"S0 and S1 checkpoint SHA-256 must be distinct (got {s0_ckpt})"
+        )
+
+
 def _load_eval_result_from_json(path: Path) -> DatasetEvaluationResult:
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
@@ -164,8 +191,15 @@ def main() -> None:
     if args.synthetic_smoke:
         s0_res, s1_res, patient_ids = _run_synthetic_smoke(args.seed)
     elif args.s0_eval_json and args.s1_eval_json:
-        s0_res = _load_eval_result_from_json(Path(args.s0_eval_json))
-        s1_res = _load_eval_result_from_json(Path(args.s1_eval_json))
+        s0_path = Path(args.s0_eval_json)
+        s1_path = Path(args.s1_eval_json)
+        s0_res = _load_eval_result_from_json(s0_path)
+        s1_res = _load_eval_result_from_json(s1_path)
+        with open(s0_path, encoding="utf-8") as f:
+            s0_meta = json.load(f).get("metadata", {})
+        with open(s1_path, encoding="utf-8") as f:
+            s1_meta = json.load(f).get("metadata", {})
+        _validate_eval_metadata(s0_meta, s1_meta, args.threshold)
         if args.patient_ids_json:
             with open(args.patient_ids_json, encoding="utf-8") as f:
                 pid_map = json.load(f)

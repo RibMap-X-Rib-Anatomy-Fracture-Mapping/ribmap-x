@@ -107,3 +107,45 @@ def test_evaluate_ablation_rejects_mismatched_ids_or_threshold() -> None:
     s1_same = _make_eval_result(["a", "b"], [0.75, 0.85])
     with pytest.raises(ValueError, match="threshold=0.50"):
         evaluate_ablation(s0_res, s1_same, threshold=0.45)
+
+
+def test_load_eval_result_from_json_and_metadata_validation(tmp_path: Path) -> None:
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from scripts.evaluate_ablation import (
+        _load_eval_result_from_json,
+        _validate_eval_metadata,
+    )
+
+    res = _make_eval_result(["img_0", "img_1"], [0.5, 0.7])
+    payload = res.to_dict()
+    payload["metadata"] = {
+        "threshold": 0.50,
+        "split_sha256": "abc123",
+        "checkpoint_sha256": "ckpt_s0",
+    }
+    json_path = tmp_path / "eval_s0.json"
+    json_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    loaded = _load_eval_result_from_json(json_path)
+    assert loaded.num_images == 2
+    assert loaded.dataset_macro_dice == pytest.approx(0.6)
+    assert [img.image_id for img in loaded.images] == ["img_0", "img_1"]
+
+    _validate_eval_metadata(
+        {"threshold": 0.50, "split_sha256": "abc123", "checkpoint_sha256": "ckpt_s0"},
+        {"threshold": 0.50, "split_sha256": "abc123", "checkpoint_sha256": "ckpt_s1"},
+        expected_threshold=0.50,
+    )
+
+    with pytest.raises(ValueError, match="threshold"):
+        _validate_eval_metadata({"threshold": 0.40}, {"threshold": 0.50}, 0.50)
+
+    with pytest.raises(ValueError, match="Split SHA-256 mismatch"):
+        _validate_eval_metadata({"split_sha256": "aaa"}, {"split_sha256": "bbb"}, 0.50)
+
+    with pytest.raises(ValueError, match="must be distinct"):
+        _validate_eval_metadata(
+            {"checkpoint_sha256": "same"}, {"checkpoint_sha256": "same"}, 0.50
+        )

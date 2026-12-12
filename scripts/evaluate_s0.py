@@ -8,12 +8,15 @@ and exports comprehensive per-image, per-rib, and macro reports.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import sys
 from pathlib import Path
+from typing import Any
 
 import numpy as np
+import yaml
 
 # Ensure src/ is accessible
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
@@ -87,13 +90,19 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def export_metrics(result: DatasetEvaluationResult, output_dir: Path) -> None:
+def export_metrics(
+    result: DatasetEvaluationResult,
+    output_dir: Path,
+    metadata: dict[str, Any] | None = None,
+) -> None:
     """Save evaluation results to JSON and print summary."""
     output_dir.mkdir(parents=True, exist_ok=True)
     summary_path = output_dir / "evaluation_summary.json"
     full_path = output_dir / "evaluation_full.json"
 
     data = result.to_dict()
+    if metadata:
+        data["metadata"] = metadata
 
     # Save full results with all per-image details
     with open(full_path, "w", encoding="utf-8") as f:
@@ -264,9 +273,106 @@ def main() -> int:
         export_metrics(res, Path(args.output_dir))
         return 0
 
-    # In full training integration (Task 2 & 4), model inference runs here
-    logger.info(f"Evaluating checkpoint: {args.checkpoint}")
-    # Placeholder for full dataloader & model inference integration when Task 1 & 2 are ready
+    # Real checkpoint inference on VinDr-RibCXR split ('val' or 'test')
+    import torch
+    from ribmapx.preprocessing.vindr_dataset import (
+        VinDrDataset,
+        collate_vindr,
+        load_split_manifest,
+        load_vindr_annotations,
+        resolve_vindr_paths,
+    )
+    from torch.utils.data import DataLoader
+
+    from ribmapx.segmentation.model import build_model
+
+    ckpt_path = Path(args.checkpoint)
+    if not ckpt_path.exists():
+        logger.error(f"Checkpoint not found: {ckpt_path}")
+        return 1
+
+    with open(args.config, encoding="utf-8") as f:
+        config = yaml.safe_load(f)
+
+    ckpt_sha256 = hashlib.sha256(ckpt_path.read_bytes()).hexdigest()
+    logger.info(f"Evaluating checkpoint: {ckpt_path} (SHA-256: {ckpt_sha256[:16]}...)")
+
+    manifest_path = Path(config["data"]["internal_validation"]["frozen_split_manifest"])
+    manifest, split_sha256 = load_split_manifest(manifest_path)
+    img_source, train_ann_path, holdout_ann_path = resolve_vindr_paths(config)
+    train_raw, train_ann_sha = load_vindr_annotations(train_ann_path)
+    holdout_raw, holdout_ann_sha = load_vindr_annotations(holdout_ann_path)
+    hashes = {
+        "split_sha256": split_sha256,
+        "train_annotation_sha256": train_ann_sha,
+        "holdout_annotation_sha256": holdout_ann_sha,
+    }
+
+    ds = VinDrDataset(
+        img_source,
+        train_raw,
+        holdout_raw,
+        manifest,
+        hashes,
+        config,
+        args.split,
+    )
+    loader = DataLoader(
+        ds,
+        batch_size=int(config.get("training", {}).get("batch_size", 4)),
+        shuffle=False,
+        num_workers=0,
+        collate_fn=collate_vindr,
+    )
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = build_model(config, pretrained=False)
+    ckpt = torch.load(ckpt_path, map_location=device, weights_only=False)
+    state_dict = ckpt.get("model_state_dict", ckpt.get("state_dict", ckpt))
+    model.load_state_dict(state_dict)
+    model.to(device)
+    model.eval()
+
+    preds: list[np.ndarray] = []
+    gts: list[np.ndarray] = []
+    ids: list[str] = []
+
+    with torch.no_grad():
+        for batch in loader:
+            images = batch["image"].to(device)
+            logits = model(images)
+            probs = torch.sigmoid(logits)
+            pred_bin = (probs >= args.threshold).to(torch.uint8).cpu().numpy()
+            gt_np = np.nan_to_num(batch["masks"].numpy(), nan=0.0).astype(np.uint8)
+            meta_list = batch.get("metadata", [])
+            for idx in range(pred_bin.shape[0]):
+                preds.append(pred_bin[idx])
+                gts.append(gt_np[idx])
+                img_id = (
+                    meta_list[idx].get("image_id", f"{args.split}_{len(ids):03d}")
+                    if idx < len(meta_list)
+                    else f"{args.split}_{len(ids):03d}"
+                )
+                ids.append(str(img_id))
+
+    logger.info(f"Completed inference on {len(preds)} images (split={args.split}).")
+    res = evaluate_dataset(
+        predictions=preds,
+        ground_truths=gts,
+        image_ids=ids,
+        compute_surface_distances=not args.skip_surface_distances,
+        iou_threshold=0.50,
+    )
+    eval_metadata = {
+        "split": args.split,
+        "config": str(args.config),
+        "threshold": float(args.threshold),
+        "checkpoint_path": str(ckpt_path),
+        "checkpoint_sha256": ckpt_sha256,
+        "split_sha256": split_sha256,
+        "num_images": len(preds),
+    }
+    export_metrics(res, Path(args.output_dir), metadata=eval_metadata)
     return 0
 
 
