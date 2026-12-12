@@ -94,7 +94,9 @@ def paired_bootstrap_delta(
                 group_to_indices[gid] = []
             group_to_indices[gid].append(idx)
 
-        cluster_arrays = [np.asarray(group_to_indices[g], dtype=np.int64) for g in unique_groups]
+        cluster_arrays = [
+            np.asarray(group_to_indices[g], dtype=np.int64) for g in unique_groups
+        ]
         n_units = len(cluster_arrays)
         level = "patient"
         boot_deltas = np.empty(num_resamples, dtype=np.float64)
@@ -144,7 +146,9 @@ def _extract_paired_records(
     s0_ids = [r.image_id for r in s0_result.images]
     s1_ids = [r.image_id for r in s1_result.images]
     if s0_ids != s1_ids:
-        raise ValueError("Image IDs or ordering mismatch between S0 and S1 evaluation results.")
+        raise ValueError(
+            "Image IDs or ordering mismatch between S0 and S1 evaluation results."
+        )
 
     records: list[dict[str, Any]] = []
     for r0, r1 in zip(s0_result.images, s1_result.images):
@@ -174,7 +178,9 @@ def identify_failure_cases(
 ) -> dict[str, list[dict[str, Any]]]:
     """Identify worst S1 cases, largest regressions, and largest improvements."""
     worst_s1 = sorted(paired_records, key=lambda x: x["s1_macro_dice"])[:top_k]
-    largest_regressions = sorted(paired_records, key=lambda x: x["delta_macro_dice"])[:top_k]
+    largest_regressions = sorted(paired_records, key=lambda x: x["delta_macro_dice"])[
+        :top_k
+    ]
     largest_improvements = sorted(
         paired_records, key=lambda x: x["delta_macro_dice"], reverse=True
     )[:top_k]
@@ -257,8 +263,12 @@ def evaluate_ablation(
             "rib_id_recall": float(s1_result.rib_identification_recall),
         },
         "delta_macro": {
-            "delta_macro_dice": float(s1_result.dataset_macro_dice - s0_result.dataset_macro_dice),
-            "delta_macro_iou": float(s1_result.dataset_macro_iou - s0_result.dataset_macro_iou),
+            "delta_macro_dice": float(
+                s1_result.dataset_macro_dice - s0_result.dataset_macro_dice
+            ),
+            "delta_macro_iou": float(
+                s1_result.dataset_macro_iou - s0_result.dataset_macro_iou
+            ),
             "delta_macro_precision": float(
                 s1_result.dataset_macro_precision - s0_result.dataset_macro_precision
             ),
@@ -267,16 +277,19 @@ def evaluate_ablation(
             ),
             "delta_macro_hd95": (
                 float(s1_result.dataset_mean_hd95 - s0_result.dataset_mean_hd95)
-                if s1_result.dataset_mean_hd95 is not None and s0_result.dataset_mean_hd95 is not None
+                if s1_result.dataset_mean_hd95 is not None
+                and s0_result.dataset_mean_hd95 is not None
                 else float("nan")
             ),
             "delta_macro_assd": (
                 float(s1_result.dataset_mean_assd - s0_result.dataset_mean_assd)
-                if s1_result.dataset_mean_assd is not None and s0_result.dataset_mean_assd is not None
+                if s1_result.dataset_mean_assd is not None
+                and s0_result.dataset_mean_assd is not None
                 else float("nan")
             ),
             "delta_rib_id_recall": float(
-                s1_result.rib_identification_recall - s0_result.rib_identification_recall
+                s1_result.rib_identification_recall
+                - s0_result.rib_identification_recall
             ),
         },
         "bootstrap": {
@@ -290,7 +303,9 @@ def evaluate_ablation(
     return summary
 
 
-def export_ablation_report(report: dict[str, Any], output_dir: Path | str) -> dict[str, Path]:
+def export_ablation_report(
+    report: dict[str, Any], output_dir: Path | str
+) -> dict[str, Path]:
     """Export ablation JSON, paired per-image CSV, and Markdown summary."""
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)

@@ -17,7 +17,9 @@ from ribmapx.evaluation.ablation import (
 from ribmapx.evaluation.metrics import DatasetEvaluationResult, ImageEvaluationResult
 
 
-def _make_eval_result(image_ids: list[str], dice_scores: list[float]) -> DatasetEvaluationResult:
+def _make_eval_result(
+    image_ids: list[str], dice_scores: list[float]
+) -> DatasetEvaluationResult:
     images = [
         ImageEvaluationResult(
             image_id=img_id,
@@ -65,7 +67,9 @@ def test_paired_bootstrap_image_and_patient_levels() -> None:
     assert res_img.ci_low <= res_img.observed_delta <= res_img.ci_high
 
     pids = ["p1", "p1", "p2", "p2", "p3", "p3"]
-    res_pat = paired_bootstrap_delta(s0, s1, group_ids=pids, num_resamples=2000, seed=42)
+    res_pat = paired_bootstrap_delta(
+        s0, s1, group_ids=pids, num_resamples=2000, seed=42
+    )
     assert res_pat.level == "patient"
     assert res_pat.num_units == 3
     assert res_pat.observed_delta == pytest.approx(res_img.observed_delta)
@@ -78,7 +82,9 @@ def test_evaluate_ablation_parity_and_export(tmp_path: Path) -> None:
     s0_res = _make_eval_result(ids, s0_scores)
     s1_res = _make_eval_result(ids, s1_scores)
 
-    report = evaluate_ablation(s0_res, s1_res, num_resamples=2000, seed=42, threshold=0.50)
+    report = evaluate_ablation(
+        s0_res, s1_res, num_resamples=2000, seed=42, threshold=0.50
+    )
     assert report["num_images"] == 49
     assert report["single_seed_caveat"] == SINGLE_SEED_CAVEAT
     assert report["bootstrap"]["macro_dice"]["observed_delta"] == pytest.approx(0.03)

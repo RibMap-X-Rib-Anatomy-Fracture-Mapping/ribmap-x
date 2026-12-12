@@ -23,17 +23,39 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Paired S0 vs S1 holdout ablation evaluation (2,000 bootstrap resamples)."
     )
-    parser.add_argument("--s0-eval-json", type=str, default=None, help="Path to S0 evaluation_full.json.")
-    parser.add_argument("--s1-eval-json", type=str, default=None, help="Path to S1 evaluation_full.json.")
+    parser.add_argument(
+        "--s0-eval-json",
+        type=str,
+        default=None,
+        help="Path to S0 evaluation_full.json.",
+    )
+    parser.add_argument(
+        "--s1-eval-json",
+        type=str,
+        default=None,
+        help="Path to S1 evaluation_full.json.",
+    )
     parser.add_argument(
         "--patient-ids-json",
         type=str,
         default=None,
         help="Optional JSON mapping image_id -> patient_id for patient-level bootstrap.",
     )
-    parser.add_argument("--num-resamples", type=int, default=2000, help="Bootstrap resamples (default: 2000).")
-    parser.add_argument("--seed", type=int, default=42, help="Locked random seed (default: 42).")
-    parser.add_argument("--threshold", type=float, default=0.50, help="Sigmoid threshold (locked: 0.50).")
+    parser.add_argument(
+        "--num-resamples",
+        type=int,
+        default=2000,
+        help="Bootstrap resamples (default: 2000).",
+    )
+    parser.add_argument(
+        "--seed", type=int, default=42, help="Locked random seed (default: 42)."
+    )
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=0.50,
+        help="Sigmoid threshold (locked: 0.50).",
+    )
     parser.add_argument(
         "--output-dir",
         type=str,
@@ -59,8 +81,12 @@ def _load_eval_result_from_json(path: Path) -> DatasetEvaluationResult:
             macro_iou=float(item["macro_iou"]),
             macro_precision=float(item["macro_precision"]),
             macro_recall=float(item["macro_recall"]),
-            mean_hd95=float(item["mean_hd95"]) if item.get("mean_hd95") is not None else None,
-            mean_assd=float(item["mean_assd"]) if item.get("mean_assd") is not None else None,
+            mean_hd95=float(item["mean_hd95"])
+            if item.get("mean_hd95") is not None
+            else None,
+            mean_assd=float(item["mean_assd"])
+            if item.get("mean_assd") is not None
+            else None,
             undefined_hd95_count=int(item.get("undefined_hd95_count", 0)),
             false_positive_ribs_count=int(item.get("false_positive_ribs_count", 0)),
         )
@@ -94,7 +120,9 @@ def _load_eval_result_from_json(path: Path) -> DatasetEvaluationResult:
     )
 
 
-def _run_synthetic_smoke(seed: int) -> tuple[DatasetEvaluationResult, DatasetEvaluationResult, list[str]]:
+def _run_synthetic_smoke(
+    seed: int,
+) -> tuple[DatasetEvaluationResult, DatasetEvaluationResult, list[str]]:
     rng = np.random.default_rng(seed)
     n_images = 49
     h, w, c = 64, 64, 20
@@ -143,7 +171,9 @@ def main() -> None:
                 pid_map = json.load(f)
             patient_ids = [str(pid_map[r.image_id]) for r in s0_res.images]
     else:
-        raise SystemExit("Provide --synthetic-smoke or both --s0-eval-json and --s1-eval-json.")
+        raise SystemExit(
+            "Provide --synthetic-smoke or both --s0-eval-json and --s1-eval-json."
+        )
 
     report = evaluate_ablation(
         s0_res,
@@ -154,7 +184,12 @@ def main() -> None:
         threshold=args.threshold,
     )
     outputs = export_ablation_report(report, args.output_dir)
-    print(json.dumps({"status": "ok", "outputs": {k: str(v) for k, v in outputs.items()}}, indent=2))
+    print(
+        json.dumps(
+            {"status": "ok", "outputs": {k: str(v) for k, v in outputs.items()}},
+            indent=2,
+        )
+    )
 
 
 if __name__ == "__main__":
