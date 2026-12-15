@@ -244,3 +244,39 @@ $$\begin{aligned}
 3. [Metrics Reloaded (Nature Methods, 2024)](https://pmc.ncbi.nlm.nih.gov/articles/PMC11182665/) — nguyên tắc lựa chọn metric.
 4. [CLAIM 2024](https://pmc.ncbi.nlm.nih.gov/articles/PMC11304031/) — chuẩn báo cáo nghiên cứu AI ảnh y khoa.
 5. [PyTorch reproducibility](https://docs.pytorch.org/docs/stable/notes/randomness.html) — giới hạn tính tái lập.
+
+## FRAC-01 v1 — Phụ lục kiểm kê và quyết định khả thi (15/12/2026)
+
+Phụ lục ghi nhận kết quả kiểm kê. Giao thức SEG-S0/S1 giữ nguyên phiên bản 1.1.
+Đã khóa dữ liệu v1 theo ID ảnh. Nhóm chưa duyệt mở huấn luyện DET-F0/F1.
+
+### Quy tắc nhãn và chia tập
+
+- Chỉ nhận lớp `Rib fracture`. Tọa độ xyxy trên ảnh 384 × 384 phải hữu hạn,
+  đúng thứ tự và nằm trong ảnh. Giữ CSV gốc để phát hiện lỗi bị che khi cắt tọa độ.
+- Ghép BBox của các bác sĩ khác nhau trên cùng ảnh nếu IoU ≥ 0,5.
+  Một cụm được tính là có hỗ trợ từ nhiều bác sĩ khi có ít nhất hai người,
+  mọi cặp đạt ngưỡng, không lặp bác sĩ và ảnh không có phiếu No finding mâu thuẫn.
+  Cụm một người, chuỗi bắc cầu và bất đồng cần đọc lại. Không coi vùng chưa
+  xác minh là nền. Giữ từng BBox đồng thuận của test chính thức độc lập.
+- Tách No finding đồng thuận khỏi ảnh có bệnh khác. Nhóm thứ hai chỉ là
+  ứng viên âm tính. Loại nhãn thiếu, lỗi và bất đồng khỏi tập âm tính.
+- Dùng split FRAC-01 v1 seed 42 trong [bàn giao](frac_task1_handoff.md).
+  Giữ nguyên 3.000 ảnh test chính thức ngoài mọi tập nội bộ. Không dùng test
+  để điều chỉnh ngưỡng. Bất kỳ thay đổi thành viên nào cần tạo phiên bản mới.
+  F0 và F1 phải dùng cùng tập ảnh thật nếu được duyệt.
+- CT dùng phân vùng RibFrac chính thức. ID ổ gãy dương với mã loại -1 vẫn là
+  ổ gãy. Không suy ra tính nhìn thấy trên DRR chỉ từ phép chiếu hình học.
+
+### Quyết định triển khai
+
+| Nhánh | Quyết định hiện tại | Điều kiện xem xét lại |
+|---|---|---|
+| FRAC-02 | Có thể phát triển và kiểm thử phép chiếu | Xác thực hash volume và camera S1 trước khi phát hành nhãn chiếu. Đánh giá khả năng nhìn thấy từng tổn thương. |
+| DET-F0 | Chưa mở training. Dữ liệu chỉ hỗ trợ đề xuất thử nghiệm thăm dò | Rà soát nhãn và trùng ảnh, xác minh quyền dùng, thống nhất mục tiêu đánh giá và phê duyệt giao thức. |
+| DET-F1 | Chưa mở training | Đạt điều kiện F0 và có nhãn DRR qua QA độc lập với tập đánh giá. |
+| FRAC-04 | Cho phép thử thuật toán liên kết và cơ chế trả về chưa xác định | Chỉ báo cáo độ chính xác số sườn khi có nhãn bên và số sườn do chuyên gia xác nhận. |
+
+Sau khi lọc, 88 ảnh dương tính nội bộ có 36 ảnh chứa ít nhất một cụm đạt
+tiêu chí nhiều bác sĩ. Validation và test nội bộ mỗi tập chỉ có 6 ảnh loại này.
+Chưa có căn cứ để khóa ngưỡng số ca tối thiểu hay kết luận hiệu năng lâm sàng.

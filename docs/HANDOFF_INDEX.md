@@ -11,6 +11,7 @@
 
 | Track / Task ID | Description | Status | Handoff & Context Docs (Read These!) | Upstream Dependencies | Downstream Next Task |
 |---|---|---|---|---|---|
+| FRAC-01 | Fracture data preparation and feasibility | v1 frozen, awaiting review, training blocked | [FRAC-01](frac_task1_handoff.md) | RibFrac, RibSeg v2, S1 DRRs, VinDr-CXR | FRAC-02/03/04 |
 | **S0-Task1** | VinDr-RibCXR DICOM/PNG + polygon loader, frozen 156/40/49 split (`seed=42`) | `DONE` | [task1_handoff.md](task1_handoff.md) | Protocol v1.1, `s0.yaml` | `S0-Task2`, `S0-Task3`, `S0-Task4`, `S1-Task3` |
 | **S0-Task2** | `SEG-S0` U-Net++/EfficientNet-B0 (`build_model`, `Trainer`, Masked BCE+SoftDice) | `DONE` | [filepath.md](filepath.md#L39-L145) | `S0-Task1`, `s0.yaml` | `S0-Task4`, `S1-Task3` |
 | **S0-Task3 / Eval** | 20-channel spatial & clinical metrics (`ValidationDiceAccumulator`, `evaluate_dataset`, HD95/ASSD) | `IMPLEMENTED` | [metrics.py](../src/ribmapx/evaluation/metrics.py), [evaluate_s0.py](../scripts/evaluate_s0.py) | `S0-Task1`, `S0-Task2` | `S0-S1-Ablation` *(verify inference wiring before holdout test)* |
@@ -29,6 +30,9 @@ Because `.gitignore` and CI (`.github/workflows/ci.yml`) block binaries, medical
 
 | Artifact | Availability / Storage Location | Size | Canonical SHA-256 / Hash | Purpose |
 |---|---|---|---|---|
+| FRAC-01 v1 roster | Local `outputs/frac01_v1/split.json` | 14,640 internal + 3,000 official test | `a823cbf0ab8969947957e88a22b9dae1a977018fd32b81318e27c096badc7af8` (partitions) | [Review evidence](frac_task1_handoff.md) |
+| Kaggle VinDr-CXR 384 | [Source](https://www.kaggle.com/datasets/tuktuai/vindr-physionet-384-with-annotations) | 2,888,974,546 bytes | `c2b6dc619588d67efef106ba96532b8e74e51a8b73e2d32060138f9b359dca3e` | Local QA only |
+| RibFrac and RibSeg geometry | [Staging and hashes](frac_task1_handoff.md) | 500 CT headers | `0a10eeea0899cfe52af7c9a18339f981b38c4176a97ff741742a288544f2daa6` (ct_geometry.json) | Pre-projection geometry |
 | **Frozen CT 80/20 Split (`517 train / 130 val / 13 excluded`)** | **Tracked on `main`:** [configs/splits/ribseg_ct_v1.json](../configs/splits/ribseg_ct_v1.json) *(copy to `data/splits/ribseg_ct_v1.json`)* | ~60 KB | `core_partitions_sha256 = a92c523264cb1f9aba4a7b6a1249262f367b26f7f36e39499c94d6f3a6e8241b` *(Git file SHA: `96c4b038...`; HPC audit SHA: `c6d48e84...` — both equivalent)* | Required for `DRRSegmentationDataset` & split checks |
 | **Full 647-CT PA DRR Archive (`drr_pa_v1.tar.gz`)** | Team Google Drive: `<PENDING_UPDATE_FILE_ID>` *(HPC archive: `/datastore/khanhnd/vixray/data/drr_pa_v1.tar.gz`)* | `224.38 MiB` (`235,283,680 B`) | `15efa73f2f08dcba7b1b8a7a580aa3f80d19353c89f025e2a3a56bd36801e685` | **Mandatory input for `S1-Task3` DRR Pretraining (`646 VALID`: `516 train`, `130 val`, `1 excluded`)** |
 | **S1 Task 1 + Pilot Verification Bundle (`ribseg_task1_handoff_bundle.zip`)** | Team Google Drive: `<PENDING_UPDATE_FILE_ID>` | `29.96 MiB` (`31,420,573 B`) | *(Local bundle; contains `ribseg_ct_manifest.json`, `drr_pa_pilot_v1/`, `ribseg_qa/`, `drr_qa/`)* | Optional audit, 12-CT pilot debugging & visual QA inspection |
