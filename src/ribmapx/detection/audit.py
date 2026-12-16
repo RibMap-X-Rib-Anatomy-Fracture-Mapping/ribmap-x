@@ -12,7 +12,7 @@ from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, TypeVar
 
 import cv2
 import numpy as np
@@ -389,29 +389,42 @@ def _summarize_values(values: Sequence[float]) -> dict[str, float | int | None]:
     }
 
 
-def _connected_components(
-    boxes: Sequence[AnnotationBox],
+class _ClusterableBox(Protocol):
+    rad_id: str | None
+    row_index: int
+
+    @property
+    def coords(self) -> tuple[float, float, float, float]: ...
+
+
+_BoxT = TypeVar("_BoxT", bound=_ClusterableBox)
+
+
+def connected_components_distinct_readers(
+    boxes: Sequence[_BoxT],
     threshold: float,
-) -> list[list[AnnotationBox]]:
-    n = len(boxes)
+) -> list[list[_BoxT]]:
+    """Build connected components at IoU >= threshold using distinct-reader edges only."""
+    ordered = sorted(boxes, key=lambda b: b.row_index)
+    n = len(ordered)
     visited = [False] * n
-    components: list[list[AnnotationBox]] = []
+    components: list[list[_BoxT]] = []
 
     for start in range(n):
         if visited[start]:
             continue
         stack = [start]
         visited[start] = True
-        comp: list[AnnotationBox] = []
+        comp: list[_BoxT] = []
         while stack:
             idx = stack.pop()
-            comp.append(boxes[idx])
-            box_i = boxes[idx]
+            box_i = ordered[idx]
+            comp.append(box_i)
             coords_i = box_i.coords
             for j in range(n):
                 if visited[j]:
                     continue
-                box_j = boxes[j]
+                box_j = ordered[j]
                 if (
                     box_i.rad_id is None
                     or box_j.rad_id is None
@@ -421,8 +434,13 @@ def _connected_components(
                 if compute_iou(coords_i, box_j.coords) >= threshold:
                     visited[j] = True
                     stack.append(j)
+        comp.sort(key=lambda b: b.row_index)
         components.append(comp)
+    components.sort(key=lambda comp: comp[0].row_index)
     return components
+
+
+_connected_components = connected_components_distinct_readers
 
 
 def cluster_rib_fracture_boxes(
@@ -1473,6 +1491,13 @@ def run_cxr_audit(
     train_test_overlap_ids = sorted(train_all_ids & test_all_ids)
 
     if has_test_boxes or has_test_labels:
+        test_s0_overlap = audit_s0_overlap(
+            sorted(test_all_ids),
+            vindr_ribcxr_split_path=vindr_ribcxr_split_path,
+            id_mapping_json_path=id_mapping_json_path,
+            images_dir=images_dir,
+            vindr_ribcxr_images=vindr_ribcxr_images,
+        )
         test_audit: dict[str, Any] = {
             "provided": True,
             "taxonomy": summarize_taxonomy(test_boxes, test_img_labels),
@@ -1480,6 +1505,7 @@ def run_cxr_audit(
             "negative_stratification": stratify_images(test_boxes, test_img_labels),
             "train_test_overlap_count": len(train_test_overlap_ids),
             "train_test_overlap_ids": train_test_overlap_ids,
+            "s0_overlap_audit": test_s0_overlap,
         }
         if train_test_overlap_ids:
             blocking_reasons.append(

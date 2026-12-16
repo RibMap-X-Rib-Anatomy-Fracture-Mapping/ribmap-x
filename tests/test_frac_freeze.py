@@ -125,17 +125,30 @@ def test_reader_review_must_match_distinct_official_radiologists(staged):
         freeze.build_manifest(*staged)
 
 
-def test_raw_input_sha256_checks_exact_bytes(tmp_path: Path, monkeypatch):
-    path = tmp_path / "review.json"
-    raw = b'{"test":42}\n'
+def test_raw_input_sha256_and_canonical_json_invariance(tmp_path: Path, monkeypatch):
+    csv_path = tmp_path / "annotations_train.csv"
+    raw = b"image_id,rad_id,class_name\nimg1,R1,No finding\n"
     monkeypatch.setitem(
-        freeze.INPUT_SHA256, "review_split", hashlib.sha256(raw).hexdigest()
+        freeze.INPUT_SHA256, "annotations_train", hashlib.sha256(raw).hexdigest()
     )
-    path.write_bytes(raw)
-    assert freeze._checked_bytes(path, "review_split") == raw
-    path.write_bytes(raw + b"\n")
-    with pytest.raises(ValueError, match="review_split SHA-256 mismatch"):
-        freeze._checked_bytes(path, "review_split")
+    csv_path.write_bytes(raw)
+    assert freeze._checked_bytes(csv_path, "annotations_train") == raw
+    csv_path.write_bytes(raw + b"\n")
+    with pytest.raises(ValueError, match="annotations_train SHA-256 mismatch"):
+        freeze._checked_bytes(csv_path, "annotations_train")
+
+    json_path = tmp_path / "review.json"
+    obj = {"b": 2, "a": [1, 2]}
+    monkeypatch.setitem(freeze.INPUT_SHA256, "review_split", freeze.sha256_json(obj))
+    json_path.write_bytes(b'{\r\n  "b": 2,\r\n  "a": [1, 2]\r\n}\r\n')
+    assert freeze._checked_json(json_path, "review_split") == obj
+    json_path.write_bytes(b'{"a":[1,2],"b":2}\n')
+    assert freeze._checked_json(json_path, "review_split") == obj
+    json_path.write_bytes(b'{"a":[1,3],"b":2}\n')
+    with pytest.raises(
+        ValueError, match="review_split canonical JSON SHA-256 mismatch"
+    ):
+        freeze._checked_json(json_path, "review_split")
 
 
 def test_immutable_writer_accepts_identical_retry_and_rejects_a_change(tmp_path: Path):

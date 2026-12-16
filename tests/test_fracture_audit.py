@@ -980,3 +980,34 @@ def test_consensus_boxes_without_readers_remain_separate(tmp_path):
     result = cluster_rib_fracture_boxes(boxes)
     for item in result["by_iou_threshold"].values():
         assert item["clustered_instance_count"] == 2
+
+
+def test_run_cxr_audit_checks_s0_overlap_on_official_test(tmp_path: Path) -> None:
+    fx = _build_valid_audit_fixture(tmp_path)
+    # Place an S0 image copy under official test ID 'cxr_test_1' inside cxr_dir.
+    s0_match_arr = np.asarray(Image.open(fx["s0_dir"] / "s0_te_0.png"))
+    Image.fromarray(s0_match_arr).save(fx["cxr_dir"] / "cxr_test_1.png")
+    Image.fromarray(_make_chest_like_array(80, 80, seed=999)).save(
+        fx["cxr_dir"] / "cxr_test_neg.png"
+    )
+
+    rep = run_cxr_audit(
+        annotations_train_path=fx["ann_train"],
+        image_labels_train_path=fx["lbl_train"],
+        annotations_test_path=fx["ann_test"],
+        image_labels_test_path=fx["lbl_test"],
+        images_dir=fx["cxr_dir"],
+        vindr_ribcxr_images=fx["s0_dir"],
+        vindr_ribcxr_split_path=fx["s0_split"],
+        min_positive_images=2,
+        seed=42,
+    )
+    assert rep["s0_overlap_audit"]["all_overlap_cxr_ids"] == []
+    test_s0 = rep["test_audit"]["s0_overlap_audit"]
+    assert test_s0["coverage_complete"] is True
+    assert test_s0["all_overlap_cxr_ids"] == ["cxr_test_1"]
+    assert test_s0["holdout_overlap_ids"] == ["cxr_test_1"]
+    # Official test IDs stay strictly excluded from candidate train/val/test partitions.
+    all_candidate = set().union(*rep["candidate_splits"]["partitions"].values())
+    assert "cxr_test_1" not in all_candidate
+    assert "cxr_test_neg" not in all_candidate

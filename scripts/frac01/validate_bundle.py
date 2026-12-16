@@ -60,6 +60,7 @@ def validate(split: dict, labels: dict, ct: dict) -> dict:
                 group
                 in {
                     "positive_consensus",
+                    "positive_needs_review",
                     "positive_single_reader_only",
                     "consensus_no_finding",
                     "hard_negative_other_findings",
@@ -76,18 +77,30 @@ def validate(split: dict, labels: dict, ct: dict) -> dict:
             stats["positive"] += 1
             votes = x["reader_votes"]["rib_fracture_readers"]
             stats[f"readers_{votes}"] += 1
+            comps = x["iou_components"]
+            stats["total_components"] += len(comps)
             clean = 0
-            for c in x["iou_0_5_components"]:
-                if (
+            for c in comps:
+                expected_supported = (
                     c["distinct_reader_count"] >= 2
                     and not c["is_transitive"]
                     and not c["has_repeated_reader"]
                     and not x["review_flags"]["no_finding_disagreement"]
-                ):
+                )
+                require(
+                    c["is_protocol_supported"] is expected_supported
+                    and (c["support_type"] == "consensus") is expected_supported,
+                    "Component support policy mismatch",
+                )
+                if expected_supported:
                     clean += 1
+            require(
+                (group == "positive_consensus") is (clean > 0),
+                "Positive label_group policy mismatch",
+            )
             stats["supported_components"] += clean
             stats["images_with_supported_component"] += int(clean > 0)
-            if clean < len(x["iou_0_5_components"]):
+            if clean < len(comps):
                 queue.append(
                     {
                         "image_id": i,
@@ -114,6 +127,13 @@ def validate(split: dict, labels: dict, ct: dict) -> dict:
         and sum(x["instances"] for x in cases.values()) == 4422
         and sum(x["valid_pa"] for x in cases.values()) == 489,
         "CT summary mismatch",
+    )
+    require(
+        all(x.get("s1_split") in {"train", "val", "excluded"} for x in cases.values())
+        and not any(
+            x.get("s1_split") == "excluded" and x["valid_pa"] for x in cases.values()
+        ),
+        "CT S1 split metadata mismatch",
     )
     return {
         "training_status": "BLOCKED",

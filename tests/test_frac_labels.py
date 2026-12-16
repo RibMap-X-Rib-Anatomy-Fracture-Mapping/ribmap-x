@@ -135,10 +135,12 @@ def test_consensus_vs_single_reader_components(tmp_path: Path) -> None:
     mixed = manifest["images"]["img_pos_mixed"]
     assert mixed["label_group"] == "positive_consensus"
     assert mixed["consensus_component_count"] == 1
+    assert mixed["needs_review_component_count"] == 0
     assert mixed["single_reader_component_count"] == 1
-    assert len(mixed["iou_0_5_components"]) == 2
-    comp_cons, comp_sr = mixed["iou_0_5_components"]
+    assert len(mixed["iou_components"]) == 2
+    comp_cons, comp_sr = mixed["iou_components"]
     assert comp_cons["support_type"] == "consensus"
+    assert comp_cons["is_protocol_supported"] is True
     assert comp_cons["distinct_reader_count"] == 2
     assert comp_cons["representative_box"] == {
         "x_min": 21.0,
@@ -147,6 +149,7 @@ def test_consensus_vs_single_reader_components(tmp_path: Path) -> None:
         "y_max": 61.0,
     }
     assert comp_sr["support_type"] == "single_reader"
+    assert comp_sr["is_protocol_supported"] is False
     assert comp_sr["distinct_reader_count"] == 1
 
     sr_img = manifest["images"]["img_pos_sr"]
@@ -209,16 +212,25 @@ def test_transitive_chain_detection(tmp_path: Path) -> None:
 
     img = manifest["images"]["img_trans"]
     assert img["review_flags"]["transitive_component"] is True
-    assert len(img["iou_0_5_components"]) == 1
-    assert img["iou_0_5_components"][0]["is_transitive"] is True
+    assert len(img["iou_components"]) == 1
+    assert img["iou_components"][0]["is_transitive"] is True
+    assert img["iou_components"][0]["is_protocol_supported"] is False
+    assert img["iou_components"][0]["support_type"] == "needs_review"
+    assert img["label_group"] == "positive_needs_review"
+    assert img["consensus_component_count"] == 0
+    assert img["needs_review_component_count"] == 1
     assert manifest["review_queue"]["transitive_component_image_ids"] == ["img_trans"]
     assert manifest["summary"]["train"]["review_flags"]["transitive_component"] == 1
 
 
-def test_repeated_reader_in_component_detection(tmp_path: Path) -> None:
+def test_same_reader_boxes_do_not_merge_without_bridge_and_bridge_flags_repeat(
+    tmp_path: Path,
+) -> None:
     train_ann = [
+        # Two overlapping boxes from the SAME reader only -> must stay 2 separate
+        # single-reader components (distinct-reader edge policy).
         {
-            "image_id": "img_repeat",
+            "image_id": "img_same_reader_only",
             "rad_id": "R1",
             "class_name": "Rib fracture",
             "x_min": 50,
@@ -227,7 +239,36 @@ def test_repeated_reader_in_component_detection(tmp_path: Path) -> None:
             "y_max": 90,
         },
         {
-            "image_id": "img_repeat",
+            "image_id": "img_same_reader_only",
+            "rad_id": "R1",
+            "class_name": "Rib fracture",
+            "x_min": 52,
+            "y_min": 52,
+            "x_max": 92,
+            "y_max": 92,
+        },
+        # Two boxes from R1 bridged by a second reader R2 -> single component with
+        # has_repeated_reader=True, demoted from consensus to needs_review.
+        {
+            "image_id": "img_repeat_bridged",
+            "rad_id": "R1",
+            "class_name": "Rib fracture",
+            "x_min": 50,
+            "y_min": 50,
+            "x_max": 90,
+            "y_max": 90,
+        },
+        {
+            "image_id": "img_repeat_bridged",
+            "rad_id": "R2",
+            "class_name": "Rib fracture",
+            "x_min": 51,
+            "y_min": 51,
+            "x_max": 91,
+            "y_max": 91,
+        },
+        {
+            "image_id": "img_repeat_bridged",
             "rad_id": "R1",
             "class_name": "Rib fracture",
             "x_min": 52,
@@ -236,7 +277,11 @@ def test_repeated_reader_in_component_detection(tmp_path: Path) -> None:
             "y_max": 92,
         },
     ]
-    train_lbl = [("img_repeat", "R1", {"Rib fracture"})]
+    train_lbl = [
+        ("img_same_reader_only", "R1", {"Rib fracture"}),
+        ("img_repeat_bridged", "R1", {"Rib fracture"}),
+        ("img_repeat_bridged", "R2", {"Rib fracture"}),
+    ]
     paths = _setup_inputs(tmp_path, train_ann, train_lbl, [], [])
     manifest = build_manifest(
         train_384_path=paths[0],
@@ -245,16 +290,26 @@ def test_repeated_reader_in_component_detection(tmp_path: Path) -> None:
         image_labels_test_path=paths[3],
     )
 
-    img = manifest["images"]["img_repeat"]
-    assert img["review_flags"]["repeated_reader_in_component"] is True
-    assert len(img["iou_0_5_components"]) == 1
-    comp = img["iou_0_5_components"][0]
+    same_only = manifest["images"]["img_same_reader_only"]
+    assert same_only["review_flags"]["repeated_reader_in_component"] is False
+    assert len(same_only["iou_components"]) == 2
+    assert all(
+        c["support_type"] == "single_reader" for c in same_only["iou_components"]
+    )
+    assert same_only["label_group"] == "positive_single_reader_only"
+
+    bridged = manifest["images"]["img_repeat_bridged"]
+    assert bridged["review_flags"]["repeated_reader_in_component"] is True
+    assert len(bridged["iou_components"]) == 1
+    comp = bridged["iou_components"][0]
     assert comp["has_repeated_reader"] is True
-    assert comp["box_count"] == 2
-    assert comp["distinct_reader_count"] == 1
-    assert comp["support_type"] == "single_reader"
+    assert comp["box_count"] == 3
+    assert comp["distinct_reader_count"] == 2
+    assert comp["is_protocol_supported"] is False
+    assert comp["support_type"] == "needs_review"
+    assert bridged["label_group"] == "positive_needs_review"
     assert manifest["review_queue"]["repeated_reader_in_component_image_ids"] == [
-        "img_repeat"
+        "img_repeat_bridged"
     ]
     assert (
         manifest["summary"]["train"]["review_flags"]["repeated_reader_in_component"]
@@ -321,7 +376,7 @@ def test_no_finding_disagreement_flagging(tmp_path: Path) -> None:
 
     rf_img = manifest["images"]["img_disagree_rf"]
     assert rf_img["review_flags"]["no_finding_disagreement"] is True
-    assert rf_img["label_group"] == "positive_single_reader_only"
+    assert rf_img["label_group"] == "positive_needs_review"
 
     other_img = manifest["images"]["img_disagree_other"]
     assert other_img["review_flags"]["no_finding_disagreement"] is True
@@ -337,6 +392,90 @@ def test_no_finding_disagreement_flagging(tmp_path: Path) -> None:
     ]
     assert manifest["summary"]["train"]["consensus_no_finding"] == 1
     assert manifest["summary"]["train"]["ambiguous_reader_disagreement"] == 1
+
+
+def test_no_finding_disagreement_demotes_two_reader_cluster_from_consensus(
+    tmp_path: Path,
+) -> None:
+    train_ann = [
+        {"image_id": "img_nf_2r", "rad_id": "R1", "class_name": "No finding"},
+        {
+            "image_id": "img_nf_2r",
+            "rad_id": "R2",
+            "class_name": "Rib fracture",
+            "x_min": 20,
+            "y_min": 20,
+            "x_max": 60,
+            "y_max": 60,
+        },
+        {
+            "image_id": "img_nf_2r",
+            "rad_id": "R3",
+            "class_name": "Rib fracture",
+            "x_min": 21,
+            "y_min": 21,
+            "x_max": 61,
+            "y_max": 61,
+        },
+    ]
+    train_lbl = [
+        ("img_nf_2r", "R1", {"No finding"}),
+        ("img_nf_2r", "R2", {"Rib fracture"}),
+        ("img_nf_2r", "R3", {"Rib fracture"}),
+    ]
+    paths = _setup_inputs(tmp_path, train_ann, train_lbl, [], [])
+    manifest = build_manifest(
+        train_384_path=paths[0],
+        test_384_path=paths[1],
+        image_labels_train_path=paths[2],
+        image_labels_test_path=paths[3],
+    )
+    rec = manifest["images"]["img_nf_2r"]
+    assert rec["review_flags"]["no_finding_disagreement"] is True
+    assert rec["iou_components"][0]["is_protocol_supported"] is False
+    assert rec["iou_components"][0]["support_type"] == "needs_review"
+    assert rec["label_group"] == "positive_needs_review"
+    assert rec["consensus_component_count"] == 0
+    assert rec["needs_review_component_count"] == 1
+
+
+def test_malformed_row_takes_precedence_over_valid_rib_fracture(tmp_path: Path) -> None:
+    train_ann = [
+        {
+            "image_id": "img_pos_and_mal",
+            "rad_id": "R1",
+            "class_name": "Rib fracture",
+            "x_min": 20,
+            "y_min": 20,
+            "x_max": 60,
+            "y_max": 60,
+        },
+        {
+            "image_id": "img_pos_and_mal",
+            "rad_id": "R2",
+            "class_name": "Other lesion",
+            "x_min": -5,
+            "y_min": 10,
+            "x_max": 40,
+            "y_max": 40,
+        },
+    ]
+    train_lbl = [
+        ("img_pos_and_mal", "R1", {"Rib fracture"}),
+        ("img_pos_and_mal", "R2", {"Other lesion"}),
+    ]
+    paths = _setup_inputs(tmp_path, train_ann, train_lbl, [], [])
+    manifest = build_manifest(
+        train_384_path=paths[0],
+        test_384_path=paths[1],
+        image_labels_train_path=paths[2],
+        image_labels_test_path=paths[3],
+    )
+    rec = manifest["images"]["img_pos_and_mal"]
+    assert rec["review_flags"]["malformed_excluded"] is True
+    assert rec["label_group"] == "malformed_excluded"
+    assert len(rec["fracture_boxes_384"]) == 1
+    assert len(rec["malformed_rows"]) == 1
 
 
 def test_malformed_label_exclusion(tmp_path: Path) -> None:
@@ -451,7 +590,7 @@ def test_separate_test_consensus_and_no_fabricated_labels(tmp_path: Path) -> Non
     assert te_rf["is_test_consensus"] is True
     assert te_rf["anatomical_rib_ids_present"] is False
     assert te_rf["fracture_boxes_384"] == []
-    assert te_rf["iou_0_5_components"] == []
+    assert te_rf["iou_components"] == []
     assert len(te_rf["test_consensus_boxes_384"]) == 1
     assert te_rf["test_consensus_boxes_384"][0]["rad_id"] is None
     assert te_rf["label_group"] == "test_positive_consensus"

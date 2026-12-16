@@ -210,8 +210,9 @@ holdout result is claimed.** See the handoff before running production.
 - `scripts/frac01/overlap_qa.py` ranks image-content matches against the S0 roster.
 - `scripts/frac01/reconcile.py` builds a separate provisional split with image exclusions.
 - `tests/test_k384_qa.py`, `tests/test_overlap_qa.py` and `tests/test_frac_reconcile.py` cover these commands.
-- `scripts/frac01/reader_review.py` reproduces the pinned reader evidence.
-- `scripts/frac01/freeze_split.py` and `prepare_labels.py` build the v1 roster and label manifest.
-- `scripts/frac01/verify_ct_headers.py` compares the original CT header with both masks.
-- `scripts/frac01/validate_bundle.py` verifies joins and writes the local review queue.
-- `tests/test_frac_freeze.py` and `tests/test_frac_labels.py` cover v1 split and label rules.
+- `scripts/frac01/reader_review.py` reproduces the canonical LF reader agreement evidence.
+- `scripts/frac01/freeze_split.py` and `prepare_labels.py` build the v1 roster and label manifest (sharing distinct-reader clustering from `src/ribmapx/detection/audit.py`).
+- `scripts/frac01/fetch_ct_headers.py` fetches 352-byte NIfTI-1 headers for the 500 released RibFrac CTs via HTTP Range.
+- `scripts/frac01/verify_ct_headers.py` compares the original CT header with both masks and records S1 split metadata.
+- `scripts/frac01/validate_bundle.py` verifies joins, label policy consistency, and CT S1 metadata, and writes the local review queue.
+- `tests/test_frac_freeze.py`, `tests/test_frac_labels.py`, and `tests/test_frac_reconcile.py` cover v1 split, label rules, header fetching, reader review, and bundle validation.

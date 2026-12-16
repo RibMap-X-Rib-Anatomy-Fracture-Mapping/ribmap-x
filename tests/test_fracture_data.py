@@ -163,13 +163,23 @@ def test_invalid_geometry_or_label_values_are_excluded(tmp_path, defect, reason)
 
 
 def test_label_anatomy_alignment_without_ct_never_qualifies_for_training(tmp_path):
+    pos_mask = np.zeros(_SHAPE, dtype=np.int16)
+    pos_mask[0, 0, 0] = 1
+    _nii(tmp_path / "RibFrac1-label.nii.gz", pos_mask, form="qform")
+    _nii(tmp_path / "RibFrac1-rib-seg.nii.gz")
     _nii(tmp_path / "RibFrac421-label.nii.gz", form="qform")
     _nii(tmp_path / "RibFrac421-rib-seg.nii.gz")
+    _csv(tmp_path, "ribfrac-train-info-1.csv", "RibFrac1,0,0\nRibFrac1,1,2\n")
     _csv(tmp_path, "ribfrac-val-info.csv", "RibFrac421,0,0\n")
     report = audit_ct(tmp_path)
-    case = report["cases"][0]
-    assert case["label_rib_grid_match"] is True
-    assert case["qa_reasons"] == ["missing_image"]
+    cases = _by_id(report)
+    assert cases["RibFrac1"]["label_rib_grid_match"] is True
+    assert cases["RibFrac1"]["qa_reasons"] == ["missing_image"]
+    assert cases["RibFrac1"]["annotation_status"] == "positive"
+    assert cases["RibFrac421"]["label_rib_grid_match"] is True
+    assert cases["RibFrac421"]["qa_reasons"] == ["missing_image"]
+    assert cases["RibFrac421"]["annotation_status"] == "negative"
+    assert report["split"]["partitions"]["train"] == []
     assert report["split"]["partitions"]["val"] == []
 
 
@@ -192,8 +202,10 @@ def test_frozen_s1_dictionary_exclusions_and_drr_split_stay_separate(
     root = tmp_path
     _nii(root / "RibFrac421-image.nii.gz")
     _nii(root / "RibFrac421-label.nii.gz")
+    _nii(root / "RibFrac421-rib-seg.nii.gz")
     _nii(root / "RibFrac446-image.nii.gz")
     _nii(root / "RibFrac446-label.nii.gz")
+    _nii(root / "RibFrac446-rib-seg.nii.gz")
     _csv(root, "ribfrac-val-info.csv", "RibFrac421,0,0\nRibFrac446,0,0\n")
     s1_sha = _write_manifest(
         root / "ribseg_ct_v1.json",
@@ -223,7 +235,10 @@ def test_frozen_s1_dictionary_exclusions_and_drr_split_stay_separate(
     cases = _by_id(report)
     assert report["split"]["partitions"]["val"] == ["RibFrac421", "RibFrac446"]
     assert cases["RibFrac421"]["s1_split"] == "train"
+    assert cases["RibFrac421"]["ribseg_qa_status"] == "valid"
     assert cases["RibFrac446"]["s1_split"] == "excluded"
+    assert cases["RibFrac446"]["ribseg_qa_status"] == "excluded"
+    assert cases["RibFrac446"]["ribseg_qa_reasons"] == ["s1_ribseg_excluded"]
     assert cases["RibFrac421"]["drr_views"][0]["qa_status"] == "excluded"
 
     _write_manifest(drr, {**body, "samples": [{**view, "split": "val"}]})

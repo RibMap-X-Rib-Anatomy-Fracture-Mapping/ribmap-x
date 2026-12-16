@@ -464,7 +464,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--s0-zip",
         type=Path,
-        default=repo.parent / "VinDR-RibCXR/VinDR-RibCXR dataset/Data.zip",
+        default=repo / "data/vindr-ribcxr/Data.zip",
+        help="Path to VinDr-RibCXR Data.zip or extracted image directory.",
     )
     parser.add_argument(
         "--s0-split", type=Path, default=repo / "data/splits/vindr_ribcxr_real_v1.json"
@@ -503,6 +504,11 @@ def parse_args() -> argparse.Namespace:
             parser.error(
                 "Provide --source or use --calibration-only before Kaggle images are staged"
             )
+    if not args.s0_zip.exists():
+        parser.error(
+            f"S0 image source not found at {args.s0_zip}; pass --s0-zip explicitly "
+            "or stage VinDr-RibCXR Data.zip under data/vindr-ribcxr/Data.zip"
+        )
     if args.output is None:
         name = (
             "s0_calibration.json"
@@ -552,9 +558,11 @@ def main() -> None:
         )
     else:
         report["mode"] = "calibration_only"
+    args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
         json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
         encoding="utf-8",
+        newline="\n",
     )
     print(args.output)
 

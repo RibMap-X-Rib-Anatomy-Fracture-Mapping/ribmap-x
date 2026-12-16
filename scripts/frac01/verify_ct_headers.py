@@ -49,12 +49,24 @@ def main() -> None:
         if case["official_split"] == "test":
             continue
         key = case["case_id"]
+        unexpected_ribseg_reasons = set(case["ribseg_qa_reasons"]) - {
+            "s1_ribseg_excluded"
+        }
         if (
             key in records
             or set(case["qa_reasons"]) - {"missing_image"}
-            or case["ribseg_qa_reasons"]
+            or unexpected_ribseg_reasons
         ):
             raise ValueError(f"Duplicate or failed mask QA: {key}")
+        s1_split = case.get("s1_split")
+        if s1_split not in {"train", "val", "excluded"}:
+            raise ValueError(f"{key}: missing or unexpected s1_split={s1_split!r}")
+        valid_pa = any(
+            v["qa_status"] == "valid" and v["view_id"] == "pa_00"
+            for v in case["drr_views"]
+        )
+        if s1_split == "excluded" and valid_pa:
+            raise ValueError(f"{key}: S1-excluded case cannot have a valid PA DRR")
         raw = (args.headers / f"{key}-image.nii.gz.header").read_bytes()
         try:
             records[key] = check_header(raw, case["geometry"])
@@ -62,18 +74,40 @@ def main() -> None:
             raise ValueError(f"{key}: {exc}") from exc
         records[key].update(
             official_split=case["official_split"],
+            s1_split=s1_split,
+            ribseg_qa_status=case.get("ribseg_qa_status"),
+            annotation_status=case.get("annotation_status"),
             instances=len(case["instances"]),
-            valid_pa=any(
-                v["qa_status"] == "valid" and v["view_id"] == "pa_00"
-                for v in case["drr_views"]
-            ),
+            valid_pa=valid_pa,
         )
     if set(records) != {f"RibFrac{i}" for i in range(1, 501)}:
         raise ValueError("Incomplete released RibFrac roster")
+    summary = {
+        "released_ct_count": len(records),
+        "ribseg_s1_included_count": sum(
+            r["s1_split"] != "excluded" for r in records.values()
+        ),
+        "ribseg_s1_excluded_count": sum(
+            r["s1_split"] == "excluded" for r in records.values()
+        ),
+        "valid_pa_count": sum(r["valid_pa"] for r in records.values()),
+        "valid_pa_by_s1_split": {
+            part: sum(r["valid_pa"] and r["s1_split"] == part for r in records.values())
+            for part in ("train", "val")
+        },
+        "valid_pa_ribfrac_val_by_s1_split": {
+            part: sum(
+                r["valid_pa"] and r["official_split"] == "val" and r["s1_split"] == part
+                for r in records.values()
+            )
+            for part in ("train", "val")
+        },
+    }
     result = {
         "scope": "NIfTI header comparison only. CT voxel data and renderer hashes unverified.",
         "training_status": "BLOCKED",
         "manifest_sha256": hashlib.sha256(source).hexdigest(),
+        "summary": summary,
         "cases": records,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)

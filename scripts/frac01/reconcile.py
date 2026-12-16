@@ -95,12 +95,28 @@ def reconcile(csv_audit: dict, overlap: dict, archive: Path, resized: Path) -> d
     ranked = overlap["s0_ranked_candidates"]
     if len({r["s0_image_id"] for r in ranked}) != 245:
         raise ValueError("Incomplete S0 roster")
-    flagged = {
-        r["ranked_matches"][0]["kaggle_image_id"]
-        for r in ranked
-        if r["review_priority"] != "weak_ranked_candidate"
-    }
+    ambiguity_margin = float(
+        overlap.get("calibration", {}).get("runner_up_margin", 0.02)
+    )
+    flagged: set[str] = set()
+    for record in ranked:
+        status = record["review_priority"]
+        if status == "weak_ranked_candidate":
+            continue
+        matches = record["ranked_matches"]
+        flagged.add(matches[0]["kaggle_image_id"])
+        gap = record.get("best_minus_runner_up")
+        if (
+            status == "possible_overlap_review"
+            and gap is not None
+            and gap < ambiguity_margin
+            and len(matches) > 1
+        ):
+            flagged.add(matches[1]["kaggle_image_id"])
     flagged.update(csv_audit["s0_overlap_audit"]["all_overlap_cxr_ids"])
+    test_s0 = csv_audit.get("test_audit", {}).get("s0_overlap_audit")
+    if isinstance(test_s0, dict):
+        flagged.update(test_s0.get("all_overlap_cxr_ids", ()))
     if not flagged <= train | test:
         raise ValueError("S0 ranking references unknown image")
     result = build_candidate_splits(
@@ -119,7 +135,8 @@ def reconcile(csv_audit: dict, overlap: dict, archive: Path, resized: Path) -> d
         "s0_review_train": sorted(flagged & train),
         "s0_review_official_test": sorted(flagged & test),
         "limitations": [
-            "Top-ranked S0 candidates require confirmation.",
+            "Top-ranked S0 candidates (plus runner-up when possible_overlap_review gap < 0.02) require confirmation.",
+            "29/245 S0 queries remain weak_ranked_candidate and 6/49 S0 holdout queries were not confirmed by the 0.80 high-pass screen.",
             "No patient-level clearance or protocol approval.",
         ],
     }
@@ -137,8 +154,9 @@ def main() -> None:
         args.archive,
         args.review / "train_384.csv",
     )
+    args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / "review_split.json").write_bytes(
-        (json.dumps(result, indent=2) + "\n").encode()
+        (json.dumps(result, indent=2) + "\n").encode("utf-8")
     )
     print(result["candidate_splits"]["stratum_breakdown"])
 

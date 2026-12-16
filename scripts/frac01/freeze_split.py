@@ -28,10 +28,16 @@ EXCLUSION_KEYS = (
     "resized_box_exclusions",
 )
 INPUT_SHA256 = {
-    "review_split": "55bb0ac0b9d0abfc205375dfb5433430dc6cc3259745dcd4c4ce0e935829b385",
-    "reader_review": "8dea13bcb91a943c81bdcb237415f342eb459a761ef39f6f3f224e020dba8d28",
+    "review_split": "99afc52e91c33ad049d4179f489580f815a4f15c277fc2a787104031419e3c30",
+    "reader_review": "1ec9c7bf5dbc43e6bb4ccdf08d8e3449cf426352217f5b946ec255009219cadc",
     "annotations_train": "31de3c771dd1a222a59c16e60450efcc4d04dfa688a62227997fe19c77cde406",
     "annotations_test": "23be546c210c5560433247d9a8caa8573468d24a4a30e671e580962650e682dd",
+}
+INPUT_SHA256_MODE = {
+    "review_split": "canonical_json",
+    "reader_review": "canonical_json",
+    "annotations_train": "raw_bytes",
+    "annotations_test": "raw_bytes",
 }
 
 
@@ -49,6 +55,17 @@ def _checked_bytes(path: Path, source: str) -> bytes:
             f"{source} SHA-256 mismatch: expected {expected}, got {observed}"
         )
     return raw
+
+
+def _checked_json(path: Path, source: str) -> Any:
+    value = json.loads(path.read_text(encoding="utf-8"))
+    observed = sha256_json(value)
+    expected = INPUT_SHA256[source]
+    if observed != expected:
+        raise ValueError(
+            f"{source} canonical JSON SHA-256 mismatch: expected {expected}, got {observed}"
+        )
+    return value
 
 
 def _unique_ids(values: object, name: str) -> set[str]:
@@ -249,6 +266,7 @@ def build_manifest(
         },
         "provenance": {
             "inputs_sha256": dict(INPUT_SHA256),
+            "inputs_sha256_mode": dict(INPUT_SHA256_MODE),
             "review_partitions_sha256": review["candidate_splits"]["sha256"],
             "review_excluded_train_count": len(excluded),
             "selection": (
@@ -308,8 +326,8 @@ def main() -> None:
 
     try:
         manifest = build_manifest(
-            json.loads(_checked_bytes(args.review_split, "review_split")),
-            json.loads(_checked_bytes(args.reader_review, "reader_review")),
+            _checked_json(args.review_split, "review_split"),
+            _checked_json(args.reader_review, "reader_review"),
             _checked_bytes(
                 args.annotations_dir / "annotations_train.csv", "annotations_train"
             ),

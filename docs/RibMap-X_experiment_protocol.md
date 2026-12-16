@@ -254,6 +254,14 @@ Phụ lục ghi nhận kết quả kiểm kê. Giao thức SEG-S0/S1 giữ nguy�
 
 - Chỉ nhận lớp `Rib fracture`. Tọa độ xyxy trên ảnh 384 × 384 phải hữu hạn,
   đúng thứ tự và nằm trong ảnh. Giữ CSV gốc để phát hiện lỗi bị che khi cắt tọa độ.
+  **Giới hạn độ phân giải & tỷ lệ khung hình:** bộ Kaggle `384 × 384` đã ép vuông
+  ảnh X-quang ngực dọc (méo tỷ lệ khung hình) và giảm độ phân giải ~6–8 lần so với
+  DICOM gốc (~2.000–3.000 px), có nguy cơ làm mờ/mất tín hiệu tổn thương mảnh như
+  gãy xương sườn. Do đó `384 × 384` hiện **chỉ dùng cho bước kiểm kê và QA v1**;
+  nếu nhóm phê duyệt mở `DET-F0/F1`, cần quyết định rõ việc sử dụng DICOM gốc từ
+  PhysioNet kèm tiền xử lý giữ nguyên tỷ lệ khung hình (aspect-preserving resize +
+  padding ở độ phân giải `512 × 512` hoặc cao hơn, tương đồng S0/S1) thay vì huấn
+  luyện trực tiếp trên PNG `384 × 384` ép vuông.
 - Ghép BBox của các bác sĩ khác nhau trên cùng ảnh nếu IoU ≥ 0,5.
   Một cụm được tính là có hỗ trợ từ nhiều bác sĩ khi có ít nhất hai người,
   mọi cặp đạt ngưỡng, không lặp bác sĩ và ảnh không có phiếu No finding mâu thuẫn.

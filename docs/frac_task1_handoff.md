@@ -1,4 +1,38 @@
-# FRAC-01 — Fracture data preparation and feasibility
+# FRAC-01 — Fracture Data Preparation & Feasibility (AI & Contributor Handoff)
+
+* **Task ID / Scope:** `FRAC-01 — Fracture Dataset Audit (RibFrac + VinDr-CXR), S0/S1 Leakage Check & v1 Cohort Freeze`
+* **Date (UTC / Local):** `2026-12-16`
+* **Author / AI Agent:** `FRAC-01 Contributor + Antigravity`
+* **Protocol Version:** `docs/RibMap-X_experiment_protocol.md` **v1.1** *(+ FRAC-01 v1 Appendix; SEG-S0/S1 locked unchanged)*
+* **Git Branch & Commit SHA:** `feat/frac-01-data` *(PR #17 QC remediation)*
+* **Status:** `READY_FOR_REVIEW` *(v1 bundle frozen & validated; `DET-F0/F1` training remains `BLOCKED`)*
+* **Upstream Handoffs Read:** `docs/task1_handoff.md`, `docs/s1_task1_handoff.md`, `docs/s1_task2_handoff.md`, `docs/s1_task3_handoff.md`, `docs/eval_ablation_handoff.md`, `docs/s1_drr_hpc_run_report.json`
+* **Downstream Consumer(s):** `FRAC-02` (CT→DRR fracture projection), `FRAC-03` (`DET-F0/F1`, blocked pending protocol approval), `FRAC-04` (rib–fracture association & uncertainty)
+
+---
+
+## 0. Locked v1 Summary & Direct Answers to the 5 Mandatory FRAC-01 Questions
+
+> **Authoritative Reference:** Use the locked v1 figures and hashes in this section and Section 6. Earlier CSV-only (`2bfe9a5c...`) and pre-stratification (`e6d1be0c...`) simulations in Section 5 are **historical audit records only**.
+
+| # | Mandatory FRAC-01 Question | Verified Locked v1 Answer |
+|---|---|---|
+| **1** | **How many RibFrac CTs have valid fracture annotations?** | **500** released CTs (`420` train: `420` positive, `0` negative; `80` val: `60` positive, `20` background-only negative) with **4,422** fracture instances. `label_code` distribution: **`-1` (unknown, kept positive): `2,575`**, **`1` (buckle): `687`**, **`2` (nondisplaced): `630`**, **`3` (displaced): `321`**, **`4` (segmental): `209`**. `500/500` match CSV-vs-mask instance IDs and 352-byte NIfTI-1 LPS headers (`0.0 mm` max affine delta). `160` official test CTs have no public labels (`unlabeled`). Full CT voxel payloads & renderer source hashes remain unverified (`ct_split.json` has `0` cases until full CTs are staged). |
+| **2** | **How many CTs join with `RibSeg v2` rib masks and existing PA DRRs?** | **3-stage funnel `500 → 490 → 489`:** `500/500` physically match `RibSeg v2` grid; **`10`** RibFrac val cases (`RibFrac446, 448, 452, 461, 462, 471, 474, 485, 487, 490`) were excluded at S1 CT QA (`author_missing_labeling`, `author_label_wrong`, `author_missing_majority_ribs`, marked `ribseg_qa_status="excluded"`, `s1_ribseg_excluded`) → **`490`** RibSeg QA-valid; **`1`** more (`RibFrac439`) was excluded at S1 DRR QA (`dropped_3d_ribs_in_projection`) → **`489`** PA DRR QA-valid (`420` RibFrac-train + `69` RibFrac-val; covers all **`480/480`** positives + `9/20` background-only). **S1 split breakdown of the 489 PA-valid CTs:** **`395` S1 train** (`337` RibFrac-train + `58` RibFrac-val) and **`94` S1 val** (`83` RibFrac-train + `11` RibFrac-val) — **0 independent holdout CTs** for any pipeline using `SEG-S1-42-001`. |
+| **3** | **How many VinDr-CXR fracture images, independent BBoxes, and credible negatives?** | Raw official CSVs: `15,000` train (`90` positive, `300` raw boxes, `199` IoU≥0.5 distinct-reader components; `49/22/19` with 1/2/3 readers) and `3,000` official test (`11` positive, `17` consensus boxes). **Frozen v1 internal cohort (`14,640` = `10,248 / 2,196 / 2,196`, `partitions_sha256 = a823cbf0ab8969947957e88a22b9dae1a977018fd32b81318e27c096badc7af8`):** **`88`** positive images (`62 / 13 / 13`), **`187`** independent BBox components at IoU≥0.5 (`134 / 23 / 30`), of which **`63`** are protocol-supported consensus components (`42 / 10 / 11`) across **`36`** `positive_consensus` images (`24 / 6 / 6`), `1` `positive_needs_review` image (`train`), `51` `positive_single_reader_only` (`37 / 7 / 7`), and **`72/88`** positive images contain ≥1 component needing review. Credible internal negatives: **`10,467`** unanimous `No finding` + **`4,085`** `hard_negative_other_findings` (candidates only, review required). Official test stays separate (`4` possible S0 overlap IDs flagged including ambiguous rank-2 match when `gap < 0.02`, `1` duplicate PNG copy). Open risk: `29/245` S0 queries remain `weak_ranked_candidate` and `6/49` S0 holdout queries were not confirmed by the `0.80` high-pass screen. |
+| **4** | **Is there enough real X-ray data to train a fracture detector?** | **NO for clinical benchmarking — `DET-F0/F1` remains `BLOCKED`.** Only `88` internal positives (`36` with clean multi-reader consensus; only `6` in val and `6` in internal test) and `11` official test positives (1 image shifts sensitivity ~9 percentage points). Additionally, the Kaggle `384×384` mirror square-warps aspect ratio and downsamples ~6–8× vs original DICOMs (~2,000–3,000 px), risking loss of subtle rib fracture signal. Data supports **exploratory experiments only** after group protocol approval, PhysioNet original DICOM / licensing verification, S0 overlap clearance, and review of the 72 flagged positives. |
+| **5** | **Do VinDr-CXR fracture BBoxes have anatomical rib IDs? Is expert verification feasible?** | **`anatomical_rib_ids_present = False` (`rib_ids_present = False`)** — VinDr-CXR provides 2D `Rib fracture` BBoxes only, with no left/right side or rib number (`R1–R10, L1–L10`). **Expert verification is highly feasible:** the official VinDr-CXR test set has only **11 positive images / 17 BBoxes** (or **24 images** if combined with the 13 internal test positives), making radiologist side + rib-number labeling practical as a quantitative benchmark for `FRAC-04`. (3D `RibFrac + RibSeg v2` can generate simulated rib–fracture pairs on DRR for algorithm prototyping, but never substitutes for real-CXR evaluation.) |
+
+### Locked v1 Bundle Artifacts (`outputs/frac01_v1/`, off-Git)
+
+| File | Bytes | SHA-256 | Notes |
+|---|---:|---|---|
+| `split.json` | 742,996 | `6b71ccf634e51fcf49a891cbac0dcfabd675575390e3295f1542adbe9f5d6947` | `partitions_sha256 = a823cbf0ab8969947957e88a22b9dae1a977018fd32b81318e27c096badc7af8`, canonical `sha256 = 69040b6bd67be25ac70b3c14a10eb3904a7d22d4adfaf0ec90b594a6165c1f4a` |
+| `labels.json` | 43,277,278 | `2ddbe80684328fdb7d6e8fc56795281109f217ee0f2a3b0547eb7776e6086a33` | Unified distinct-reader `iou_components`, strict `is_protocol_supported` & `malformed_excluded` precedence |
+| `ct_geometry.json` | 545,413 | `7682f328185c5283f149c99d4cae48e3c5161d9c34692efdef9ed3c08df04fd9` | 500 released CTs, `s1_split` + `ribseg_qa_status` + `summary` (`500 → 490 → 489`, `395` S1 train / `94` S1 val) |
+| `validation.json` | 23,794 | `2648dcb55eafea3813ceb308e3cf417e161203f8336a10be766be4a3de7ad8e2` | Gatekeeper verification & 72-image positive review queue |
+
+---
 
 ## 1. Scope
 
@@ -60,7 +94,9 @@ f620d5bad3e6e4337dcca0c314e8ca980e8a889dde5b582dd16cad6f07950bf4  ribfrac-val-la
 38eb81cfaebc7e42d0f9f14b0451dc7972bc49b16dec0db4761386c5f67e5725  ribseg_ct_v1.json
 ```
 
-## 5. Verification and limits
+## 5. Historical Audit Milestones & Limits
+
+> **Historical Log Note:** The milestones below document the incremental audit trail (`187 → 199 → 216 → 223` tests; provisional simulation digests `2bfe9a5c...` and `e6d1be0c...`). For active downstream work, always use the locked v1 bundle (`a823cbf0...`) in Section 0 and Section 6.
 
 Official CSVs cover 420 training and 80 validation cases. There are 480 positives,
 20 background-only cases and 4,422 instances including 2,575 of unknown type.
@@ -182,11 +218,16 @@ correlation screen at 0.80 supported 214 of the 216 flagged pairs, including
 Flagged matches are evidence of possible image reuse, not patient identity.
 
 The conservative exclusion list covers 213 official train images and flags
-3 official test images for review. Leave the official test intact. Withhold
-claims of independence for end-to-end evaluation until resolved. SHA-256 also
-confirmed one train/test duplicate pair and one within-train pair. Quarantine
-the three training copies, the original 17 images with coordinate errors and
-one image with a collapsed Other lesion box after resizing. Exclusions overlap.
+4 official test images for review (3 rank-1 matches plus 1 ambiguous rank-2
+match where `possible_overlap_review` had `best_minus_runner_up = 0.004904 < 0.02`).
+Leave the official test intact. Withhold claims of independence for end-to-end
+evaluation until resolved. SHA-256 also confirmed one train/test duplicate pair
+and one within-train pair. Quarantine the three training copies, the original 17
+images with coordinate errors and one image with a collapsed Other lesion box
+after resizing. Exclusions overlap. Note that `29/245` S0 queries remained
+`weak_ranked_candidate` and `6/49` S0 holdout queries were not confirmed by the
+`0.80` central high-pass screen; absence of a strong candidate does not prove
+non-overlap.
 
 | Internal partition | Total | Positive candidates | Unanimous No finding | Other findings |
 |---|---:|---:|---:|---:|
@@ -197,54 +238,77 @@ one image with a collapsed Other lesion box after resizing. Exclusions overlap.
 Seed 42 membership digest `e6d1be0c3e187e425e1a6b3ee8f4de03e3fff6d94a7bfc47cdd085c083aff9f5`.
 The image QA milestone passed 199 tests with UTF-8 mode and OMP_NUM_THREADS=2.
 
-## 6. FRAC-01 v1 technical handoff — 2026-12-15
+## 6. FRAC-01 v1 Technical Handoff — 2026-12-16 (QC Remediated)
 
 **Use `outputs/frac01_v1/split.json` for the frozen image roster.** The two
-earlier simulations above are historical. The v1 freeze retained every eligible
-ID and the negative memberships, then stratified positives by reader count.
-Membership SHA-256 is `a823cbf0ab8969947957e88a22b9dae1a977018fd32b81318e27c096badc7af8`.
-The immutable writer verifies existing bytes and refuses replacement on drift.
+earlier simulations in Section 5 are historical. The v1 freeze retained every
+eligible ID and the negative memberships, then stratified positives by reader
+count. Membership `partitions_sha256` is
+`a823cbf0ab8969947957e88a22b9dae1a977018fd32b81318e27c096badc7af8`. Intermediate
+JSON inputs (`review_split.json`, `reader_review.json`) are pinned by canonical
+JSON SHA-256 for Windows/Linux/HPC parity, while raw source CSVs remain pinned
+by exact raw-byte SHA-256. The immutable writer verifies existing bytes and
+refuses replacement on drift.
 
-| Partition | Images | Positive | One / two / three readers | Images with supported boxes | Supported components |
-|---|---:|---:|---|---:|---:|
-| Train | 10,248 | 62 | 35 / 14 / 13 | 24 | 42 |
-| Validation | 2,196 | 13 | 7 / 3 / 3 | 6 | 10 |
-| Internal test | 2,196 | 13 | 7 / 3 / 3 | 6 | 11 |
+| Partition | Images | Positive | One / two / three readers | Total IoU≥0.5 components | `positive_consensus` images | Supported consensus components | `positive_needs_review` | `positive_single_reader_only` |
+|---|---:|---:|---|---:|---:|---:|---:|---:|
+| Train | 10,248 | 62 | 35 / 14 / 13 | 134 | 24 | 42 | 1 | 37 |
+| Validation | 2,196 | 13 | 7 / 3 / 3 | 23 | 6 | 10 | 0 | 7 |
+| Internal test | 2,196 | 13 | 7 / 3 / 3 | 30 | 6 | 11 | 0 | 7 |
+| **Total** | **14,640** | **88** | **49 / 20 / 19** | **187** | **36** | **63** | **1** | **51** |
 
-`labels.json` covers all 18,000 images, including exclusions. Join on image ID
-using the split as the inclusion list. A component needs distinct readers,
-all pairs at IoU ≥ 0.5 and no contradictory No finding vote. The raw label
-group alone does not enforce this last review step. In `validation.json`,
-72 positive images have at least one component needing review. They include
-images with a mixture of supported and uncertain boxes. Keep uncertain regions
-out of negative supervision. The 3,000 official test images stay separate.
-Patient independence remains unverified.
+`labels.json` covers all 18,000 images, including exclusions, using the shared
+distinct-reader clustering function `connected_components_distinct_readers` in
+`src/ribmapx/detection/audit.py` (stored under `iou_components`). Join on image
+ID using `split.json` as the inclusion list. Every component exposes
+`is_protocol_supported`, and `support_type == "consensus"` /
+`label_group == "positive_consensus"` strictly enforce all four protocol rules
+(`distinct_reader_count >= 2`, `not is_transitive`, `not has_repeated_reader`,
+`not no_finding_disagreement`). Images with malformed rows always receive
+`label_group == "malformed_excluded"` regardless of valid boxes. In
+`validation.json`, 72 positive images have at least one component needing review
+(including images with a mixture of supported and uncertain boxes). Keep
+uncertain regions out of negative supervision. The 3,000 official test images
+stay separate. Patient independence remains unverified.
 
-The original CT ZIPs support HTTP Range. The local acquisition helper
-`outputs/header_fetch.py` read ZIP member prefixes and decompressed only the
-first 352 NIfTI bytes to `outputs/ct_headers/RibFracN-image.nii.gz.header`.
-The header comparison covers 500/500 released CTs. LPS dimensions matched both
-masks with maximum affine difference 0 mm. Of those, 489 have a QA-valid PA view.
-The 160 unreleased test labels remain unavailable. These checks cover geometry
-only, without full CT voxel or render-source hash validation. The earlier empty
-local-volume split remains correct for the machine with no full CT payloads.
+The original CT ZIPs support HTTP Range. The committed cross-platform helper
+`scripts/frac01/fetch_ct_headers.py` reads ZIP central-directory tails and
+member prefixes from the official Zenodo URLs (`RIBFRAC_ZENODO_RECORDS`) and
+decompresses only the first 352 NIfTI-1 bytes to
+`outputs/ct_headers/RibFracN-image.nii.gz.header`. The header comparison
+(`scripts/frac01/verify_ct_headers.py`) covers 500/500 released CTs: LPS
+dimensions matched both masks with maximum affine difference `0.0 mm`. Across
+the 500 released CTs, `490` pass S1 RibSeg QA (`10` RibFrac val cases are
+marked `s1_split="excluded"` / `ribseg_qa_status="excluded"`), and `489` have a
+QA-valid PA view (`395` S1 train / `94` S1 val; `58` S1 train / `11` S1 val
+within RibFrac val; `RibFrac439` excluded at DRR QA). The 160 unreleased test
+labels remain unavailable. These checks cover geometry only, without full CT
+voxel or render-source hash validation. The earlier empty local-volume split
+remains correct for machines without full CT payloads, while `annotation_status`
+now accurately distinguishes valid `positive` (480) / `negative` (20) masks from
+missing CT images.
 
 After the prior staging and QA commands, run from the repository root:
 
 ```sh
+python scripts/inspect_fracture.py --ct-root data/frac01 --quarantine-invalid-boxes --allow-missing --output-dir outputs/frac01_review
 python scripts/frac01/reader_review.py
+python scripts/frac01/reconcile.py
 python scripts/frac01/freeze_split.py
 python scripts/frac01/prepare_labels.py
+python scripts/frac01/fetch_ct_headers.py
 python scripts/frac01/verify_ct_headers.py
 python scripts/frac01/validate_bundle.py
 ```
 
-The final full suite passed 216 tests with PYTHONUTF8=1 and OMP_NUM_THREADS=2.
-The bundle validator checks the pinned membership, reader strata, labels,
-official test separation and CT totals. It writes a local review queue and
-file hashes. This is a technical handoff for group review. See the
-[protocol appendix](RibMap-X_experiment_protocol.md) for F0/F1 decisions.
-No training, clinical adjudication or team sign-off is implied.
+The final full suite passed **223 tests** (`python -m pytest -q tests` with
+`PYTHONUTF8=1` and `OMP_NUM_THREADS=2`), alongside `ruff check --isolated` and
+`ruff format --isolated --check`. The bundle validator checks the pinned
+membership, reader strata, label policy consistency (`is_protocol_supported`,
+`support_type`, `label_group`), official test separation, and CT/S1 totals. It
+writes a local review queue and file hashes. This is a technical handoff for
+group review. See the [protocol appendix](RibMap-X_experiment_protocol.md) for
+F0/F1 decisions. No training, clinical adjudication or team sign-off is implied.
 
 ### Before releasing experiments
 

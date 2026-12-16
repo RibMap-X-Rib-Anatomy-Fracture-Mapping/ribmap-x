@@ -251,16 +251,23 @@ def _s1_manifest_data(
     return s1, views, hashes
 
 
+_IMAGE_ERRORS = frozenset({"missing_image", "invalid_image_nifti", "duplicate_image"})
+
+
 def _audit_case(
     case_id: str,
     files: dict[str, list[str]],
     labels: dict[int, int],
     csv_errors: list[str],
     root: Path,
+    *,
+    s1_split: str | None = None,
 ) -> dict[str, Any]:
     split = _official_split(case_id)
     errors = list(csv_errors)
     anatomy_errors = []
+    if s1_split == "excluded":
+        anatomy_errors.append("s1_ribseg_excluded")
     geometry = {}
     paths = {}
     grids = {}
@@ -314,8 +321,9 @@ def _audit_case(
         label_rib_grid_match = grids["label"].matches(grids["rib-seg"])
         if not label_rib_grid_match and "rib-seg_grid_mismatch" not in anatomy_errors:
             anatomy_errors.append("label_rib_grid_mismatch")
+    annotation_errors = [err for err in errors if err not in _IMAGE_ERRORS]
     annotation_status = "unlabeled"
-    if not errors and split != "test":
+    if not annotation_errors and split != "test":
         annotation_status = "positive" if instances else "negative"
     elif labels or csv_errors or files.get("label"):
         annotation_status = "invalid"
@@ -371,7 +379,12 @@ def audit_ct(root: Path) -> dict[str, Any]:
     case_ids = volumes.keys() | labels.keys() | csv_errors.keys() | views.keys()
     for case_id in sorted(case_ids, key=_case_number):
         case = _audit_case(
-            case_id, volumes[case_id], labels[case_id], csv_errors[case_id], root
+            case_id,
+            volumes[case_id],
+            labels[case_id],
+            csv_errors[case_id],
+            root,
+            s1_split=s1.get(case_id),
         )
         case["s1_split"] = s1.get(case_id)
         case["drr_views"] = sorted(views[case_id], key=lambda view: view["view_id"])

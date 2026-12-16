@@ -7,12 +7,22 @@ import csv
 import hashlib
 import json
 import math
+import sys
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
 from typing import Any
+
+_SRC = Path(__file__).resolve().parents[2] / "src"
+if str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+
+from ribmapx.detection.audit import (
+    compute_iou,
+    connected_components_distinct_readers,
+)
 
 SCHEMA_VERSION = "frac01_labels_v1"
 RIB_FRACTURE_CLASS = "Rib fracture"
@@ -73,26 +83,6 @@ def sha256_file(path: Path) -> str:
         while chunk := handle.read(1024 * 1024):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def compute_iou(
-    box_a: tuple[float, float, float, float],
-    box_b: tuple[float, float, float, float],
-) -> float:
-    """Compute intersection-over-union for two [x_min, y_min, x_max, y_max] boxes."""
-    ax1, ay1, ax2, ay2 = box_a
-    bx1, by1, bx2, by2 = box_b
-    inter_x1 = max(ax1, bx1)
-    inter_y1 = max(ay1, by1)
-    inter_x2 = min(ax2, bx2)
-    inter_y2 = min(ay2, by2)
-    inter_w = max(0.0, inter_x2 - inter_x1)
-    inter_h = max(0.0, inter_y2 - inter_y1)
-    inter_area = inter_w * inter_h
-    area_a = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
-    area_b = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
-    union = area_a + area_b - inter_area
-    return float(inter_area / union) if union > 0.0 else 0.0
 
 
 def _parse_coord(raw: str | None, field: str, image_size: int) -> float:
@@ -312,44 +302,17 @@ def cluster_fracture_boxes(
     image_id: str,
     boxes: Sequence[ValidBoxRow],
     iou_threshold: float,
+    *,
+    no_finding_disagreement: bool = False,
 ) -> list[dict[str, Any]]:
-    """Build connected components at IoU >= iou_threshold across all valid boxes."""
-    ordered = sorted(boxes, key=lambda b: b.row_index)
-    n = len(ordered)
-    visited = [False] * n
-    raw_components: list[list[ValidBoxRow]] = []
-
-    for start in range(n):
-        if visited[start]:
-            continue
-        visited[start] = True
-        stack = [start]
-        comp: list[ValidBoxRow] = []
-        while stack:
-            idx = stack.pop()
-            comp.append(ordered[idx])
-            coords_i = ordered[idx].coords
-            for j in range(n):
-                if not visited[j] and compute_iou(coords_i, ordered[j].coords) >= (
-                    iou_threshold
-                ):
-                    visited[j] = True
-                    stack.append(j)
-        comp.sort(key=lambda b: b.row_index)
-        raw_components.append(comp)
-
-    raw_components.sort(key=lambda comp: comp[0].row_index)
+    """Build connected components at IoU >= iou_threshold across distinct readers."""
+    raw_components = connected_components_distinct_readers(boxes, iou_threshold)
 
     components: list[dict[str, Any]] = []
     for comp_idx, comp in enumerate(raw_components, start=1):
         rad_ids = sorted({b.rad_id for b in comp if b.rad_id is not None})
         distinct_reader_count = len(rad_ids)
         box_count = len(comp)
-        support_type = (
-            "consensus"
-            if distinct_reader_count >= CONSENSUS_MIN_READERS
-            else "single_reader"
-        )
         rep_box = {
             "x_min": sum(b.coords[0] for b in comp) / box_count,
             "y_min": sum(b.coords[1] for b in comp) / box_count,
@@ -361,10 +324,23 @@ def cluster_fracture_boxes(
             for a, b in combinations(comp, 2)
         )
         has_repeated_reader = box_count > distinct_reader_count
+        is_protocol_supported = (
+            distinct_reader_count >= CONSENSUS_MIN_READERS
+            and not is_transitive
+            and not has_repeated_reader
+            and not no_finding_disagreement
+        )
+        if is_protocol_supported:
+            support_type = "consensus"
+        elif distinct_reader_count >= CONSENSUS_MIN_READERS:
+            support_type = "needs_review"
+        else:
+            support_type = "single_reader"
         components.append(
             {
                 "component_id": f"{image_id}__comp_{comp_idx:03d}",
                 "support_type": support_type,
+                "is_protocol_supported": is_protocol_supported,
                 "distinct_reader_count": distinct_reader_count,
                 "box_count": box_count,
                 "rad_ids": rad_ids,
@@ -454,15 +430,12 @@ def _build_reader_votes(
     }
 
 
-def _classify_image(
+def _detect_no_finding_disagreement(
     *,
-    source_split: str,
     valid_rows: Sequence[ValidBoxRow],
     label_entries: Sequence[tuple[int, str | None, set[str]]],
-    malformed_rows: Sequence[dict[str, Any]],
-    iou_components: Sequence[dict[str, Any]],
-) -> tuple[str, bool]:
-    """Determine label_group and no_finding_disagreement without fabricating negatives."""
+) -> bool:
+    """Detect whether any reader voted 'No finding' alongside a finding or empty row."""
     valid_rib_boxes = [
         r for r in valid_rows if r.class_name == RIB_FRACTURE_CLASS and r.has_box
     ]
@@ -472,7 +445,6 @@ def _classify_image(
         if r.class_name not in {RIB_FRACTURE_CLASS, NO_FINDING_CLASS} and r.has_box
     ]
     ann_no_finding = any(r.class_name == NO_FINDING_CLASS for r in valid_rows)
-
     global_no_finding = any(
         NO_FINDING_CLASS in active for _, _, active in label_entries
     )
@@ -485,7 +457,6 @@ def _classify_image(
         for lbl in active
         if lbl not in {NO_FINDING_CLASS, RIB_FRACTURE_CLASS}
     }
-
     has_no_finding_vote = ann_no_finding or global_no_finding
     has_any_finding = (
         bool(valid_rib_boxes)
@@ -496,21 +467,65 @@ def _classify_image(
     empty_reader_with_no_finding = has_no_finding_vote and any(
         NO_FINDING_CLASS not in active for _, _, active in label_entries
     )
-    no_finding_disagreement = (
-        has_no_finding_vote and has_any_finding
-    ) or empty_reader_with_no_finding
+    return (has_no_finding_vote and has_any_finding) or empty_reader_with_no_finding
+
+
+def _classify_image(
+    *,
+    source_split: str,
+    valid_rows: Sequence[ValidBoxRow],
+    label_entries: Sequence[tuple[int, str | None, set[str]]],
+    malformed_rows: Sequence[dict[str, Any]],
+    iou_components: Sequence[dict[str, Any]],
+    no_finding_disagreement: bool | None = None,
+) -> tuple[str, bool]:
+    """Determine label_group and no_finding_disagreement without fabricating negatives."""
+    valid_rib_boxes = [
+        r for r in valid_rows if r.class_name == RIB_FRACTURE_CLASS and r.has_box
+    ]
+    valid_other_boxes = [
+        r
+        for r in valid_rows
+        if r.class_name not in {RIB_FRACTURE_CLASS, NO_FINDING_CLASS} and r.has_box
+    ]
+    ann_no_finding = any(r.class_name == NO_FINDING_CLASS for r in valid_rows)
+    global_no_finding = any(
+        NO_FINDING_CLASS in active for _, _, active in label_entries
+    )
+    global_rib_fracture = any(
+        RIB_FRACTURE_CLASS in active for _, _, active in label_entries
+    )
+    global_other = {
+        lbl
+        for _, _, active in label_entries
+        for lbl in active
+        if lbl not in {NO_FINDING_CLASS, RIB_FRACTURE_CLASS}
+    }
+    has_no_finding_vote = ann_no_finding or global_no_finding
+    if no_finding_disagreement is None:
+        no_finding_disagreement = _detect_no_finding_disagreement(
+            valid_rows=valid_rows,
+            label_entries=label_entries,
+        )
+
+    if malformed_rows:
+        return "malformed_excluded", no_finding_disagreement
 
     if valid_rib_boxes:
         if source_split == "test":
             return "test_positive_consensus", no_finding_disagreement
-        has_consensus = any(c["support_type"] == "consensus" for c in iou_components)
-        label_group = (
-            "positive_consensus" if has_consensus else "positive_single_reader_only"
+        has_supported_consensus = any(
+            c["is_protocol_supported"] for c in iou_components
         )
-        return label_group, no_finding_disagreement
+        if has_supported_consensus:
+            return "positive_consensus", no_finding_disagreement
+        has_needs_review_cluster = any(
+            c["support_type"] == "needs_review" for c in iou_components
+        )
+        if has_needs_review_cluster or no_finding_disagreement:
+            return "positive_needs_review", no_finding_disagreement
+        return "positive_single_reader_only", no_finding_disagreement
 
-    if malformed_rows:
-        return "malformed_excluded", no_finding_disagreement
     if global_rib_fracture or no_finding_disagreement:
         return "ambiguous_reader_disagreement", no_finding_disagreement
     if valid_other_boxes or global_other:
@@ -593,10 +608,12 @@ def build_manifest(
             "total_images": 0,
             "rib_fracture_images": 0,
             "rib_fracture_boxes": 0,
-            "iou_0_5_components": 0,
+            "iou_components": 0,
             "consensus_components": 0,
+            "needs_review_components": 0,
             "single_reader_components": 0,
             "positive_consensus_images": 0,
+            "positive_needs_review_images": 0,
             "positive_single_reader_only_images": 0,
             "test_positive_consensus_images": 0,
             "consensus_no_finding": 0,
@@ -642,22 +659,36 @@ def build_manifest(
                 if r.class_name == RIB_FRACTURE_CLASS and r.has_box
             ]
 
+            no_finding_disagreement = _detect_no_finding_disagreement(
+                valid_rows=valid_rows,
+                label_entries=lbl_entries,
+            )
+
             if is_test:
                 fracture_boxes_384: list[dict[str, Any]] = []
                 iou_components: list[dict[str, Any]] = []
                 test_consensus_boxes_384 = [r.to_box_dict() for r in valid_rf_rows]
                 consensus_count = 0
+                needs_review_count = 0
                 single_reader_count = 0
             else:
                 fracture_boxes_384 = [r.to_box_dict() for r in valid_rf_rows]
                 iou_components = (
-                    cluster_fracture_boxes(image_id, valid_rf_rows, iou_threshold)
+                    cluster_fracture_boxes(
+                        image_id,
+                        valid_rf_rows,
+                        iou_threshold,
+                        no_finding_disagreement=no_finding_disagreement,
+                    )
                     if valid_rf_rows
                     else []
                 )
                 test_consensus_boxes_384 = []
                 consensus_count = sum(
                     1 for c in iou_components if c["support_type"] == "consensus"
+                )
+                needs_review_count = sum(
+                    1 for c in iou_components if c["support_type"] == "needs_review"
                 )
                 single_reader_count = sum(
                     1 for c in iou_components if c["support_type"] == "single_reader"
@@ -669,6 +700,7 @@ def build_manifest(
                 label_entries=lbl_entries,
                 malformed_rows=mal_rows,
                 iou_components=iou_components,
+                no_finding_disagreement=no_finding_disagreement,
             )
 
             is_transitive = any(c["is_transitive"] for c in iou_components)
@@ -705,8 +737,9 @@ def build_manifest(
                 },
                 "reader_votes": reader_votes,
                 "fracture_boxes_384": fracture_boxes_384,
-                "iou_0_5_components": iou_components,
+                "iou_components": iou_components,
                 "consensus_component_count": consensus_count,
+                "needs_review_component_count": needs_review_count,
                 "single_reader_component_count": single_reader_count,
                 "test_consensus_boxes_384": test_consensus_boxes_384,
                 "label_group": label_group,
@@ -720,12 +753,15 @@ def build_manifest(
                 split_sum["rib_fracture_images"] += 1
                 split_sum["rib_fracture_boxes"] += len(valid_rf_rows)
             if not is_test:
-                split_sum["iou_0_5_components"] += len(iou_components)
+                split_sum["iou_components"] += len(iou_components)
                 split_sum["consensus_components"] += consensus_count
+                split_sum["needs_review_components"] += needs_review_count
                 split_sum["single_reader_components"] += single_reader_count
 
             if label_group == "positive_consensus":
                 split_sum["positive_consensus_images"] += 1
+            elif label_group == "positive_needs_review":
+                split_sum["positive_needs_review_images"] += 1
             elif label_group == "positive_single_reader_only":
                 split_sum["positive_single_reader_only_images"] += 1
             elif label_group == "test_positive_consensus":
