@@ -216,3 +216,11 @@ holdout result is claimed.** See the handoff before running production.
 - `scripts/frac01/verify_ct_headers.py` compares the original CT header with both masks and records S1 split metadata.
 - `scripts/frac01/validate_bundle.py` verifies joins, label policy consistency, and CT S1 metadata, and writes the local review queue.
 - `tests/test_frac_freeze.py`, `tests/test_frac_labels.py`, and `tests/test_frac_reconcile.py` cover v1 split, label rules, header fetching, reader review, and bundle validation.
+
+## FRAC-02 — Projection & reader QA (PR #18, tooling only)
+
+- `scripts/prepare_frac02_inputs.py`: select verified official train/val cases from the FRAC-01 audit.
+- `scripts/generate_fracture_drr.py`: CLI for `ribmapx.drr.generate_fracture_dataset`; `src/ribmapx/drr/fracture_pipeline.py` owns review validation, provenance and detector export.
+- `src/ribmapx/drr/fracture_inputs.py`, `fracture_projection.py`, `fracture_overlay.py`: verified S1 sources, exact per-instance projection and reviewer visualization.
+- `tests/test_frac02_inputs.py`, `test_fracture_projection.py`, `test_fracture_drr_pipeline.py`, `test_fracture_overlay.py`: intake, geometry, review/export and overlay coverage.
+- [FRAC-02 handoff](frac_task2_handoff.md): portable artifact contract, known pilot hashes and separate clinical review/release gates.

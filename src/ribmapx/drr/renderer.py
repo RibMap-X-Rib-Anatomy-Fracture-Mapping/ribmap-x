@@ -48,7 +48,7 @@ from ribmapx.drr.ribseg_data import (
     TARGET_ORIENTATION,
     RibSegVolume,
     _rib_color_rgb,
-    _window_to_u8,
+    window_to_u8,
 )
 
 RENDERER_VERSION: str = "ribmapx-pa-drr-v1.0"
@@ -73,7 +73,7 @@ def _is_strict_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _canonical_digest(value: Any) -> str:
+def canonical_digest(value: Any) -> str:
     payload = json.dumps(
         value, sort_keys=True, separators=(",", ":"), ensure_ascii=True
     ).encode("utf-8")
@@ -201,7 +201,7 @@ class DRRCameraConfig:
         return d
 
     def sha256(self) -> str:
-        return _canonical_digest(self.to_dict())
+        return canonical_digest(self.to_dict())
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> DRRCameraConfig:
@@ -1447,7 +1447,7 @@ def save_drr_qa_overlay(
     h, w = drr.shape
 
     p1, p99 = (float(v) for v in np.percentile(drr, [1, 99]))
-    base_u8 = _window_to_u8(drr, p1, p99)
+    base_u8 = window_to_u8(drr, p1, p99)
     panel_1 = cv2.cvtColor(base_u8, cv2.COLOR_GRAY2RGB)
 
     # Panel 2: 20-channel outlines + labels

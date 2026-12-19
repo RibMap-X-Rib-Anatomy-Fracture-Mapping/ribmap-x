@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from itertools import product
 from typing import Any
 
@@ -19,6 +20,72 @@ from ribmapx.drr.ribseg_data import RIBSEG_V2_RAW_LABELS, RIBSEG_V2_TO_TARGET_IN
 # floating rib. Rib attribution, in contrast, uses all 24 original anatomical IDs.
 _S1_FOREGROUND = np.zeros(25, dtype=bool)
 _S1_FOREGROUND[list(RIBSEG_V2_TO_TARGET_INDEX)] = True
+
+
+# Absolute tolerances only for *computed* quantities, in the respective units.
+# Never relax a locked camera setting (angles, distances or detector size).
+_GEOMETRY_ATOL = {
+    "volume_spacing_lps_mm": 2e-6,
+    "volume_extent_mm": 0.02,
+    "ribcage_bbox_lps_mm": 0.02,
+    "isocenter_lps_mm": 0.02,
+    "source_lps_mm": 0.02,
+    "detector_center_lps_mm": 0.02,
+    "detector_clearance_from_ant_rib_mm": 0.02,
+    "detector_pitch_mm": 2e-5,
+    "magnification_isocenter": 1e-3,
+    "magnification_anterior_rib": 1e-3,
+    "magnification_posterior_rib": 1e-3,
+}
+_RENDER_TELEMETRY = {
+    "ray_t_range_mm",
+    "num_ray_steps",
+    "effective_dt_mm",
+    "device",
+    "render_time_sec",
+}
+
+
+def _matches_value(actual, expected, atol):
+    if isinstance(actual, dict):
+        return (
+            isinstance(expected, dict)
+            and actual.keys() == expected.keys()
+            and all(_matches_value(v, expected[k], atol) for k, v in actual.items())
+        )
+    if isinstance(actual, list):
+        return (
+            isinstance(expected, list)
+            and len(actual) == len(expected)
+            and all(_matches_value(a, b, atol) for a, b in zip(actual, expected))
+        )
+    if type(actual) in (int, float):
+        return (
+            type(expected) in (int, float)
+            and math.isfinite(expected)
+            and math.isfinite(actual)
+            and math.isclose(actual, expected, rel_tol=0, abs_tol=atol)
+        )
+    return type(actual) is type(expected) and actual == expected
+
+
+def matches_effective_geometry(actual: dict, expected: dict) -> bool:
+    """Compare reconstructed geometry to a locked S1 record, excluding render telemetry."""
+    if not isinstance(actual, dict) or not isinstance(expected, dict):
+        return False
+    if actual.keys() != expected.keys() - _RENDER_TELEMETRY:
+        return False
+    shape = expected.get("volume_shape_lps")
+    if (
+        not isinstance(shape, list)
+        or len(shape) != 3
+        or not all(type(v) is int and v > 0 for v in shape)
+    ):
+        return False
+    return all(
+        _matches_value(value, expected[key], _GEOMETRY_ATOL.get(key, 0.0))
+        for key, value in actual.items()
+    )
 
 
 def _camera_geometry(ribs, spacing, cfg):
@@ -75,8 +142,93 @@ def _camera_geometry(ribs, spacing, cfg):
         "magnification_posterior_rib": posterior,
         "detector_clearance_from_ant_rib_mm": clearance,
     }
-    rays = tuple(cam[key].numpy() for key in ("ray_origins", "ray_dirs", "ray_lengths"))
-    return geometry, rays
+    return geometry, cam
+
+
+def _any_voxel_in_fov(xyz, spacing, cam, cfg):
+    """Exact positive-volume voxel/frustum overlap for ambiguous zero-hit border cases.
+
+    Separating-axis test for convex polyhedra: face normals of either solid plus
+    cross products of edge directions. All voxels share axes and half extents.
+    Work in source-relative mm to avoid cancellation around the camera origin.
+    """
+    u, v, n = (cam[k] for k in ("u_axis", "v_axis", "central_ray_dir"))
+    wu, hv = 0.5 * cfg.detector_width_mm * u, 0.5 * cfg.detector_height_mm * v
+    offsets = np.array([i * wu + j * hv for i, j in product((-1, 1), repeat=2)])
+    far = cfg.sdd_mm * n + offsets
+    near = offsets if cfg.projection_mode == "orthographic_pa" else np.zeros((1, 3))
+    side_edges = far - near
+    vertices = np.concatenate((far, near))
+    voxel_axes = np.eye(3)
+    edges = np.vstack((u, v, side_edges))
+    axes = np.vstack(
+        (
+            voxel_axes,
+            n,
+            np.cross(u, side_edges),
+            np.cross(v, side_edges),
+            np.cross(voxel_axes[:, None], edges).reshape(-1, 3),
+        )
+    )
+    # Extra (non-face) axes are harmless; a zero cross product is not an axis.
+    axes = axes[np.any(axes != 0, axis=1)]
+    projected = vertices @ axes.T
+    radius = (0.5 * np.asarray(spacing)) @ np.abs(axes.T)
+    lower, upper = projected.min(axis=0) - radius, projected.max(axis=0) + radius
+    for start in range(0, xyz[0].size, 1024):
+        centers = np.column_stack([a[start : start + 1024] for a in xyz]) + 0.5
+        centers *= spacing
+        centers -= cam["source_mm"]
+        positions = centers @ axes.T
+        if ((lower < positions) & (positions < upper)).all(axis=1).any():
+            return True
+    return False
+
+
+def _project_extent(xyz, lo, hi, spacing, cam, cfg, has_hits):
+    """Project voxel centers' centroid and conservative voxel-face AABB footprint.
+
+    In front of the source, extrema of each linear-fractional detector
+    coordinate over a cuboid occur at its vertices. A box crossing the cone
+    apex has no finite screen bound; the detector itself is conservative.
+    """
+    source, normal = cam["source_mm"], cam["central_ray_dir"]
+    basis = np.stack((cam["u_axis"], cam["v_axis"]), axis=1) / cfg.pixel_pitch_mm
+    wh = np.array([cfg.output_width, cfg.output_height])
+    cone = cfg.projection_mode == "perspective_pa"
+    center = (np.array([a.mean() for a in xyz]) + 0.5) * spacing - source
+    depth = center @ normal
+    centroid = None
+    if not cone or depth > 0:
+        scale = cfg.sdd_mm / depth if cone else 1.0
+        centroid = ((wh - 1) * 0.5 + (center @ basis) * scale).tolist()
+
+    corners = np.array(list(product(*zip(lo, hi)))) * spacing - source
+    depths = corners @ normal
+    if depths.max() <= 0 or depths.min() >= cfg.sdd_mm:
+        return centroid, None
+    if cone and depths.min() <= 0:
+        bounds = [0, 0, *wh.tolist()]
+        interior = False
+    else:
+        uv = corners @ basis
+        if cone:
+            uv *= (cfg.sdd_mm / depths)[:, None]
+        uv += wh * 0.5  # edge coordinates: pixel (u,v) covers [u,u+1) x [v,v+1)
+        low, high = uv.min(axis=0), uv.max(axis=0)
+        interior = (
+            (low >= 0).all()
+            and (high <= wh).all()
+            and depths.min() >= 0
+            and depths.max() <= cfg.sdd_mm
+        )
+        low, high = np.maximum(low, 0), np.minimum(high, wh)
+        if (low >= high).any():
+            return centroid, None
+        bounds = [*map(math.floor, low), *map(math.ceil, high)]
+    if not has_hits and not interior and not _any_voxel_in_fov(xyz, spacing, cam, cfg):
+        return centroid, None
+    return centroid, bounds
 
 
 def _roi_chords(instances, instance_id, lo, hi, spacing, rays):
@@ -144,26 +296,36 @@ def _roi_chords(instances, instance_id, lo, hi, spacing, rays):
     return rows, cols, chord
 
 
-def _rib_reference(raw_ribs):
+def _rib_reference(raw_ribs, min_rib_fraction):
     counts = np.bincount(raw_ribs.astype(np.intp, copy=False), minlength=25)
     overlaps = {
         name: int(counts[k]) for k, name in RIBSEG_V2_RAW_LABELS.items() if counts[k]
     }
-    rib_id = None
+    dominant_fraction = max(overlaps.values(), default=0) / raw_ribs.size
+    rib_id, scope = None, "unassigned"
     if not overlaps:
         status = "no_overlap"
     elif len(overlaps) > 1:
         status = "multiple_ribs"
-    elif counts[0] * 2 >= raw_ribs.size:
+    elif dominant_fraction <= min_rib_fraction:
         status = "insufficient_overlap"
     else:
         rib_id = next(iter(overlaps))
+        raw_id = counts[1:].argmax() + 1
+        scope = "target_20" if _S1_FOREGROUND[raw_id] else "floating_11_12"
         status = "assigned"
-    return rib_id, {
-        "overlap_voxels": overlaps,
-        "background_voxels": int(counts[0]),
-        "status": status,
-    }
+    return (
+        rib_id,
+        scope,
+        {
+            "dominant_rib_fraction": dominant_fraction,
+            "non_bg_voxel_fraction": (raw_ribs.size - int(counts[0])) / raw_ribs.size,
+            "min_rib_fraction_exclusive": min_rib_fraction,
+            "overlap_voxels": overlaps,
+            "background_voxels": int(counts[0]),
+            "status": status,
+        },
+    )
 
 
 def _record_overlaps(items, hw):
@@ -201,6 +363,7 @@ def project_instances(
     camera: DRRCameraConfig,
     *,
     threshold_mm: float,
+    min_rib_fraction: float = 0.5,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Return reproducible S1 effective geometry and one candidate per nonzero ID.
 
@@ -208,6 +371,10 @@ def project_instances(
     IDs 0..24. Masks are independent HxW bool arrays; boxes are integer detector
     [x0,y0,x1,y1) or None. Zero threshold means any positive path; both comparison
     thresholds use the same exact chords, not the S1 renderer's quadrature.
+    Centroids are continuous, unclamped (column,row) with integer pixel centers;
+    they are undefined on/behind a cone source. Ignore boxes cover the possible
+    footprint, independent of threshold. Rib attribution requires just one rib
+    overlapping strictly more than min_rib_fraction of all lesion voxels.
     Neither a nonempty mask nor a rib match establishes radiographic visibility.
     """
     if instances.ndim != 3 or instances.shape != ribs.shape or not instances.size:
@@ -226,7 +393,10 @@ def project_instances(
     threshold_mm = float(threshold_mm)
     if not np.isfinite(threshold_mm) or threshold_mm < 0:
         raise ValueError("threshold_mm must be finite and nonnegative")
-    geometry, rays = _camera_geometry(ribs, spacing, camera)
+    if not 0 <= min_rib_fraction < 1:
+        raise ValueError("min_rib_fraction must be in [0, 1)")
+    geometry, cam = _camera_geometry(ribs, spacing, camera)
+    rays = tuple(cam[key].numpy() for key in ("ray_origins", "ray_dirs", "ray_lengths"))
     hw = (camera.output_height, camera.output_width)
     # Group sparse occupied voxels, not a full volume scan/bitmask per instance.
     coords = np.nonzero(instances)
@@ -246,7 +416,7 @@ def project_instances(
         xyz = tuple(axis[group] for axis in coords)
         lo = tuple(int(axis.min()) for axis in xyz)
         hi = tuple(int(axis.max()) + 1 for axis in xyz)
-        rib_id, evidence = _rib_reference(ribs[xyz])
+        rib_id, scope, evidence = _rib_reference(ribs[xyz], min_rib_fraction)
         rows, cols, chord = _roi_chords(instances, instance_id, lo, hi, spacing, rays)
         positive = chord > 0
         # Endpoints are O(source-to-detector distance) apart from the parameter
@@ -265,6 +435,37 @@ def project_instances(
                 int(selected_r.max()) + 1,
             ]
         any_count = int(positive.sum())
+        centroid, ignore_bbox = _project_extent(
+            xyz, lo, hi, spacing, cam, camera, any_count > 0
+        )
+        if any_count:
+            # Float32 S1 rays may hit an adjacent pixel on a mathematically
+            # exact voxel face. Keep every observed hit inside the ignore box.
+            observed = bbox
+            if any_count != selected_r.size:
+                observed = [
+                    int(cols.min(where=positive, initial=hw[1])),
+                    int(rows.min(where=positive, initial=hw[0])),
+                    int(cols.max(where=positive, initial=-1)) + 1,
+                    int(rows.max(where=positive, initial=-1)) + 1,
+                ]
+            if ignore_bbox is None:
+                ignore_bbox = observed
+            else:
+                ignore_bbox = [
+                    min(ignore_bbox[0], observed[0]),
+                    min(ignore_bbox[1], observed[1]),
+                    max(ignore_bbox[2], observed[2]),
+                    max(ignore_bbox[3], observed[3]),
+                ]
+        loss_reason = None
+        if bbox is None:
+            if any_count:
+                loss_reason = "below_selected_threshold"
+            else:
+                loss_reason = (
+                    "subpixel_between_rays" if ignore_bbox else "outside_detector_fov"
+                )
         qa = {
             "threshold_mm": threshold_mm,
             "s1_threshold_mm": camera.mask_hit_threshold_mm,
@@ -276,9 +477,7 @@ def project_instances(
                 )
             ),
             "max_chord_mm": float(chord.max(initial=0.0)),
-            "loss_reason": None
-            if bbox
-            else ("below_selected_threshold" if any_count else "no_detector_ray_hit"),
+            "loss_reason": loss_reason,
             "overlap_pixels": 0,
             "overlapping_instance_ids": [],
         }
@@ -288,7 +487,10 @@ def project_instances(
                 "voxel_count": count,
                 "mask": mask,
                 "bbox_xyxy": bbox,
+                "ignore_bbox_xyxy": ignore_bbox,
+                "projected_centroid_uv": centroid,
                 "rib_id": rib_id,
+                "rib_scope": scope,
                 "rib_evidence": evidence,
                 "threshold_qa": qa,
             }

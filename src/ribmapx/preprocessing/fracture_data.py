@@ -44,7 +44,7 @@ def _case_number(case_id: str) -> int:
     return int(match[1])
 
 
-def _official_split(case_id: str) -> str:
+def official_split(case_id: str) -> str:
     number = _case_number(case_id)
     if number <= 420:
         return "train"
@@ -263,7 +263,7 @@ def _audit_case(
     *,
     s1_split: str | None = None,
 ) -> dict[str, Any]:
-    split = _official_split(case_id)
+    split = official_split(case_id)
     errors = list(csv_errors)
     anatomy_errors = []
     if s1_split == "excluded":

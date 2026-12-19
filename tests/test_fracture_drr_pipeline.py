@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import runpy
 from dataclasses import replace
 from pathlib import Path
 
@@ -11,12 +10,12 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from ribmapx.drr import generate_fracture_dataset as generate
 from ribmapx.drr.dataset import build_drr_manifest, export_drr_sample
 from ribmapx.drr.renderer import DRRQAConfig, load_drr_camera_config, render_pa_drr
 from ribmapx.drr.ribseg_data import audit_ct_and_label_bytes
 
 ROOT = Path(__file__).resolve().parents[1]
-generate = runpy.run_path(str(ROOT / "scripts/generate_fracture_drr.py"))["generate"]
 
 
 def put(path, obj):
@@ -39,7 +38,8 @@ def inputs(tmp_path, request):
         output_width=48,
         output_height=48,
     )
-    shape = (32, 12, 32)
+    outside = getattr(request, "param", None) == "outside"
+    shape = (96 if outside else 32, 12, 32)
     ribs = np.zeros(shape, dtype=np.int16)
     ribs[4:8, 2:10, 10:22] = 13
     ribs[23:27, 2:10, 10:22] = 1
@@ -47,12 +47,18 @@ def inputs(tmp_path, request):
     ids[4:8, 2:5, 12:16] = 3
     ids[23:27, 2:5, 18:21] = 52
     row = {
-        "ct_id": getattr(request, "param", "RibFrac422"),
+        "ct_id": "RibFrac422" if outside else getattr(request, "param", "RibFrac422"),
         "split": "train",
         "official_split": "val",
         "status": "verified",
         "instance_ids": [3, 52],
+        "instance_label_codes": {"3": -1, "52": 2},
+        "annotation_status": "positive",
     }
+    if outside:
+        ids[90, 6, 12] = 99
+        row["instance_ids"].append(99)
+        row["instance_label_codes"]["99"] = 1
     affine = np.diag([-1.0, -1.0, 1.0, 1.0])
     for name, arr in (
         ("ct", np.where(ribs, 900, -600).astype(np.int16)),
@@ -117,7 +123,7 @@ def test_review_round_trip_and_stale_rejection(inputs, tmp_path):
         return tmp_path / out
 
     first = run("candidates")
-    assert get(first / "detector.json") == {"train": [], "val": []}
+    assert get(first / "detector.json")["partitions"] == {"train": [], "val": []}
     (case,) = get(first / "manifest.json")["cases"]
     left, right = sorted(case["lesions"], key=lambda l: l["instance_id"])
     assert left["rib_id"] == "R1" and right["rib_id"] == "L1"
@@ -127,32 +133,148 @@ def test_review_round_trip_and_stale_rejection(inputs, tmp_path):
             list(Image.open(first / lesion["mask_path"]).getbbox())
             == lesion["bbox_xyxy"]
         )
-    assert Image.open(first / case["overlay_path"]).size == (48, 48)
+    assert (
+        hashlib.sha256((first / case["overlay_path"]).read_bytes()).hexdigest()
+        == case["overlay_sha256"]
+    )
     template = get(first / "review_template.json")
+    with pytest.raises(ValueError, match="Missing"):
+        run("partial", put(tmp_path / "partial.json", template[:1]))
+    for bad in ({}, [None]):
+        with pytest.raises(ValueError, match="list"):
+            run("malformed", put(tmp_path / "malformed.json", bad))
     for r in template:
         r.update(
             decision="visible_aligned" if r["instance_id"] == 3 else "ambiguous",
             reviewer="test reader",
+            notes="phantom visibility QA",
         )
     reviews = put(tmp_path / "reviews.json", template)
     mixed = run("mixed", reviews)
-    assert get(mixed / "detector.json") == {"train": [], "val": []}
+    (partial,) = get(mixed / "detector.json")["partitions"]["val"]
+    assert partial["image_status"] == "positive_with_ignore"
+    assert [b["instance_id"] for b in partial["boxes"]] == [3]
+    assert [b["instance_id"] for b in partial["ignore_boxes"]] == [52]
+    assert (
+        get(mixed / "manifest.json")["cases"][0]["lesions"][0]["review"]["notes"]
+        == "phantom visibility QA"
+    )
     next(r for r in template if r["instance_id"] == 52)["decision"] = (
         "not_visible_aligned"
     )
     put(reviews, template)
     released = run("released", reviews)
-    exported = get(released / "detector.json")
+    doc = get(released / "detector.json")
+    digest = doc.pop("sha256")
+    assert (
+        hashlib.sha256(
+            json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        == digest
+    )
+    exported = doc["partitions"]
     assert exported["train"] == []  # S1 training membership is not the detector split.
     (image,) = exported["val"]
     assert image["s1_split"] == "train"
     assert image["boxes"] == [
-        {"instance_id": 3, "bbox_xyxy": left["bbox_xyxy"], "rib_id": "R1"}
+        {
+            "instance_id": 3,
+            "bbox_xyxy": left["bbox_xyxy"],
+            "rib_id": "R1",
+            "label_code": -1,
+            "rib_scope": "target_20",
+        }
     ]
     assert get(released / "qa.json")["detector_boxes"] == 1
+    assert image["shape_hw"] == [48, 48] and image["image_status"] == "positive_clean"
+    for path in ["image_relpath", "mask_relpath"]:
+        assert (
+            not Path(image[path]).is_absolute() and (s1.parent / image[path]).is_file()
+        )
     with pytest.raises(ValueError, match="stale"):
         run("changed", reviews, cutoff=0.2)
     assert not (tmp_path / "changed").exists()
+
+
+@pytest.mark.parametrize("inputs", ["outside"], indirect=True)
+def test_reviewed_off_detector_sibling_preserves_positives(inputs, tmp_path):
+    frac, s1, camera, split = inputs
+    out = tmp_path / "candidates"
+    generate(frac, s1, None, out, 0.1, camera, split)
+    reviews = get(out / "review_template.json")
+    for entry in reviews:
+        outside = entry["instance_id"] == 99
+        if outside:
+            assert entry["context"]["bbox_xyxy"] is None
+            assert entry["context"]["loss_reason"] == "outside_detector_fov"
+        entry.update(
+            decision="not_visible_aligned" if outside else "visible_aligned",
+            reviewer="phantom reader",
+        )
+    reviewed = tmp_path / "reviewed"
+    generate(frac, s1, put(tmp_path / "r.json", reviews), reviewed, 0.1, camera, split)
+    (im,) = get(reviewed / "detector.json")["partitions"]["val"]
+    assert {b["instance_id"] for b in im["boxes"]} == {3, 52}
+    assert im["image_status"] == "positive_clean"
+
+
+def test_background_only_audited_negative_at_zero_threshold(inputs, tmp_path):
+    frac, s1, camera, split = inputs
+    doc = get(frac)
+    row = doc["cases"][0]
+    path = tmp_path / row["fracture_path"]
+    img = nib.load(path)
+    nib.save(nib.Nifti1Image(np.zeros(img.shape, np.int16), img.affine), path)
+    row.update(
+        fracture_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        instance_ids=[],
+        instance_label_codes={},
+        annotation_status="negative",
+    )
+    put(frac, doc)
+    out = tmp_path / "negative"
+    generate(frac, s1, None, out, 0.0, camera, split)
+    (image,) = get(out / "detector.json")["partitions"]["val"]
+    assert image["image_status"] == "confirmed_negative"
+    assert image["boxes"] == image["ignore_boxes"] == []
+    row["annotation_status"] = "positive"
+    put(frac, doc)
+    with pytest.raises(ValueError):
+        generate(frac, s1, None, tmp_path / "false-negative", 0.0, camera, split)
+
+
+def test_reviewed_missing_box_does_not_discard_visible_sibling(inputs, tmp_path):
+    frac, s1, camera, split = inputs
+    # Add a thin sibling. A high physical cutoff removes this one but not the others.
+    doc = get(frac)
+    row = doc["cases"][0]
+    path = tmp_path / row["fracture_path"]
+    img = nib.load(path)
+    vox = np.array(img.dataobj)
+    vox[12, 6, 12] = 99
+    nib.save(nib.Nifti1Image(vox, img.affine), path)
+    row["fracture_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    row["instance_ids"].append(99)
+    row["instance_label_codes"]["99"] = 1
+    put(frac, doc)
+    first = tmp_path / "thin"
+    generate(frac, s1, None, first, 1.9, camera, split)
+    reviews = get(first / "review_template.json")
+    for entry in reviews:
+        missing = entry["instance_id"] == 99
+        assert (entry["context"]["bbox_xyxy"] is None) == missing
+        entry.update(
+            decision="not_visible_aligned" if missing else "visible_aligned",
+            reviewer="phantom reader",
+        )
+    reviewed = tmp_path / "reviewed"
+    generate(
+        frac, s1, put(tmp_path / "reviews.json", reviews), reviewed, 1.9, camera, split
+    )
+    (image,) = get(reviewed / "detector.json")["partitions"]["val"]
+    assert {b["instance_id"] for b in image["boxes"]} == {3, 52} and image[
+        "ignore_boxes"
+    ] == []
 
 
 @pytest.mark.parametrize(

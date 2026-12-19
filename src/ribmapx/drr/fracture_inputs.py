@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import logging
 import os
+import zipfile
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, nullcontext
+from itertools import product
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
@@ -14,11 +17,70 @@ import nibabel as nib
 import numpy as np
 from PIL import Image
 
-from ribmapx.drr.dataset import _safe_relpath
-from ribmapx.drr.ribseg_data import RAS_TO_LPS_MATRIX, TARGET_ORIENTATION
+from ribmapx.drr.dataset import safe_relpath
+from ribmapx.drr.ribseg_data import (
+    MAX_COMPRESSED_NIFTI_BYTES,
+    RAS_TO_LPS_MATRIX,
+    TARGET_ORIENTATION,
+    QAConfig,
+    compute_affine_obliquity_deg,
+)
+from ribmapx.preprocessing.fracture_data import official_split
 
 if TYPE_CHECKING:
     from ribmapx.drr.renderer import DRRCameraConfig
+
+
+_S1_QA = QAConfig()
+_LOG = logging.getLogger(__name__)
+
+
+@contextmanager
+def open_volume(path: Path, member: str | None = None) -> Iterator[BinaryIO]:
+    """Open exactly one NIfTI byte stream (including any inner gzip wrapper).
+
+    Unlike a case-ID index, an exact member path distinguishes CT, RibSeg and
+    fracture volumes even when they share an archive and the same case ID.
+    Nothing is extracted to disk or loaded into a whole-member bytes object.
+    """
+    if member is None:
+        with path.open("rb") as stream:
+            if os.fstat(stream.fileno()).st_size > MAX_COMPRESSED_NIFTI_BYTES:
+                raise ValueError(f"NIfTI exceeds S1 source byte limit: {path}")
+            yield stream
+        return
+    if not isinstance(member, str) or not member or safe_relpath(member) != member:
+        raise ValueError(f"Expected an exact, safe ZIP member path: {member!r}")
+    with zipfile.ZipFile(path) as archive:
+        matches = [info for info in archive.infolist() if info.filename == member]
+        if len(matches) != 1 or matches[0].is_dir():
+            raise ValueError(f"Missing or ambiguous ZIP member: {path}!{member}")
+        if matches[0].file_size > MAX_COMPRESSED_NIFTI_BYTES:
+            raise ValueError(f"NIfTI exceeds S1 source byte limit: {path}!{member}")
+        with archive.open(matches[0]) as stream:
+            yield stream
+
+
+def validate_annotations(row: Mapping[str, Any]) -> set[int]:
+    """Validate the complete FRAC-01 foreground-ID/type map and signed case status."""
+    approved = row.get("instance_ids")
+    if not isinstance(approved, list) or any(
+        type(v) is not int or not 0 < v <= np.iinfo(np.uint64).max for v in approved
+    ):
+        raise ValueError("instance_ids must be a list of positive integer labels")
+    ids = set(approved)
+    if len(ids) != len(approved):
+        raise ValueError("Duplicate approved fracture instance IDs")
+    codes = row.get("instance_label_codes")
+    if (
+        not isinstance(codes, dict)
+        or codes.keys() != {str(i) for i in ids}
+        or any(type(v) is not int or v not in {-1, 1, 2, 3, 4} for v in codes.values())
+    ):
+        raise ValueError("instance_label_codes must specify a FRAC-01 code per ID")
+    if row.get("annotation_status") != ("positive" if ids else "negative"):
+        raise ValueError("annotation_status contradicts approved fracture instance IDs")
+    return ids
 
 
 def _verify_bytes(stream: BinaryIO, expected: str, path: Path) -> None:
@@ -28,10 +90,12 @@ def _verify_bytes(stream: BinaryIO, expected: str, path: Path) -> None:
 
 
 @contextmanager
-def _verified_nifti(path: Path, sha256: str) -> Iterator[nib.Nifti1Image]:
+def _verified_nifti(
+    path: Path, sha256: str, member: str | None
+) -> Iterator[nib.Nifti1Image]:
     # Hash the actual source bytes (including gzip wrappers), then read through
     # the same descriptor. CT intensities are not needed to check registration.
-    with path.open("rb") as raw:
+    with open_volume(path, member) as raw:
         _verify_bytes(raw, sha256, path)
         compressed = raw.read(2) == b"\x1f\x8b"
         raw.seek(0)
@@ -40,8 +104,16 @@ def _verified_nifti(path: Path, sha256: str) -> Iterator[nib.Nifti1Image]:
             image = nib.Nifti1Image.from_file_map({"image": holder}, mmap=False)
             if len(image.shape) != 3 or min(image.shape) <= 0:
                 raise ValueError(f"Expected a non-empty 3D NIfTI: {path}")
-            if not (image.header["sform_code"] or image.header["qform_code"]):
+            qform, _ = image.get_qform(coded=True)
+            sform, _ = image.get_sform(coded=True)
+            if sform is None and qform is None:
                 raise ValueError(f"Missing NIfTI orientation metadata: {path}")
+            if (
+                qform is not None
+                and sform is not None
+                and not np.allclose(qform, sform, rtol=0, atol=_S1_QA.affine_atol)
+            ):
+                raise ValueError(f"Conflicting qform and sform: {path}")
             # S1 interprets affine lengths as mm, even when units are unspecified.
             if image.header.get_xyzt_units()[0] not in {"mm", "unknown"}:
                 raise ValueError(
@@ -66,9 +138,16 @@ def _lps_grid(image: nib.Nifti1Image) -> tuple[tuple[int, ...], np.ndarray, np.n
     )
     linear = lps[:3, :3]
     directions = linear / np.linalg.norm(linear, axis=0)
-    if not np.allclose(directions, np.eye(3), rtol=0, atol=1e-6):
-        raise ValueError(
-            "Oblique or sheared NIfTI grid is unsupported by S1's spacing-only rays"
+    # A rigid tilt (within S1 QA) is not shear. Dot products isolate
+    # non-orthogonality while tolerating float32 scanner header roundoff.
+    if not np.allclose(directions.T @ directions, np.eye(3), rtol=0, atol=1e-5):
+        raise ValueError("Sheared NIfTI grid is unsupported by S1's spacing-only rays")
+    obliquity = compute_affine_obliquity_deg(affine)
+    if obliquity > _S1_QA.max_obliquity_deg:
+        raise ValueError(f"NIfTI obliquity {obliquity:g}° exceeds S1 QA tolerance")
+    if obliquity > 1e-4:
+        _LOG.warning(
+            "Preserving %.5f° obliquity with S1's spacing-only rays", obliquity
         )
     return shape, lps, transform
 
@@ -79,14 +158,22 @@ def _load_labels(
     ct_shape: tuple[int, ...],
     ct_affine: np.ndarray,
     instance_ids: set[int] | None,
+    member: str | None,
 ) -> np.ndarray:
-    with _verified_nifti(path, sha256) as image:
+    with _verified_nifti(path, sha256, member) as image:
         shape, affine, transform = _lps_grid(image)
-        # Bound the displacement over the *whole grid*, including its origin;
-        # a small per-voxel spacing error can accumulate at the far edge.
-        delta = np.abs(affine - ct_affine)
-        max_displacement = delta[:3, :3] @ (np.asarray(shape) - 1) + delta[:3, 3]
-        if shape != ct_shape or np.any(delta > 1e-3) or np.any(max_displacement > 1e-3):
+        # For affine maps the displacement norm is convex, so the worst
+        # physical mismatch over the entire lattice occurs at a corner.
+        corners = list(product(*((0, n - 1) for n in shape)))
+        delta = affine - ct_affine
+        displacement_mm = np.linalg.norm(
+            nib.affines.apply_affine(delta, corners), axis=1
+        )
+        if (
+            shape != ct_shape
+            or np.max(np.abs(delta)) > _S1_QA.affine_atol
+            or np.max(displacement_mm) > _S1_QA.affine_atol
+        ):
             raise ValueError(f"Shape or affine differs from the S1 CT grid: {path}")
         values = np.asarray(image.dataobj)  # respect NIfTI slope/intercept
         if values.dtype.kind not in "iuf":
@@ -121,7 +208,7 @@ def _verified_image(
     record: Mapping[str, Any], camera: DRRCameraConfig, root: Path
 ) -> Path:
     root = root.resolve()
-    path = (root / _safe_relpath(record["image_relpath"])).resolve()
+    path = (root / safe_relpath(record["image_relpath"])).resolve()
     if not path.is_relative_to(root):
         raise ValueError(f"S1 image escapes dataset root: {path}")
     with path.open("rb") as stream:
@@ -168,36 +255,49 @@ def load_case(
 ) -> tuple[np.ndarray, np.ndarray, tuple[float, float, float], Path]:
     """Return (instances, raw RibSeg 0..24, CT spacing in LPS mm, existing S1 PNG).
 
-    FRAC-01 paths are absolute or relative to ``base``. All three source byte
-    hashes are mandatory; CT and RibSeg must also match the S1 sample. Only
+    FRAC-01 paths are absolute or relative to ``base``. Optional ``*_member``
+    fields name exact NIfTI members of local ZIPs. All three NIfTI byte hashes
+    are mandatory; CT and RibSeg must also match the S1 sample. Only
     lossless flips/permutations are allowed. No resampling, intensity rendering,
     label remapping or connected-component relabeling takes place here.
     """
-    if row["status"] != "verified" or row["ct_id"] != record["ct_id"]:
-        raise ValueError("Expected a verified FRAC-01 row for this S1 CT")
+    if (
+        row["status"] != "verified"
+        or row["ct_id"] != record["ct_id"]
+        or row["official_split"] not in {"train", "val"}
+        or row["official_split"] != official_split(row["ct_id"])
+        or row["split"] not in {"train", "val"}
+        or row["split"] != record["split"]
+        or record["qa_status"] != "valid"
+        or record["view_id"] != "pa_00"
+    ):
+        raise ValueError("Expected a verified, released FRAC-01 row for this S1 PA")
     if (
         row["ct_sha256"] != record["ct_sha256"]
         or row["ribseg_sha256"] != record["seg_sha256"]
     ):
         raise ValueError("Approved CT/RibSeg SHA-256 does not match S1 source links")
-    approved = row["instance_ids"]
-    if not isinstance(approved, list) or any(
-        type(v) is not int or not 0 < v <= np.iinfo(np.uint64).max for v in approved
-    ):
-        raise ValueError(
-            "Approved instance_ids must be a list of positive integer labels"
-        )
-    ids = set(approved)
-    if len(ids) != len(approved):
-        raise ValueError("Duplicate approved fracture instance IDs")
+    ids = validate_annotations(row)
     path = _verified_image(record, camera, drr_root)
-    with _verified_nifti(base / row["ct_path"], row["ct_sha256"]) as ct:
+    with _verified_nifti(
+        base / row["ct_path"], row["ct_sha256"], row.get("ct_member")
+    ) as ct:
         shape, affine, _ = _lps_grid(ct)
     spacing = tuple(float(np.linalg.norm(affine[:3, i])) for i in range(3))
     ribs = _load_labels(
-        base / row["ribseg_path"], row["ribseg_sha256"], shape, affine, None
+        base / row["ribseg_path"],
+        row["ribseg_sha256"],
+        shape,
+        affine,
+        None,
+        row.get("ribseg_member"),
     )
     instances = _load_labels(
-        base / row["fracture_path"], row["fracture_sha256"], shape, affine, ids
+        base / row["fracture_path"],
+        row["fracture_sha256"],
+        shape,
+        affine,
+        ids,
+        row.get("fracture_member"),
     )
     return instances, ribs, spacing, path
