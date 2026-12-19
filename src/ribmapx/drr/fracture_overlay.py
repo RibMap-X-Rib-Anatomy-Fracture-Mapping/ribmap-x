@@ -42,6 +42,51 @@ def _describe(lesion: _Lesion) -> tuple[str, str]:
     return title, f"No box: {reason}   |   Center: {center}"
 
 
+def _draw_ids(
+    view: Image.Image, lesions: Sequence[_Lesion], occupied: Image.Image
+) -> None:
+    """Prefer adjacent tags; the ledger remains authoritative in crowded regions."""
+    draw = ImageDraw.Draw(view)
+    font = ImageFont.load_default()
+    # A second lesion can sit entirely inside another's bounding rectangle.
+    # Reserve actual selected pixels, not the empty space between them.
+    for lesion in lesions:
+        if lesion["bbox_xyxy"] is None and lesion["ignore_bbox_xyxy"] is not None:
+            occupied.paste(1, tuple(lesion["ignore_bbox_xyxy"]))
+    for index, lesion in enumerate(lesions):
+        box = lesion["bbox_xyxy"] or lesion["ignore_bbox_xyxy"]
+        if box is None:
+            continue
+        x0, y0, x1, y1 = box
+        text = f"#{lesion['instance_id']}"
+        left, top, right, bottom = font.getbbox(text)
+        w, h = right - left + 4, bottom - top + 4
+        for x, y in (
+            (x0, y0 - h - 1),
+            (x0, y1 + 1),
+            (x1 + 1, y0),
+            (x0 - w - 1, y0),
+            (x1 - w, y0 - h - 1),
+            (x1 - w, y1 + 1),
+            (x1 + 1, y1 - h),
+            (x0 - w - 1, y1 - h),
+        ):
+            if x < 0 or y < 0 or x + w > view.width or y + h > view.height:
+                continue
+            tag = (x, y, x + w, y + h)
+            if occupied.crop(tag).getbbox() is not None:
+                continue
+            occupied.paste(1, tag)
+            draw.rectangle((x, y, x + w - 1, y + h - 1), fill=_PANEL)
+            draw.text(
+                (x + 2 - left, y + 2 - top),
+                text,
+                font=font,
+                fill=_COLORS[index % len(_COLORS)],
+            )
+            break
+
+
 def _draw_extents(view: Image.Image, lesions: Sequence[_Lesion]) -> None:
     draw = ImageDraw.Draw(view)
     for index, lesion in enumerate(lesions):
@@ -54,7 +99,16 @@ def _draw_extents(view: Image.Image, lesions: Sequence[_Lesion]) -> None:
             for x, sx in ((x0, dx), (x1 - 1, -dx)):
                 for y, sy in ((y0, dy), (y1 - 1, -dy)):
                     draw.line(((x + sx, y), (x, y), (x, y + sy)), fill=color)
-        elif (uv := lesion["projected_centroid_uv"]) is not None:
+            continue
+        if (ignore := lesion["ignore_bbox_xyxy"]) is not None:
+            x0, y0, x1, y1 = ignore
+            for x in range(x0, x1, 6):
+                for y in (y0, y1 - 1):
+                    draw.line((x, y, min(x + 2, x1 - 1), y), fill=color)
+            for y in range(y0, y1, 6):
+                for x in (x0, x1 - 1):
+                    draw.line((x, y, x, min(y + 2, y1 - 1)), fill=color)
+        if (uv := lesion["projected_centroid_uv"]) is not None:
             # Never snap an out-of-FOV centroid onto a detector edge.
             x, y = (math.floor(v + 0.5) for v in uv)
             if 0 <= x < view.width and 0 <= y < view.height:
@@ -62,7 +116,9 @@ def _draw_extents(view: Image.Image, lesions: Sequence[_Lesion]) -> None:
                 draw.line((x, y - 3, x, y + 3), fill=color)
 
 
-def _draw_masks(view: Image.Image, lesions: Sequence[_Lesion], root: Path) -> None:
+def _draw_masks(
+    view: Image.Image, lesions: Sequence[_Lesion], root: Path
+) -> Image.Image:
     seen = Image.new("1", view.size)
     for index, lesion in enumerate(lesions):
         box = lesion["bbox_xyxy"]
@@ -84,6 +140,7 @@ def _draw_masks(view: Image.Image, lesions: Sequence[_Lesion], root: Path) -> No
         # Restore overlap last, including pixels still shared with earlier instances.
         view.paste(_OVERLAP, box, Image.fromarray(prior & mask))
         seen.paste(Image.fromarray(prior | mask), box)
+    return seen
 
 
 def _with_legend(view: Image.Image, lesions: Sequence[_Lesion]) -> Image.Image:
@@ -95,6 +152,7 @@ def _with_legend(view: Image.Image, lesions: Sequence[_Lesion]) -> Image.Image:
         ("FRACTURE PROJECTION QA", white, 7),
         ("P1-P99 display  |  Corners = candidate box", secondary, 3),
         ("Contour = selected mask  |  + = projected center", secondary, 3),
+        ("Dashed = ignore extent  |  # = instance ID", secondary, 3),
         ("Magenta = overlap of 2+ selected masks", _OVERLAP, 10),
     ]
     for index, lesion in enumerate(lesions):
@@ -140,7 +198,8 @@ def write_overlay(
         gray = window_to_u8(pixels, float(low), float(high))
         view = Image.fromarray(gray).convert("RGB")
     _draw_extents(view, lesions)
-    _draw_masks(view, lesions, Path(root))
+    occupied = _draw_masks(view, lesions, Path(root))
+    _draw_ids(view, lesions, occupied)
     _with_legend(view, lesions).save(path, format="PNG")
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()

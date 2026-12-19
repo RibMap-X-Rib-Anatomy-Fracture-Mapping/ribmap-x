@@ -52,8 +52,14 @@ def open_volume(path: Path, member: str | None = None) -> Iterator[BinaryIO]:
     if not isinstance(member, str) or not member or safe_relpath(member) != member:
         raise ValueError(f"Expected an exact, safe ZIP member path: {member!r}")
     with zipfile.ZipFile(path) as archive:
-        matches = [info for info in archive.infolist() if info.filename == member]
-        if len(matches) != 1 or matches[0].is_dir():
+        # Resolve the same canonical name as intake, but open the actual ZipInfo:
+        # an archive may spell the member with a leading ./ or Windows separators.
+        matches = [
+            info
+            for info in archive.infolist()
+            if not info.is_dir() and safe_relpath(info.filename) == member
+        ]
+        if len(matches) != 1:
             raise ValueError(f"Missing or ambiguous ZIP member: {path}!{member}")
         if matches[0].file_size > MAX_COMPRESSED_NIFTI_BYTES:
             raise ValueError(f"NIfTI exceeds S1 source byte limit: {path}!{member}")

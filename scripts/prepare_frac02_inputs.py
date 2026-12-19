@@ -28,7 +28,7 @@ def _zip_index(archives: Sequence[Path]) -> dict[str, list[Path]]:
         with zipfile.ZipFile(path) as source:
             for member in source.infolist():
                 if not member.is_dir():
-                    members[member.filename].append(path)
+                    members[safe_relpath(member.filename)].append(path)
     return members
 
 
@@ -170,7 +170,7 @@ def prepare(
     if not rows:
         raise ValueError("No eligible FRAC-01 cases in the selected partition")
     return {
-        "verification_ref": f"{audit.resolve()}#sha256={hashlib.sha256(raw).hexdigest()}",
+        "verification_ref": f"{audit.name}#sha256={hashlib.sha256(raw).hexdigest()}",
         "verified_by": verified_by,
         "cases": rows,
     }

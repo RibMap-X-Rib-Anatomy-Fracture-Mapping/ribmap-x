@@ -168,6 +168,43 @@ def test_subpixel_and_off_detector_oblique_footprints(mode, shift_px, reason, ig
     assert row["ignore_bbox_xyxy"] == ignore
 
 
+@pytest.mark.parametrize(
+    "mode,height,yaw_deg",
+    [
+        # A nearly parallel edge pair gives a cross product of ~6.4e-10.
+        # On that unscaled axis the one-ulp overlap below rounds to contact.
+        ("orthographic_pa", 2.0, np.degrees(11 * 2.0**-34)),
+        ("perspective_pa", 4.0, 0.0),
+    ],
+)
+@pytest.mark.parametrize("overlap", [False, True])
+def test_sparse_voxels_touch_or_just_enter_detector(mode, height, yaw_deg, overlap):
+    # Both voxels start 1 mm from the detector midline in z. Their combined
+    # bounding box spans the detector, so only the voxel SAT can reject them.
+    ids = np.zeros((1, 1, 4), np.int16)
+    ids[0, 0, [0, 3]] = 1
+    # In the cone the widest section through the voxels is at depth 4 of 8 mm.
+    camera = DRRCameraConfig(
+        projection_mode=mode,
+        sdd_mm=8,
+        sod_mm=3,
+        detector_width_mm=4,
+        detector_height_mm=np.nextafter(height, np.inf) if overlap else height,
+        output_width=2,
+        output_height=2,
+        yaw_deg=yaw_deg,
+    )
+
+    _, (row,) = project_instances(
+        ids, np.zeros_like(ids), (1, 2, 1), camera, threshold_mm=0
+    )
+    assert row["threshold_qa"]["any_hit_pixels"] == 0
+    assert row["threshold_qa"]["loss_reason"] == (
+        "subpixel_between_rays" if overlap else "outside_detector_fov"
+    )
+    assert row["ignore_bbox_xyxy"] == ([0, 0, 2, 2] if overlap else None)
+
+
 @pytest.mark.parametrize("shift_y,undefined", [(-100, True), (100, False)])
 def test_cone_outside_finite_ray_segment(aligned_grid, shift_y, undefined):
     ids, ribs, spacing, camera = aligned_grid

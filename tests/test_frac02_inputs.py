@@ -112,9 +112,10 @@ def test_selected_audit_case(tmp_path, fault):
         assert row["instance_label_codes"] == {"7": -1}
         assert row["annotation_status"] == "positive"
         assert row["fracture_sha256"] == hashlib.sha256(b"label").hexdigest()
-        assert result["verification_ref"].endswith(
-            hashlib.sha256(p.read_bytes()).hexdigest()
+        assert result["verification_ref"] == (
+            f"{p.name}#sha256={hashlib.sha256(p.read_bytes()).hexdigest()}"
         )
+        assert result["verified_by"] == "technical QA"
 
 
 def _archived_case(tmp_path, *, tilt=2.0, defect=None, negative=False):
@@ -157,7 +158,14 @@ def _archived_case(tmp_path, *, tilt=2.0, defect=None, negative=False):
                 data = gzip.compress(data, mtime=1)
             members[role] = "audited/" + name
             hashes[role] = hashlib.sha256(data).hexdigest()
-            z.writestr(members[role], data)
+            stored = members[role]
+            if defect == "noncanonical":
+                stored = "./" + stored.replace("/", "\\")
+            elif defect == "alias" and role == "label":
+                z.writestr("./" + stored, data)
+            elif defect == "unsafe_member" and role == "label":
+                stored = "../" + stored
+            z.writestr(stored, data)
             z.writestr("other/" + name, b"wrong same-basename member")
 
     path = tmp_path / "pa.png"
@@ -214,6 +222,26 @@ def _archived_case(tmp_path, *, tilt=2.0, defect=None, negative=False):
 def _load(row, record, tmp_path):
     camera = SimpleNamespace(output_height=6, output_width=8)
     return load_case(row, record, camera, tmp_path, tmp_path)
+
+
+def test_zip_canonical_names_survive_projection_load(tmp_path):
+    archive, audit, s1, rec, arrays, affine = _archived_case(
+        tmp_path, defect="noncanonical"
+    )
+    (row,) = prepare(audit, archive, s1, ["RibFrac421"], "QA")["cases"]
+    assert row["fracture_member"] == "audited/RibFrac421-label.nii.gz"
+    ids, _, _, _ = _load(row, rec, tmp_path)
+    expected, _, _, _ = reorient_to_lps(arrays["label"], affine)
+    np.testing.assert_array_equal(ids, expected)
+
+
+@pytest.mark.parametrize(
+    ("defect", "error"), [("alias", "ambiguous"), ("unsafe_member", "Unsafe")]
+)
+def test_zip_rejects_ambiguous_or_unsafe_member_names(tmp_path, defect, error):
+    archive, audit, s1, _, _, _ = _archived_case(tmp_path, defect=defect)
+    with pytest.raises(ValueError, match=error):
+        prepare(audit, archive, s1, ["RibFrac421"], "QA")
 
 
 @pytest.mark.parametrize("negative", [False, True])

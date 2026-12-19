@@ -156,8 +156,14 @@ def _any_voxel_in_fov(xyz, spacing, cam, cfg):
     wu, hv = 0.5 * cfg.detector_width_mm * u, 0.5 * cfg.detector_height_mm * v
     offsets = np.array([i * wu + j * hv for i, j in product((-1, 1), repeat=2)])
     far = cfg.sdd_mm * n + offsets
-    near = offsets if cfg.projection_mode == "orthographic_pa" else np.zeros((1, 3))
-    side_edges = far - near
+    # Use unit edge directions so the cross-product cutoff measures the sine
+    # of the angle between edges, independent of the source-detector distance.
+    if cfg.projection_mode == "orthographic_pa":
+        near = offsets
+        side_edges = n[None, :]  # All four sides follow the unit central ray.
+    else:
+        near = np.zeros((1, 3))
+        side_edges = far / np.linalg.norm(far, axis=1, keepdims=True)
     vertices = np.concatenate((far, near))
     voxel_axes = np.eye(3)
     edges = np.vstack((u, v, side_edges))
@@ -170,8 +176,11 @@ def _any_voxel_in_fov(xyz, spacing, cam, cfg):
             np.cross(voxel_axes[:, None], edges).reshape(-1, 3),
         )
     )
-    # Extra (non-face) axes are harmless; a zero cross product is not an axis.
-    axes = axes[np.any(axes != 0, axis=1)]
+    # Discard nearly parallel edge pairs and project in mm on every axis.
+    norms = np.linalg.norm(axes, axis=1)
+    keep = norms > 1e-9
+    axes = axes[keep]
+    axes /= norms[keep, None]
     projected = vertices @ axes.T
     radius = (0.5 * np.asarray(spacing)) @ np.abs(axes.T)
     lower, upper = projected.min(axis=0) - radius, projected.max(axis=0) + radius

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -33,12 +34,14 @@ def nonblank(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def _detector_record(rec, lesions, annotation_status, official):
+def _detector_record(rec, lesions, annotation_status, official, image_review):
     """Never turn an unlocated or misregistered lesion into negative supervision."""
     boxes, ignored = [], []
     if not lesions:
         if annotation_status != "negative":
             raise ValueError("Empty instance set requires audited negative annotation")
+        if image_review["decision"] != "confirmed_negative":
+            return None
         status = "confirmed_negative"
     else:
         if annotation_status != "positive":
@@ -87,6 +90,52 @@ def _detector_record(rec, lesions, annotation_status, official):
     }
 
 
+def _review_template(rec, lesion, overlay_file, overlay_sha, provenance):
+    """An audited empty mask requires an image-level read, not a dummy lesion."""
+    if lesion is None:
+        context = {
+            "annotation_status": "negative",
+            "image_relpath": rec["image_relpath"],
+            "image_sha256": rec["image_sha256"],
+            "shape_hw": rec["shape_hw"],
+            "overlay_path": overlay_file,
+            "overlay_sha256": overlay_sha,
+        }
+    else:
+        context = {
+            k: lesion[k]
+            for k in (
+                "bbox_xyxy",
+                "ignore_bbox_xyxy",
+                "label_code",
+                "rib_id",
+                "rib_scope",
+            )
+        }
+        context.update(
+            (k, lesion["threshold_qa"][k])
+            for k in (
+                "loss_reason",
+                "overlap_pixels",
+                "any_hit_pixels",
+                "s1_pixels",
+                "selected_pixels",
+            )
+        )
+    return {
+        "review_key": canonical_digest(
+            [provenance, rec["sample_id"], overlay_sha, lesion]
+        ),
+        "ct_id": rec["ct_id"],
+        "sample_id": rec["sample_id"],
+        "instance_id": None if lesion is None else lesion["instance_id"],
+        "context": context,
+        "decision": "unreviewed",
+        "reviewer": "",
+        "notes": "",
+    }
+
+
 def apply_review(template, submitted):
     """A review is valid only for the exact projected evidence seen by its reader."""
     if submitted is None:
@@ -98,18 +147,17 @@ def apply_review(template, submitted):
                 "Missing or stale review_key; copy the entire review template"
             )
     if any(
-        entry.get(k) != template[k]
+        k not in entry or entry[k] != template[k]
         for k in ("ct_id", "sample_id", "instance_id", "context")
     ):
         raise ValueError("Review identity does not match its review_key")
-    decision = entry["decision"]
-    if decision not in {
-        "unreviewed",
-        "visible_aligned",
-        "not_visible_aligned",
-        "ambiguous",
-        "misaligned",
-    }:
+    decision = entry.get("decision")
+    allowed = {"unreviewed", "ambiguous", "misaligned"}
+    if template["instance_id"] is None:
+        allowed.add("confirmed_negative")
+    else:
+        allowed.update(("visible_aligned", "not_visible_aligned"))
+    if not isinstance(decision, str) or decision not in allowed:
         raise ValueError(f"Unknown review decision: {decision!r}")
     if decision != "unreviewed" and not nonblank(entry.get("reviewer")):
         raise ValueError("Review decision requires an identified reviewer")
@@ -141,6 +189,10 @@ def generate_fracture_dataset(
     frac = json.loads(frac_bytes)
     if not all(nonblank(frac.get(k)) for k in ("verification_ref", "verified_by")):
         raise ValueError("FRAC-01 verification_ref and verified_by are required")
+    if not re.fullmatch(r"[^/\\:#\r\n]+#sha256=[0-9a-f]{64}", frac["verification_ref"]):
+        raise ValueError(
+            "Expected a portable verification_ref: audit filename#sha256=digest"
+        )
     rows = frac["cases"]
     if not isinstance(rows, list) or not rows:
         raise ValueError("No FRAC-01 cases supplied")
@@ -166,6 +218,8 @@ def generate_fracture_dataset(
             raise ValueError("Duplicate review_key")
     provenance = {
         "frac01_sha256": hashlib.sha256(frac_bytes).hexdigest(),
+        "verification_ref": frac["verification_ref"],
+        "verified_by": frac["verified_by"],
         "s1_sha256": s1["sha256"],
         "ct_split_sha256": split["sha256"],
         "s1_ct_split_sha256": s1["ct_split_sha256"],
@@ -196,6 +250,7 @@ def generate_fracture_dataset(
                 "rib_ids_assigned",
                 "detector_images",
                 "detector_boxes",
+                "detector_ignore_boxes",
             ),
             0,
         )
@@ -205,6 +260,7 @@ def generate_fracture_dataset(
         k: Counter()
         for k in (
             "official_x_s1_split",
+            "detector_official_x_s1_split",
             "rib_evidence_status",
             "loss_reason",
             "label_code",
@@ -298,60 +354,26 @@ def generate_fracture_dataset(
                 lesion["mask_sha256"] = mask_sha
             overlay_file = f"overlays/{sid}.png"
             overlay_sha = write_overlay(image, lesions, root, root / overlay_file)
-            for lesion in lesions:
-                iid = lesion["instance_id"]
-                qa = lesion["threshold_qa"]
-                review_key = canonical_digest(
-                    [
-                        provenance["frac01_sha256"],
-                        s1["sha256"],
-                        sid,
-                        threshold_mm,
-                        min_rib_fraction,
-                        overlay_sha,
-                        lesion,
-                    ]
+            image_review = None
+            for lesion in lesions or (None,):
+                template = _review_template(
+                    rec, lesion, overlay_file, overlay_sha, provenance
                 )
-                template = {
-                    "review_key": review_key,
-                    "ct_id": cid,
-                    "sample_id": sid,
-                    "instance_id": iid,
-                    "context": {
-                        **{
-                            k: lesion[k]
-                            for k in (
-                                "bbox_xyxy",
-                                "ignore_bbox_xyxy",
-                                "label_code",
-                                "rib_id",
-                                "rib_scope",
-                            )
-                        },
-                        **{
-                            k: qa[k]
-                            for k in (
-                                "loss_reason",
-                                "overlap_pixels",
-                                "any_hit_pixels",
-                                "s1_pixels",
-                                "selected_pixels",
-                            )
-                        },
-                    },
-                    "decision": "unreviewed",
-                    "reviewer": "",
-                    "notes": "",
-                }
                 templates.append(template)
-                lesion["review"] = apply_review(template, submitted)
-                decisions[lesion["review"]["decision"]] += 1
+                review = apply_review(template, submitted)
+                decisions[review["decision"]] += 1
+                if lesion is None:
+                    image_review = review
+                    continue
+                lesion["review"] = review
                 counts["lost" if lesion["bbox_xyxy"] is None else "candidates"] += 1
                 counts["overlapping_instances"] += int(
                     lesion["threshold_qa"]["overlap_pixels"] > 0
                 )
                 counts["rib_ids_assigned"] += int(lesion["rib_id"] is not None)
-            record = _detector_record(rec, lesions, row["annotation_status"], official)
+            record = _detector_record(
+                rec, lesions, row["annotation_status"], official, image_review
+            )
             if record is not None:
                 mask_path = (drr_path.parent / rec["mask_relpath"]).resolve()
                 if not mask_path.is_relative_to(drr_path.parent.resolve()):
@@ -363,6 +385,7 @@ def generate_fracture_dataset(
                     ):
                         raise ValueError(f"S1 rib mask checksum mismatch for {cid}")
                 detector[official].append(record)
+                strata["detector_official_x_s1_split"][f"{official}/{sp}"] += 1
             strata["image_status"][
                 record["image_status"] if record else "withheld"
             ] += 1
@@ -371,6 +394,7 @@ def generate_fracture_dataset(
                 instances=len(lesions),
                 detector_images=int(record is not None),
                 detector_boxes=len(record["boxes"]) if record else 0,
+                detector_ignore_boxes=len(record["ignore_boxes"]) if record else 0,
             )
             cases.append(
                 {
@@ -385,6 +409,7 @@ def generate_fracture_dataset(
                     "overlay_path": overlay_file,
                     "overlay_sha256": overlay_sha,
                     "detector_exported": record is not None,
+                    "image_review": image_review,
                     "lesions": lesions,
                 }
             )

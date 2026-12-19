@@ -38,6 +38,7 @@ def phantom(tmp_path):
                 "label_code": code,
                 "mask_path": str(rel),
                 "bbox_xyxy": box,
+                "ignore_bbox_xyxy": [0, 77, 2, 80] if iid == 27 else box,
                 "projected_centroid_uv": uv,
                 "threshold_qa": {"loss_reason": loss},
             }
@@ -66,6 +67,41 @@ def test_windowed_pixel_grid_contours_and_true_overlap(tmp_path, phantom):
     assert np.ptp(rgb[57, 62]) > 0 and np.ptp(rgb[57, 63]) == 0
     assert np.ptp(rgb[78, 0]) > 0  # In-FOV cross, right at the edge.
     assert np.ptp(rgb[30, 0]) == 0  # Off-FOV centroid was not clamped into view.
+
+
+@pytest.mark.parametrize(
+    "reason", ["below_selected_threshold", "subpixel_between_rays"]
+)
+def test_ignore_envelopes_and_repeated_colors_have_distinct_tags(
+    tmp_path, phantom, reason
+):
+    image, lesions = phantom
+    regions = [
+        dict(
+            lesions[2],
+            instance_id=i + 1,
+            ignore_bbox_xyxy=[x, y, x + 25, y + 14],
+            projected_centroid_uv=(x + 12, y + 7),
+            threshold_qa={"loss_reason": reason},
+        )
+        for i, (x, y) in enumerate(
+            [(10, 20), (60, 20), (110, 20), (10, 56), (60, 56), (110, 56), (10, 92)]
+        )
+    ]
+    path = tmp_path / "ignore.png"
+    write_overlay(image, regions, tmp_path, path)
+    with Image.open(path) as out:
+        pixels = np.asarray(out)[:120, :160]
+    # A broken outline at the physical envelope, not a solid candidate rectangle.
+    edge = np.ptp(pixels[20, 10:35], axis=1) > 0
+    assert edge[0] and edge[-1] and not edge.all()
+    assert np.ptp(pixels[21, 14]) == 0
+    # The palette wraps at seven: the same-colored regions need distinct text.
+    first = pixels[:20, 10:45]
+    seventh = pixels[72:92, 10:45]
+    assert np.array_equal(pixels[20, 10], pixels[92, 10])
+    assert not np.array_equal(np.ptp(first, axis=2), np.ptp(seventh, axis=2))
+    assert np.ptp(first, axis=2).max() > 0 and np.ptp(seventh, axis=2).max() > 0
 
 
 def test_crowded_unboxed_rows_remain_distinct(tmp_path, phantom):

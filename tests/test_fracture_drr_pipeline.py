@@ -96,7 +96,8 @@ def inputs(tmp_path, request):
     frac = put(
         base / "frac.json",
         {
-            "verification_ref": "temporary phantom",
+            "verification_ref": "phantom.json#sha256="
+            + hashlib.sha256(b"phantom").hexdigest(),
             "verified_by": "pytest",
             "cases": [row],
         },
@@ -124,6 +125,10 @@ def test_review_round_trip_and_stale_rejection(inputs, tmp_path):
 
     first = run("candidates")
     assert get(first / "detector.json")["partitions"] == {"train": [], "val": []}
+    qa = get(first / "qa.json")
+    assert qa["official_x_s1_split"] == {"val/train": 1}
+    assert qa["detector_official_x_s1_split"] == {}
+    assert qa["detector_ignore_boxes"] == 0
     (case,) = get(first / "manifest.json")["cases"]
     left, right = sorted(case["lesions"], key=lambda l: l["instance_id"])
     assert left["rib_id"] == "R1" and right["rib_id"] == "L1"
@@ -149,8 +154,19 @@ def test_review_round_trip_and_stale_rejection(inputs, tmp_path):
             reviewer="test reader",
             notes="phantom visibility QA",
         )
+    with pytest.raises(ValueError, match="Unknown review decision"):
+        run(
+            "invalid",
+            put(
+                tmp_path / "invalid.json",
+                [dict(r, decision="confirmed_negative") for r in template],
+            ),
+        )
     reviews = put(tmp_path / "reviews.json", template)
     mixed = run("mixed", reviews)
+    qa = get(mixed / "qa.json")
+    assert qa["detector_ignore_boxes"] == 1
+    assert qa["detector_official_x_s1_split"] == {"val/train": 1}
     (partial,) = get(mixed / "detector.json")["partitions"]["val"]
     assert partial["image_status"] == "positive_with_ignore"
     assert [b["instance_id"] for b in partial["boxes"]] == [3]
@@ -165,6 +181,9 @@ def test_review_round_trip_and_stale_rejection(inputs, tmp_path):
     put(reviews, template)
     released = run("released", reviews)
     doc = get(released / "detector.json")
+    assert doc["provenance"] == get(released / "manifest.json")["provenance"]
+    for field in ("verification_ref", "verified_by"):
+        assert doc["provenance"][field] == get(frac)[field]
     digest = doc.pop("sha256")
     assert (
         hashlib.sha256(
@@ -234,7 +253,46 @@ def test_background_only_audited_negative_at_zero_threshold(inputs, tmp_path):
     put(frac, doc)
     out = tmp_path / "negative"
     generate(frac, s1, None, out, 0.0, camera, split)
-    (image,) = get(out / "detector.json")["partitions"]["val"]
+    assert get(out / "detector.json")["partitions"] == {"train": [], "val": []}
+    assert get(out / "qa.json")["image_status"] == {"withheld": 1}
+    (entry,) = get(out / "review_template.json")
+    assert entry["instance_id"] is None
+    assert entry["context"]["annotation_status"] == "negative"
+    assert entry["context"]["image_sha256"] == get(s1)["samples"][0]["image_sha256"]
+
+    def submit(name, entries):
+        target = tmp_path / name
+        generate(
+            frac,
+            s1,
+            put(tmp_path / "reviews.json", entries),
+            target,
+            0.0,
+            camera,
+            split,
+        )
+        return target
+
+    with pytest.raises(ValueError, match="Missing"):
+        submit("missing", [])
+    with pytest.raises(ValueError, match="identified reviewer"):
+        submit("anonymous", [dict(entry, decision="confirmed_negative")])
+    with pytest.raises(ValueError, match="Unknown review decision"):
+        submit("invalid", [dict(entry, decision="visible_aligned", reviewer="QA")])
+    for decision in ("unreviewed", "ambiguous", "misaligned"):
+        withheld = submit(decision, [dict(entry, decision=decision, reviewer="QA")])
+        assert get(withheld / "detector.json")["partitions"]["val"] == []
+
+    entry.update(decision="confirmed_negative", reviewer="QA", notes="phantom checked")
+    released = submit("confirmed", [entry])
+    (case,) = get(released / "manifest.json")["cases"]
+    assert case["image_review"]["notes"] == "phantom checked"
+    assert case["image_review"]["reviewer"] == "QA"
+    assert case["lesions"] == []
+    qa = get(released / "qa.json")
+    assert qa["detector_official_x_s1_split"] == {"val/train": 1}
+    assert qa["instances"] == qa["detector_ignore_boxes"] == 0
+    (image,) = get(released / "detector.json")["partitions"]["val"]
     assert image["image_status"] == "confirmed_negative"
     assert image["boxes"] == image["ignore_boxes"] == []
     row["annotation_status"] = "positive"
@@ -281,6 +339,7 @@ def test_reviewed_missing_box_does_not_discard_visible_sibling(inputs, tmp_path)
     "fault",
     [
         "unverified",
+        "absolute_audit_path",
         "split",
         "official_test",
         "geometry",
@@ -297,6 +356,8 @@ def test_incompatible_input_publishes_nothing(inputs, tmp_path, fault):
     (rec,) = get(s1)["samples"]
     if fault == "unverified":
         row["status"] = "pending"
+    elif fault == "absolute_audit_path":
+        doc["verification_ref"] = str(tmp_path / doc["verification_ref"])
     elif fault == "official_test":
         row["official_split"] = "test"
     elif fault == "split":
