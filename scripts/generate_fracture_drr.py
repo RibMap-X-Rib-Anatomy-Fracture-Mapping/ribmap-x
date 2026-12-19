@@ -26,6 +26,7 @@ from ribmapx.drr.renderer import (
     load_drr_camera_config,
 )
 from ribmapx.drr.ribseg_data import internal_ct_id
+from ribmapx.preprocessing.fracture_data import _official_split
 
 
 def dump(path, value):
@@ -136,7 +137,9 @@ def generate(frac_path, drr_path, reviews_path, out, threshold_mm, camera, split
         (root / "overlays").mkdir()
         for row in rows:
             cid, sp = row["ct_id"], row["split"]
-            official = row.get("official_split")
+            official = _official_split(cid)
+            if row.get("official_split") != official:
+                raise ValueError(f"{cid}: expected official RibFrac split {official!r}")
             if (
                 cid in seen
                 or row.get("status") != "verified"

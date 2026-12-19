@@ -29,7 +29,7 @@ def get(path):
 
 
 @pytest.fixture
-def inputs(tmp_path):
+def inputs(tmp_path, request):
     base = tmp_path
     split = get(ROOT / "configs/splits/ribseg_ct_v1.json")
     camera = replace(
@@ -47,7 +47,7 @@ def inputs(tmp_path):
     ids[4:8, 2:5, 12:16] = 3
     ids[23:27, 2:5, 18:21] = 52
     row = {
-        "ct_id": "RibFrac1",
+        "ct_id": getattr(request, "param", "RibFrac422"),
         "split": "train",
         "official_split": "val",
         "status": "verified",
@@ -96,6 +96,17 @@ def inputs(tmp_path):
         },
     )
     return frac, s1, camera, split
+
+
+@pytest.mark.parametrize("inputs", ["RibFrac1"], indirect=True)
+def test_official_train_case_cannot_be_submitted_as_validation(inputs, tmp_path):
+    frac, s1, camera, split = inputs
+    out = tmp_path / "out"
+    with pytest.raises(
+        ValueError, match="RibFrac1: expected official RibFrac split 'train'"
+    ):
+        generate(frac, s1, None, out, 0.1, camera, split)
+    assert not out.exists()
 
 
 def test_review_round_trip_and_stale_rejection(inputs, tmp_path):
