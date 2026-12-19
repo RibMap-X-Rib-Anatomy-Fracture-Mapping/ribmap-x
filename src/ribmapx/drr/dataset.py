@@ -32,7 +32,7 @@ from ribmapx.drr.renderer import (
     RENDERER_VERSION,
     DRRCameraConfig,
     DRRRenderResult,
-    _canonical_digest,
+    canonical_digest,
     validate_view_id,
 )
 from ribmapx.drr.ribseg_data import (
@@ -58,7 +58,7 @@ _LOCKED_V1_EQUIVALENT_SPLIT_SHAS: frozenset[str] = frozenset(
 )
 
 
-def _safe_relpath(relpath: str) -> str:
+def safe_relpath(relpath: str) -> str:
     norm = relpath.replace("\\", "/")
     p = PurePosixPath(norm)
     if p.is_absolute() or ".." in p.parts or ":" in norm:
@@ -147,8 +147,8 @@ def export_drr_sample(
         )
 
     sample_id = result.sample_id
-    img_rel = _safe_relpath(f"images/{split}/{sample_id}.png")
-    mask_rel = _safe_relpath(f"masks/{split}/{sample_id}_masks.npz")
+    img_rel = safe_relpath(f"images/{split}/{sample_id}.png")
+    mask_rel = safe_relpath(f"masks/{split}/{sample_id}_masks.npz")
 
     img_bytes = _encode_uint16_png_bytes(result.drr_uint16)
     mask_bytes = _encode_masks_npz_bytes(result.masks, result.valid_channels)
@@ -207,8 +207,8 @@ def can_resume_existing_record(
     """Return True if an exported DRR record's PNG and NPZ exist and match recorded SHA-256."""
     root = Path(output_root).resolve()
     try:
-        img_rel = _safe_relpath(str(record["image_relpath"]))
-        mask_rel = _safe_relpath(str(record["mask_relpath"]))
+        img_rel = safe_relpath(str(record["image_relpath"]))
+        mask_rel = safe_relpath(str(record["mask_relpath"]))
         img_path = (root / img_rel).resolve()
         mask_path = (root / mask_rel).resolve()
         if not img_path.is_relative_to(root) or not mask_path.is_relative_to(root):
@@ -352,7 +352,7 @@ def build_drr_manifest(
         "dataset_info": dict(dataset_info) if dataset_info else {},
         "samples": sample_list,
     }
-    return {**body, "sha256": _canonical_digest(body)}
+    return {**body, "sha256": canonical_digest(body)}
 
 
 def write_drr_manifest(
@@ -482,7 +482,7 @@ def validate_drr_manifest(
     if "sha256" not in manifest:
         raise ValueError("DRR manifest missing top-level sha256 field")
     body = {k: v for k, v in manifest.items() if k != "sha256"}
-    if manifest["sha256"] != _canonical_digest(body):
+    if manifest["sha256"] != canonical_digest(body):
         raise ValueError("DRR manifest sha256 mismatch (manifest may be tampered)")
 
     if manifest.get("version") != 1:
@@ -568,8 +568,8 @@ def validate_drr_manifest(
                 raise ValueError(f"Inconsistent valid_rib_count for DRR sample {sid!r}")
         ct_to_splits.setdefault(cid, set()).add(sp)
         qa_counts[st] = qa_counts.get(st, 0) + 1
-        _safe_relpath(str(rec["image_relpath"]))
-        _safe_relpath(str(rec["mask_relpath"]))
+        safe_relpath(str(rec["image_relpath"]))
+        safe_relpath(str(rec["mask_relpath"]))
         if st == "valid":
             valid_cts.add(cid)
             if sp == "train":
@@ -633,8 +633,8 @@ def validate_drr_manifest(
         root = Path(dataset_root).resolve()
         for rec in samples:
             sid = str(rec["sample_id"])
-            img_path = (root / _safe_relpath(str(rec["image_relpath"]))).resolve()
-            mask_path = (root / _safe_relpath(str(rec["mask_relpath"]))).resolve()
+            img_path = (root / safe_relpath(str(rec["image_relpath"]))).resolve()
+            mask_path = (root / safe_relpath(str(rec["mask_relpath"]))).resolve()
             if not img_path.is_relative_to(root) or not mask_path.is_relative_to(root):
                 raise ValueError(f"File path escapes dataset_root for {sid!r}")
             if not img_path.is_file():
@@ -728,8 +728,8 @@ class DRRSegmentationDataset(Dataset):
 
     def __getitem__(self, index: int) -> dict[str, Any]:
         rec = self.records[index]
-        img_path = (self.root / _safe_relpath(str(rec["image_relpath"]))).resolve()
-        mask_path = (self.root / _safe_relpath(str(rec["mask_relpath"]))).resolve()
+        img_path = (self.root / safe_relpath(str(rec["image_relpath"]))).resolve()
+        mask_path = (self.root / safe_relpath(str(rec["mask_relpath"]))).resolve()
         if not img_path.is_relative_to(self.root) or not mask_path.is_relative_to(
             self.root
         ):

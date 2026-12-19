@@ -1909,7 +1909,7 @@ def _rib_color_rgb(channel_idx: int) -> tuple[int, int, int]:
     return int(rgb[0]), int(rgb[1]), int(rgb[2])
 
 
-def _window_to_u8(arr: np.ndarray, lo: float, hi: float) -> np.ndarray:
+def window_to_u8(arr: np.ndarray, lo: float, hi: float) -> np.ndarray:
     if not (math.isfinite(lo) and math.isfinite(hi)) or hi <= lo:
         return np.zeros(arr.shape, dtype=np.uint8)
     clean = np.nan_to_num(arr, nan=lo, posinf=hi, neginf=lo)
@@ -1942,7 +1942,7 @@ def save_ct_qa_overlay(
     # Transform shape (Nx, Nz) -> image (H=Nz flipped S->I, W=Nx R->L)
     coronal_raw = hu_clipped.mean(axis=1).T[::-1, :]
     p2, p98 = np.percentile(coronal_raw, [2, 98])
-    coronal_u8 = _window_to_u8(coronal_raw, float(p2), float(p98))
+    coronal_u8 = window_to_u8(coronal_raw, float(p2), float(p98))
 
     # Resize to true physical aspect ratio (height = Nz * dz, width = Nx * dx)
     phys_h = max(1.0, nz * dz)
@@ -1993,7 +1993,7 @@ def save_ct_qa_overlay(
     # In LPS: axis 0 is R->L (cols), axis 1 is A->P (rows). Transpose -> (Ny, Nx) = (Ant->Post, R->L).
     axial_ct = ct[:, :, z_slice].T
     axial_lmap = lmap[:, :, z_slice].T
-    axial_u8 = _window_to_u8(axial_ct, -300.0, 700.0)
+    axial_u8 = window_to_u8(axial_ct, -300.0, 700.0)
     ax_w = max(64, round(panel_height * ((nx * dx) / max(1.0, ny * dy))))
     ax_gray = cv2.resize(axial_u8, (ax_w, panel_height), interpolation=cv2.INTER_LINEAR)
     panel_axial = cv2.cvtColor(ax_gray, cv2.COLOR_GRAY2RGB)
