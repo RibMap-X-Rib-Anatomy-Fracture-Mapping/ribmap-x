@@ -11,6 +11,8 @@ from ribmapx.drr.dataset import (
     validate_drr_manifest,
     write_drr_manifest,
 )
+from ribmapx.drr.fracture_pipeline import generate_fracture_dataset
+from ribmapx.drr.fracture_projection import project_instances
 from ribmapx.drr.renderer import (
     RENDERER_VERSION,
     VALID_ATTENUATION_MODES,
@@ -131,6 +133,7 @@ __all__ = [
     "export_drr_sample",
     "extract_case_id",
     "freeze_ct_split_manifest",
+    "generate_fracture_dataset",
     "hu_to_linear_attenuation",
     "internal_ct_id",
     "load_ct_and_rib_masks",
@@ -143,6 +146,7 @@ __all__ = [
     "merge_drr_manifests",
     "open_local_sources",
     "parse_author_errata_csv",
+    "project_instances",
     "render_pa_drr",
     "reorient_to_lps",
     "save_ct_qa_overlay",

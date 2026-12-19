@@ -12,6 +12,7 @@
 | Track / Task ID | Description | Status | Handoff & Context Docs (Read These!) | Upstream Dependencies | Downstream Next Task |
 |---|---|---|---|---|---|
 | FRAC-01 | Fracture data preparation and feasibility | v1 frozen, awaiting review, training blocked | [FRAC-01](frac_task1_handoff.md) | RibFrac, RibSeg v2, S1 DRRs, VinDr-CXR | FRAC-02/03/04 |
+| FRAC-02 (PR #18) | Per-instance CT → existing PA detector projection, reader QA and portable export | Tooling for review; threshold lock and reviewed dataset release **not complete** | [FRAC-02](frac_task2_handoff.md) | FRAC-01 audited volumes, frozen S1 PA | FRAC-03/04; no F1 training authorization |
 | **S0-Task1** | VinDr-RibCXR DICOM/PNG + polygon loader, frozen 156/40/49 split (`seed=42`) | `DONE` | [task1_handoff.md](task1_handoff.md) | Protocol v1.1, `s0.yaml` | `S0-Task2`, `S0-Task3`, `S0-Task4`, `S1-Task3` |
 | **S0-Task2** | `SEG-S0` U-Net++/EfficientNet-B0 (`build_model`, `Trainer`, Masked BCE+SoftDice) | `DONE` | [filepath.md](filepath.md#L39-L145) | `S0-Task1`, `s0.yaml` | `S0-Task4`, `S1-Task3` |
 | **S0-Task3 / Eval** | 20-channel spatial & clinical metrics (`ValidationDiceAccumulator`, `evaluate_dataset`, HD95/ASSD) | `IMPLEMENTED` | [metrics.py](../src/ribmapx/evaluation/metrics.py), [evaluate_s0.py](../scripts/evaluate_s0.py) | `S0-Task1`, `S0-Task2` | `S0-S1-Ablation` *(verify inference wiring before holdout test)* |
@@ -30,6 +31,7 @@ Because `.gitignore` and CI (`.github/workflows/ci.yml`) block binaries, medical
 
 | Artifact | Availability / Storage Location | Size | Canonical SHA-256 / Hash | Purpose |
 |---|---|---|---|---|
+| FRAC-02 historical train pilot (off Git) | `outputs/frac02-pilot-train-02/`; no approved shared URI | 4 CTs, 29 candidate lesions | `manifest.json` **file**: `50aac8d5f32f88b5e98b45fc34b6e85169c6b0891f766304a874ceaee5f41258` | [Pilot vs release, sources and verification](frac_task2_handoff.md); not detector training labels |
 | FRAC-01 v1 bundle (`split.json`, `labels.json`, `ct_geometry.json`, `validation.json`) | Local `outputs/frac01_v1/` *(off-Git handover package `Phase4_Fracture/Restricted_Local/03_Manifests/FRAC-01-v1-local.zip`; Drive/HPC URI `<PENDING_DUA_AND_UPLOAD>`)* | 14,640 internal + 3,000 official test + 500 CT headers | `partitions_sha256 = a823cbf0ab8969947957e88a22b9dae1a977018fd32b81318e27c096badc7af8`; `split.json = 6b71ccf6...`; `labels.json = 2ddbe806...`; `ct_geometry.json = 7682f328...`; `validation.json = 2648dcb5...` | [FRAC-01 Handoff](frac_task1_handoff.md) |
 | Kaggle VinDr-CXR 384 | [Source](https://www.kaggle.com/datasets/tuktuai/vindr-physionet-384-with-annotations) *(restricted off-Git; verify PhysioNet DUA before sharing)* | 2,888,974,546 bytes | `c2b6dc619588d67efef106ba96532b8e74e51a8b73e2d32060138f9b359dca3e` | Local QA only (`384×384` square-warped) |
 | RibFrac and RibSeg geometry | [Staging and hashes](frac_task1_handoff.md) *(reproducible via `scripts/frac01/fetch_ct_headers.py` + `verify_ct_headers.py`)* | 500 CT headers (`500 → 490 → 489` PA-valid) | `7682f328185c5283f149c99d4cae48e3c5161d9c34692efdef9ed3c08df04fd9` (`ct_geometry.json`) | Pre-projection geometry & S1 split linkage |

@@ -56,7 +56,7 @@ from ribmapx.drr import (
 )
 from ribmapx.drr.renderer import (
     _accumulate_rib_path_lengths_dense,
-    _canonical_digest,
+    canonical_digest,
 )
 from ribmapx.evaluation.metrics import ValidationDiceAccumulator
 from ribmapx.preprocessing.vindr import load_config
@@ -783,12 +783,12 @@ def test_anti_leakage_multiview_and_patient_group_enforcement(tmp_path: Path) ->
 
     # Also verify standalone validate_drr_manifest catches CT leakage across train/val
     # even when split_manifest is not provided (construct a self-consistent tampered sha)
-    from ribmapx.drr.renderer import _canonical_digest
+    from ribmapx.drr.renderer import canonical_digest
 
     leaked_body = {k: v for k, v in mv_manifest.items() if k != "sha256"}
     leaked_body = copy.deepcopy(leaked_body)
     leaked_body["samples"][1]["split"] = other_sp
-    leaked_manifest = {**leaked_body, "sha256": _canonical_digest(leaked_body)}
+    leaked_manifest = {**leaked_body, "sha256": canonical_digest(leaked_body)}
     with pytest.raises(ValueError, match="CT leakage"):
         validate_drr_manifest(leaked_manifest)
 
@@ -1507,7 +1507,7 @@ def test_manifest_merge_atomicity_strict_validation_and_npz_label_order(
         "val_valid": len(sh_v2_body["partitions"]["val"]),
         "unique_valid_cts": 1,
     }
-    sh_v2 = {**sh_v2_body, "sha256": _canonical_digest(sh_v2_body)}
+    sh_v2 = {**sh_v2_body, "sha256": canonical_digest(sh_v2_body)}
     with pytest.raises(ValueError, match="renderer_version mismatch"):
         merge_drr_manifests([sh_none, sh_v2], split_m)
 
@@ -1793,7 +1793,7 @@ def test_review_regressions_yaw_wrap_clearance_valid_mask_resume_and_real_s1_une
     split_manifest, manifest, records = _build_demo_drr_dataset(ds_root, num_cts=5)
     stale_body = {k: v for k, v in manifest.items() if k != "sha256"}
     stale_body["renderer_version"] = "ribmapx-pa-drr-v0.0-stale"
-    stale_m = {**stale_body, "sha256": _canonical_digest(stale_body)}
+    stale_m = {**stale_body, "sha256": canonical_digest(stale_body)}
     stale_path = ds_root / "stale_manifest.json"
     stale_path.write_text(json.dumps(stale_m), encoding="utf-8")
     assert (
@@ -2393,7 +2393,7 @@ def test_canonical_core_partitions_sha256_invariance() -> None:
             "partitions": sp["partitions"],
             "excluded_ids": sorted(sp["excluded"].keys()),
         }
-        return _canonical_digest(core)
+        return canonical_digest(core)
 
     base = make_ct_split_manifest(
         _audit_records_for_split([f"RibFrac{i}" for i in range(1, 11)]),
