@@ -200,3 +200,19 @@ scheduler/scaler, history and RNG state exactly. Compact local-only evidence:
 were removed. **No production S1 training, CUDA verification, HF upload or final
 holdout result is claimed.** See the handoff before running production.
 
+## FRAC-01
+
+- `src/ribmapx/preprocessing/fracture_data.py` inventories RibFrac volumes and links S1 metadata.
+- `src/ribmapx/detection/audit.py` audits VinDr-CXR labels, overlap and candidate splits.
+- `scripts/inspect_fracture.py` runs both audits. See [staging and limitations](frac_task1_handoff.md).
+- `tests/test_fracture_data.py` and `tests/test_fracture_audit.py` exercise offline fixtures.
+- `scripts/frac01/qa_k384.py` checks PNGs and resized boxes and renders local overlays.
+- `scripts/frac01/overlap_qa.py` ranks image-content matches against the S0 roster.
+- `scripts/frac01/reconcile.py` builds a separate provisional split with image exclusions.
+- `tests/test_k384_qa.py`, `tests/test_overlap_qa.py` and `tests/test_frac_reconcile.py` cover these commands.
+- `scripts/frac01/reader_review.py` reproduces the canonical LF reader agreement evidence.
+- `scripts/frac01/freeze_split.py` and `prepare_labels.py` build the v1 roster and label manifest (sharing distinct-reader clustering from `src/ribmapx/detection/audit.py`).
+- `scripts/frac01/fetch_ct_headers.py` fetches 352-byte NIfTI-1 headers for the 500 released RibFrac CTs via HTTP Range.
+- `scripts/frac01/verify_ct_headers.py` compares the original CT header with both masks and records S1 split metadata.
+- `scripts/frac01/validate_bundle.py` verifies joins, label policy consistency, and CT S1 metadata, and writes the local review queue.
+- `tests/test_frac_freeze.py`, `tests/test_frac_labels.py`, and `tests/test_frac_reconcile.py` cover v1 split, label rules, header fetching, reader review, and bundle validation.
