@@ -1,0 +1,139 @@
+"""Exercise the Slurm launcher's Python selection without a GPU or network."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def shell_stub(path: Path, script: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "#!/usr/bin/env bash\nset -euo pipefail\n" + script, encoding="utf-8"
+    )
+    path.chmod(0o755)
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_prepare_runner_selects_complete_environment(
+    tmp_path: Path, installed: bool
+) -> None:
+    git_bash = Path("C:/Program Files/Git/bin/bash.exe")
+    bash = (
+        str(git_bash)
+        if os.name == "nt" and git_bash.is_file()
+        else shutil.which("bash")
+    )
+    if not bash or (os.name == "nt" and not git_bash.is_file()):
+        pytest.skip("Requires Bash")
+
+    repo = tmp_path / "ribmap-x-frac"
+    scripts = repo / "scripts"
+    scripts.mkdir(parents=True)
+    shutil.copyfile(
+        ROOT / "scripts/run_hpc_fracture.sh", scripts / "run_hpc_fracture.sh"
+    )
+    (scripts / "train_fracture.py").touch()
+    (repo / "requirements_frac03.txt").touch()
+
+    files = tmp_path / "data" / "fracture"
+    for item in (
+        files / "frac01_v1" / "split.json",
+        files / "frac01_v1" / "labels.json",
+        files / "releases" / "real_review_decisions.json",
+    ):
+        item.parent.mkdir(parents=True, exist_ok=True)
+        item.touch()
+
+    commands = tmp_path / "bin"
+    bad_python = commands / "incomplete-python"
+    shell_stub(bad_python, "exit 1\n")
+    template = commands / "managed-template"
+    shell_stub(
+        template,
+        """
+if [[ "$1" == "-m" ]]; then
+  printf '%s\n' "$*" >> "$FRAC_TEST_LOG"
+  if [[ "$*" == "-m pip --version" ]]; then exit 1; fi
+  if [[ "$*" == *requirements_frac03.txt ]]; then touch "$FRAC_TEST_READY"; fi
+elif [[ "$1" == "-" ]]; then
+  test -f "$FRAC_TEST_READY"
+else
+  printf 'run %s\n' "$*" >> "$FRAC_TEST_LOG"
+fi
+""",
+    )
+    bootstrap = commands / "bootstrap-python"
+    shell_stub(
+        bootstrap,
+        """
+if [[ "$1" == "-c" ]]; then exit 0; fi
+[[ "$1" == "-m" && "$2" == venv ]]
+mkdir -p "$3/bin"
+cp "$FRAC_TEST_TEMPLATE" "$3/bin/python"
+chmod +x "$3/bin/python"
+""",
+    )
+    shell_stub(commands / "flock", "test \"$*\" = '-x 9'\n")
+    shell_stub(
+        commands / "sbatch",
+        """
+[[ -d logs && "$1" == scripts/run_hpc_fracture.sh ]]
+printf 'submit %s\n' "$PYTHON_BIN" >> "$FRAC_TEST_LOG"
+exec env SLURM_JOB_ID=42 SLURM_SUBMIT_DIR="$PWD" bash "$1"
+""",
+    )
+    ready = tmp_path / "environment-ready"
+    managed = tmp_path / "envs" / "frac03" / "bin" / "python"
+    if installed:
+        managed.parent.mkdir(parents=True)
+        shutil.copyfile(template, managed)
+        managed.chmod(0o755)
+        ready.touch()
+    log = tmp_path / "events"
+    defaults = {
+        "SLURM_JOB_ID",
+        "SLURM_SUBMIT_DIR",
+        "CONDITION",
+        "FRAC_DATA",
+        "BUNDLE",
+        "REVIEW_DECISIONS",
+        "REAL_RELEASE",
+    }
+    env = {key: value for key, value in os.environ.items() if key not in defaults}
+    env.update(
+        PATH=str(commands) + os.pathsep + env["PATH"],
+        MODE="prepare",
+        REAL_SOURCE="kaggle",
+        PYTHON_BIN=bad_python.as_posix(),
+        FRAC03_BOOTSTRAP_PYTHON=bootstrap.as_posix(),
+        FRAC_TEST_TEMPLATE=template.as_posix(),
+        FRAC_TEST_READY=ready.as_posix(),
+        FRAC_TEST_LOG=log.as_posix(),
+    )
+    completed = subprocess.run(
+        [bash, "scripts/run_hpc_fracture.sh"],
+        cwd=repo,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    events = log.read_text(encoding="utf-8").splitlines()
+    assert events[-2].endswith("envs/frac03/bin/python")
+    assert events[-1].startswith("run scripts/finalize_fracture_release.py ")
+    assert "--download-source kaggle" in events[-1]
+    assert "real_review_decisions.json" in events[-1]
+    assert events[-1].endswith("releases/real_reviewed.json")
+    assert sum(
+        line.startswith("-m pip --require-virtualenv install") for line in events
+    ) == (0 if installed else 2)
+    assert ("-m ensurepip --upgrade" in events) == (not installed)

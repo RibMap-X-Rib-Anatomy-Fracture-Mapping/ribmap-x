@@ -90,7 +90,13 @@ cd ribmap-x-frac
 git rev-parse HEAD
 ```
 
-**UIT-HPC**. Từ root repo dưới `/datastore`, dùng Python 3.12 và môi trường riêng. Có thể đặt `PYTHON_BIN` tới môi trường có sẵn của trường. Tạo thư mục log trước khi nộp. Đặt cache trên datastore. Lệnh cache chỉ lấy trọng số khởi tạo công khai.
+**UIT-HPC**. Từ checkout dưới `/datastore`, chạy runner bằng Bash trên login node để kiểm tra môi trường và nộp Slurm. Runner dùng `PYTHON_BIN` hoặc `.venv` khi hệ đó đã đủ gói. Nếu thiếu, runner dựng môi trường Python 3.12 riêng ở `../envs/frac03`, cài PyTorch CUDA 12.1 và toàn bộ yêu cầu, tạo thư mục log rồi gọi `sbatch`. Các gói bao gồm pydicom, Kaggle, six và PhysioNet. Nộp bằng `sbatch` trực tiếp vẫn dùng cùng bước kiểm tra môi trường trên compute node. Có thể đặt `FRAC03_BOOTSTRAP_PYTHON` nếu Python 3.12 nằm ngoài PATH.
+
+```bash
+MODE=smoke CONDITION=F1 SEQ=1 bash scripts/run_hpc_fracture.sh
+```
+
+Khi cần thiết lập thủ công, dùng các lệnh dưới đây. Lệnh cache chỉ lấy trọng số khởi tạo công khai.
 
 ```bash
 umask 077
@@ -271,19 +277,26 @@ Script xuất release dữ liệu. Việc dùng release để train vẫn do pro
 
 ### Job tải trực tiếp từ Kaggle
 
-Cài `kaggle==2.2.5` và `six==1.17.0` vào đúng `PYTHON_BIN` của FRAC-03. Đăng nhập bằng tài khoản đã chấp nhận [điều khoản cuộc thi](https://www.kaggle.com/competitions/vinbigdata-chest-xray-abnormalities-detection/rules). Có thể dùng `python -m kaggle auth login --no-launch-browser` hoặc token đặt riêng trong `~/.kaggle/access_token` với quyền 600. [Tài liệu xác thực Kaggle](https://github.com/Kaggle/kaggle-cli/blob/main/docs/README.md#authentication).
+Runner cài `kaggle==2.2.5` và `six==1.17.0` cùng các gói còn lại qua `requirements_frac03.txt`. Đăng nhập bằng tài khoản đã chấp nhận [điều khoản cuộc thi](https://www.kaggle.com/competitions/vinbigdata-chest-xray-abnormalities-detection/rules). Có thể dùng `python -m kaggle auth login --no-launch-browser` hoặc token đặt riêng trong `~/.kaggle/access_token` với quyền 600. [Tài liệu xác thực Kaggle](https://github.com/Kaggle/kaggle-cli/blob/main/docs/README.md#authentication).
 
 Job `MODE=prepare` đọc các quyết định đã hoàn tất từ `REVIEW_DECISIONS`, tải các phim train/val được giữ và xuất JSON ở `REAL_RELEASE`. Job giữ quyết định của người duyệt, giải mã ảnh, đối chiếu kích thước, tính SHA-256 và chạy bộ kiểm tra đầu vào. File nháp chưa có quyết định không qua bước này.
 
 ```bash
-MODE=prepare REAL_SOURCE=kaggle sbatch scripts/run_hpc_fracture.sh
+MODE=prepare REAL_SOURCE=kaggle bash scripts/run_hpc_fracture.sh
 ```
 
 Sau khi mã băm release được ghi vào phê duyệt, nộp F0 với cùng nguồn ảnh:
 
 ```bash
-"$PYTHON_BIN" scripts/train_fracture.py --condition F0 --check-gate &&
-  MODE=train REAL_SOURCE=kaggle CONDITION=F0 SEQ=1 sbatch scripts/run_hpc_fracture.sh
+MODE=train REAL_SOURCE=kaggle CONDITION=F0 SEQ=1 bash scripts/run_hpc_fracture.sh
 ```
 
+Theo bố cục `vixray/ribmap-x-frac`, runner tự tìm `../data/fracture/frac01_v1/{split,labels}.json` và `../data/fracture/releases/real_review_decisions.json`; tự đặt đầu ra ở `../data/fracture/releases/real_reviewed.json`. Các biến môi trường cùng tên phần 4 vẫn có thể ghi đè đường dẫn. Runner kiểm tra file đầu vào trước khi cấp GPU.
+
+Đã xác minh runner với hai trường hợp giả lập Slurm, gồm tái sử dụng môi trường đủ gói và tạo môi trường có `ensurepip` khi Python cũ thiếu gói. Checkout sạch đạt 367 kiểm thử, Ruff và kiểm tra cú pháp Bash. Chưa chạy việc cài lại môi trường trên UIT-HPC.
+
 Cả hai job tải mỗi DICOM riêng theo ID từ release hoặc file quyết định, bỏ qua test và ca withheld. DICOM, phản hồi ZIP một ảnh và file tạm nằm trong scratch của node, bên ngoài `/datastore`. Job dọn thư mục này khi thoát bình thường hoặc xử lý SIGTERM. Chỉ release JSON, log và checkpoint dùng thư mục đầu ra trên datastore. Train so SHA từng ảnh với JSON. F1 thêm `DRR_RELEASE` và giữ `DRR_ROOT` trỏ tới S1 hiện có. Compute node cần mạng Kaggle, đủ scratch và thông tin đăng nhập. Chưa chạy tải xác thực trên UIT-HPC; đã kiểm tra SDK 2.2.5 và luồng nhận DICOM/ZIP, từ chối file sai, xuất release và dọn thư mục bằng dữ liệu giả lập. Đã qua 45 kiểm thử detector với Torch 2.5.1+cpu và 365 kiểm thử toàn repo trên checkout sạch. Ruff và cú pháp Bash đạt.
+
+### Quyết định dữ liệu thật đã chuẩn bị
+
+Theo xác nhận duyệt bản nháp của người dùng, tạo `outputs/frac03/real_review_decisions.json` ngoài Git, SHA-256 `c97e21e752d46fbde9b90af6121c0558c13eeee463ed1f3caed62a0ba7924339`. Giữ BBox đại diện từ CSV gốc cho cụm có hỗ trợ đa người đọc, dùng hình bao các BBox thành viên làm vùng ignore đối với cụm chưa đủ đồng thuận trên phim có box dương. Giữ âm tính thuộc nhóm `consensus_no_finding`. Loại các trường hợp còn lại. Bộ quyết định có 24 phim dương và 7.327 phim âm train, 6 phim dương và 1.570 phim âm validation. Có 52 box dương, 28 vùng ignore và 3.517 phim withheld. Kiểm tra roster và quyết định đã qua bằng `reviewed_real_rows`. Chưa có mã băm DICOM. Job `prepare` dùng file quyết định để xác minh ảnh thực tế và xuất `real_reviewed.json`. Chuyển hai file bundle và file quyết định vào vùng hạn chế trên HPC.
