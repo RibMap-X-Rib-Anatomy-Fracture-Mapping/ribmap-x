@@ -1,0 +1,45 @@
+# FRAC-03 design lock. Activation is separate, see approval.json.
+experiment: DET
+seed: 42
+class_names: [rib_fracture]
+model:
+  architecture: fasterrcnn_resnet50_fpn_v2
+  weights: COCO_V1
+  weights_sha256: dd69338a24b8d7381807e247652bdc356325bcbaf1cd3e092e00e0a1a58706bf
+  input_size: 2048
+  anchor_sizes:
+    - [4, 8, 12, 16, 32]
+    - [8, 16, 24, 32, 64]
+    - [16, 32, 48, 64, 128]
+    - [32, 64, 96, 128, 256]
+    - [64, 128, 192, 256, 512]
+  aspect_ratios: [0.5, 1.0, 2.0]
+  trainable_resnet_stages: [layer2, layer3, layer4]
+  batch_norm: fixed_statistics
+  rpn_pre_nms: 5000
+  rpn_post_nms: 2000
+  rpn_nms: 0.7
+  box_nms: 0.5
+  max_detections: 100
+  score_floor: 0.0
+training:
+  micro_batch: 1
+  accumulate: 16
+  amp_initial_scale: 256
+  optimizer: AdamW
+  weight_decay: 0.0001
+  scheduler: {factor: 0.5, patience: 5, min_lr: 0.000001}
+  pretrain: {lr: 0.0003, epochs: 60, patience: 12}
+  finetune: {lr: 0.0001, epochs: 100, patience: 20}
+  max_negatives_per_positive_image: 3
+  rotation_deg: 5
+  translate: 0.03
+  scale_delta: 0.05
+  brightness: 0.1
+  contrast: 0.1
+evaluation:
+  match_iou: 0.5
+  operating_score: 0.5
+  froc_fp_per_image: [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0]
+  selection: [froc_mean, ap50, map_50_95]
+  size_edges_px: [16, 32]

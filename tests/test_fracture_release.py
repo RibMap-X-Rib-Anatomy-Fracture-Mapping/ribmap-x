@@ -1,0 +1,261 @@
+"""FRAC-03 intake. All files here are made in temporary directories."""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+from pydicom.dataset import FileDataset, FileMetaDataset
+from pydicom.uid import (
+    ExplicitVRLittleEndian,
+    SecondaryCaptureImageStorage,
+    generate_uid,
+)
+
+from ribmapx.detection import release as r
+from ribmapx.detection.data import FractureDataset
+from ribmapx.detection.pipeline import run_pipeline
+from ribmapx.detection.trainer import save_json
+
+
+@pytest.mark.parametrize("condition", ["F0", "F1"])
+def test_current_gate_blocks_before_data(tmp_path: Path, condition: str) -> None:
+    with pytest.raises(ValueError, match="BLOCKED"):
+        run_pipeline(condition, 1, bundle=tmp_path / "missing", runs=tmp_path)
+    with pytest.raises(ValueError, match="Synthetic"):
+        run_pipeline(condition, 1, bundle=tmp_path, smoke="offline", runs=tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+def test_independent_gates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    doc = r.read_json(r.APPROVAL)
+    monkeypatch.setattr(r, "APPROVAL", tmp_path / "permission.json")
+    monkeypatch.setattr(r, "PROTOCOL", tmp_path / "test.md")
+    r.PROTOCOL.write_text("## fixture — DET-F0\n## fixture — DET-F1", encoding="utf-8")
+    doc.update(
+        protocol_amendment="fixture",
+        protocol_sha256=r.file_sha(r.PROTOCOL),
+        config_sha256=r.CONFIG_SHA,
+    )
+    doc["real"].update(
+        status="APPROVED",
+        reviewed_release_sha256="e" * 64,
+        reader_review_complete=True,
+        overlap_cleared=True,
+        dua_verified=True,
+    )
+    save_json(r.APPROVAL, doc)
+    assert r.approval("F0") == doc
+    with pytest.raises(ValueError, match="DET-F1"):
+        r.approval("F1")
+    doc["drr"].update(
+        status="APPROVED",
+        reviewed_release_sha256="d" * 64,
+        threshold_mm=0.1,
+        independent_review_complete=True,
+    )
+    save_json(r.APPROVAL, doc)
+    assert r.approval("F1") == doc
+    doc["real"]["dua_verified"] = False
+    save_json(r.APPROVAL, doc)
+    with pytest.raises(ValueError, match="DET-F0"):
+        r.approval("F1")
+
+
+def dicom(path: Path, i: int) -> None:
+    meta = FileMetaDataset()
+    meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    meta.MediaStorageSOPClassUID = SecondaryCaptureImageStorage
+    meta.MediaStorageSOPInstanceUID = generate_uid()
+    ds = FileDataset(None, {}, file_meta=meta, preamble=bytes(128))
+    ds.SOPClassUID = meta.MediaStorageSOPClassUID
+    ds.SOPInstanceUID = meta.MediaStorageSOPInstanceUID
+    ds.Rows, ds.Columns = 512, 640
+    ds.PhotometricInterpretation = "MONOCHROME1"
+    ds.SamplesPerPixel = 1
+    ds.PixelRepresentation = 0
+    ds.BitsAllocated = ds.BitsStored = 16
+    ds.HighBit = 15
+    ds.PixelData = (np.arange(512 * 640, dtype=np.uint16) + i).tobytes()
+    ds.save_as(path, enforce_file_format=True)
+
+
+@pytest.fixture
+def real(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    parts = {"train": ["a", "b", "e"], "val": ["c", "d"], "test": ["reserved"]}
+    labels = {}
+    for key in "abcde":
+        pos = key in "ac"
+        labels[key] = {
+            "image_id": key,
+            "label_group": "positive_consensus" if pos else "consensus_no_finding",
+            "iou_components": [{"component_id": k} for k in ("A", "B")] if pos else [],
+            "source_split": "train",
+            "malformed_rows": [],
+        }
+    digest = r.canonical_digest(parts)
+    save_json(
+        tmp_path / "split.json",
+        {
+            "seed": 42,
+            "version": "frac01_v1",
+            "partitions": parts,
+            "partitions_sha256": digest,
+            "official_test": {"image_ids": ["official"]},
+        },
+    )
+    save_json(tmp_path / "labels.json", {"images": labels})
+    monkeypatch.setattr(r, "PARTITIONS", digest)
+    monkeypatch.setattr(r, "SPLIT_FILE", r.file_sha(tmp_path / "split.json"))
+    monkeypatch.setattr(r, "LABELS_FILE", r.file_sha(tmp_path / "labels.json"))
+    path = tmp_path / "template.json"
+    r.review_template(tmp_path, path)
+    doc = r.read_json(path)
+    doc["review_ref"] = "fixture"
+    assert set(doc["images"]) == set("abcde")
+    doc["images"]["e"]["image_status"] = "withheld"
+    for i, key in enumerate("abcd"):
+        row = doc["images"][key]
+        file = tmp_path / f"{key}.dcm"
+        dicom(file, i)
+        row.update(
+            image_relpath=file.name, image_sha256=r.file_sha(file), shape_hw=[512, 640]
+        )
+        if key in "ac":
+            row.update(
+                image_status="positive_with_ignore",
+                boxes=[{"component_id": "A", "bbox_xyxy": [2, 3, 9, 10]}],
+                ignore_boxes=[{"component_id": "B", "bbox_xyxy": [5, 12, 31, 20]}],
+            )
+        else:
+            row.update(image_status="confirmed_negative")
+    return doc
+
+
+def load(tmp_path: Path, doc: dict) -> r.Cohort:
+    path = tmp_path / "release.json"
+    save_json(path, doc)
+    return r.load_real(tmp_path, path, tmp_path, r.file_sha(path))
+
+
+def test_native_dicom_review_intake(real: dict, tmp_path: Path) -> None:
+    cohort = load(tmp_path, real)
+    ds = FractureDataset(cohort.samples["val"], "val", r.load_config())
+    assert len(ds) == 2 and cohort.provenance["withheld"] == 1
+    assert ds.pixels(0)[0, 0] > ds.pixels(0)[0, 1]
+    _, target, _ = ds[0]
+    # The resize rounds 1638.4 rows to 1638 before adding 205 px of padding.
+    np.testing.assert_allclose(
+        target["boxes"], [[6.4, 205 + 3 * 1638 / 512, 28.8, 205 + 10 * 1638 / 512]]
+    )
+    assert target["ignore_boxes"].shape == (1, 4)
+    assert ds[1][1]["boxes"].shape == (0, 4)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("image_status", "unreviewed"),
+        ("image_relpath", "a.png"),
+        ("split", "test"),
+        ("ignore_boxes", []),
+        ("image_sha256", "0" * 64),
+        ("image_relpath", "../a.dcm"),
+        ("shape_hw", [384, 384]),
+        ("boxes", []),
+        ("boxes", [{"component_id": "A", "bbox_xyxy": [5, 2, 3, 8]}]),
+    ],
+)
+def test_reject_real_drift(real: dict, tmp_path: Path, key: str, value: object) -> None:
+    real["images"]["a"][key] = value
+    with pytest.raises(ValueError):
+        load(tmp_path, real)
+
+
+def test_reject_extra_image_or_wrong_roster(real: dict, tmp_path: Path) -> None:
+    real["images"]["reserved"] = {}
+    with pytest.raises(ValueError, match="development"):
+        load(tmp_path, real)
+    (tmp_path / "labels.json").write_text("{}")
+    with pytest.raises(ValueError, match="SHA-256"):
+        load(tmp_path, real)
+
+
+def test_reviewed_v2_official_split_and_mask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    split = r.read_json(r.ROOT / "configs/splits/ribseg_ct_v1.json")
+    s1 = {"sha256": r.S1, "ct_split_sha256": split["sha256"], "samples": []}
+    monkeypatch.setattr(r, "validate_drr_manifest", lambda *args, **kwargs: None)
+    release = {
+        "schema_version": 2,
+        "class_names": ["rib_fracture"],
+        "bbox_format": r.BOX_FORMAT,
+        "partitions": {"train": [], "val": []},
+        "provenance": {
+            "s1_sha256": r.S1,
+            "camera_sha256": r.CAMERA,
+            "core_partitions_sha256": r.CT_CORE,
+            "s1_ct_split_sha256": split["sha256"],
+            "ct_split_sha256": split["sha256"],
+            "threshold_mm": 0.1,
+            "frac01_sha256": "1" * 64,
+            "verified_by": "fixture",
+            "verification_ref": "fixture.json#sha256=" + "a" * 64,
+        },
+    }
+    for i, cid in enumerate(("RibFrac1", "RibFrac421", "RibFrac422")):
+        official = r.official_split(cid)
+        path = tmp_path / f"{i}.png"
+        Image.fromarray(np.arange(512 * 512, dtype=np.uint16) + i).save(path)
+        mask = tmp_path / f"{i}.npz"
+        mask.write_bytes(bytes([i]))
+        base = {
+            "ct_id": cid,
+            "sample_id": str(i),
+            "image_relpath": path.name,
+            "image_sha256": r.file_sha(path),
+            "mask_relpath": mask.name,
+            "mask_sha256": r.file_sha(mask),
+            "shape_hw": [512, 512],
+        }
+        s1["samples"].append(
+            {**base, "qa_status": "valid", "view_id": "pa_00", "split": "train"}
+        )
+        release["partitions"][official].append(
+            {
+                **base,
+                "official_split": official,
+                "s1_split": "train",
+                "ignore_boxes": [],
+                "image_status": "positive_clean" if i != 2 else "confirmed_negative",
+                "boxes": [
+                    {"instance_id": 1, "label_code": -1, "bbox_xyxy": [1, 2, 3, 4]}
+                ]
+                if i != 2
+                else [],
+            }
+        )
+    save_json(tmp_path / "drr_manifest.json", s1)
+
+    def read() -> r.Cohort:
+        doc = tmp_path / "detector.json"
+        save_json(doc, {**release, "sha256": r.canonical_digest(release)})
+        return r.load_drr(
+            doc,
+            tmp_path,
+            {"reviewed_release_sha256": r.file_sha(doc), "threshold_mm": 0.1},
+        )
+
+    assert len(read().samples["val"]) == 2
+    val = release["partitions"]["val"]
+    val[0]["official_split"] = "train"
+    with pytest.raises(ValueError, match="misplaced"):
+        read()
+    val[0]["official_split"] = "val"
+    mask.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="SHA-256"):
+        read()
+    release["partitions"]["val"] = []
+    with pytest.raises(ValueError, match="positive"):
+        read()
