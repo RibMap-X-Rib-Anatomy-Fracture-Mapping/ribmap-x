@@ -1,0 +1,18 @@
+{
+  "protocol_amendment": null,
+  "protocol_sha256": null,
+  "config_sha256": null,
+  "real": {
+    "status": "BLOCKED",
+    "reviewed_release_sha256": null,
+    "dua_verified": false,
+    "overlap_cleared": false,
+    "reader_review_complete": false
+  },
+  "drr": {
+    "status": "BLOCKED",
+    "reviewed_release_sha256": null,
+    "threshold_mm": null,
+    "independent_review_complete": false
+  }
+}

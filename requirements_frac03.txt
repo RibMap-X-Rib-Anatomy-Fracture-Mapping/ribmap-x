@@ -1,0 +1,10 @@
+# Python 3.12. Install the matching PyTorch CUDA wheels first on UIT-HPC.
+torch==2.5.1
+torchvision==0.20.1
+numpy==1.26.4
+opencv-python-headless==4.10.0.84
+pydicom==3.0.2
+PyYAML==6.0.5
+nibabel==5.4.2
+Pillow==13.0.0
+scipy==1.17.1

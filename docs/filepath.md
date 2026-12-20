@@ -224,3 +224,18 @@ holdout result is claimed.** See the handoff before running production.
 - `src/ribmapx/drr/fracture_inputs.py`, `fracture_projection.py`, `fracture_overlay.py`: verified S1 sources, exact per-instance projection and reviewer visualization.
 - `tests/test_frac02_inputs.py`, `test_fracture_projection.py`, `test_fracture_drr_pipeline.py`, `test_fracture_overlay.py`: intake, geometry, review/export and overlay coverage.
 - [FRAC-02 handoff](frac_task2_handoff.md): portable artifact contract, known pilot hashes and separate clinical review/release gates.
+
+## FRAC-03 — Independent one-class fracture detector
+
+| Path | Role |
+| --- | --- |
+| [Design](frac03_design.md), [handoff](frac_task3_handoff.md) | Evidence, decision, approval boundaries and UIT-HPC commands. |
+| `configs/detection/frac03.yaml`, `approval.json` | Shared seed-42 detector recipe and separate, currently blocked F0/F1 approvals. |
+| `src/ribmapx/detection/release.py` | `approval`, `review_template`, `load_real`, `load_drr` and pinned release validation. |
+| `src/ribmapx/detection/data.py` | `Sample`, `FractureDataset`, `prepare`, `restore`, `EpochSampler`, `make_loader` and synthetic fixtures. |
+| `src/ribmapx/detection/model.py` | `FractureDetector`, COCO digest check, multi-scale RPN and ignore handling before background sampling in both stages. |
+| `src/ribmapx/evaluation/fracture.py` | `evaluate_detections` on original pixel boxes, AP, FROC, FP/image and size-stratified recall. |
+| `src/ribmapx/detection/trainer.py`, `pipeline.py` | `train_epoch`, `validate`, `fit`, `load_state`, `run_pipeline` and best-only F1 transfer. |
+| `requirements_frac03.txt`, `scripts/run_hpc_fracture.sh`, `scripts/train_fracture.py` | Detector dependencies, Slurm smoke by default, gated production and epoch resume. |
+| `scripts/audit_fracture_anchors.py`, `scripts/compare_fracture.py` | Synthetic anchor geometry and paired validation summaries. |
+| `tests/test_fracture_{detector,metrics,release,training}.py` | Offline model, geometry, label intake, metrics, stage and comparison tests. |
