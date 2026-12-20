@@ -122,7 +122,7 @@ class Cohort:
     provenance: dict
 
 
-def _path(root: Path, name: str, digest: str) -> Path:
+def release_path(root: Path, name: str) -> Path:
     name = name.replace("\\", "/")
     rel = Path(name)
     require(
@@ -130,8 +130,14 @@ def _path(root: Path, name: str, digest: str) -> Path:
         "Unsafe path",
     )
     path = (root / rel).resolve()
+    require(path.is_relative_to(root.resolve()), "External file")
+    return path
+
+
+def _path(root: Path, name: str, digest: str) -> Path:
+    path = release_path(root, name)
     require(
-        path.is_relative_to(root.resolve()) and path.is_file(),
+        path.is_file(),
         "Missing or external file",
     )
     require(
@@ -257,7 +263,10 @@ def review_template(bundle: Path, output: Path) -> None:
         )
 
 
-def load_real(bundle: Path, release: Path, root: Path, expected: str) -> Cohort:
+def reviewed_real_rows(
+    bundle: Path, release: Path, expected: str
+) -> tuple[dict[str, list[tuple[str, dict]]], int]:
+    """Validate the signed-off roster before resolving or fetching image files."""
     parts, labels = _roster(bundle)
     doc = read_json(release, expected)
     require(
@@ -275,7 +284,7 @@ def load_real(bundle: Path, release: Path, root: Path, expected: str) -> Cohort:
         set(reviews) == set(parts["train"] + parts["val"]),
         "Missing or non-development image",
     )
-    samples = {sp: [] for sp in SPLITS}
+    rows: dict[str, list[tuple[str, dict]]] = {sp: [] for sp in SPLITS}
     for sp in SPLITS:
         for key in parts[sp]:
             label, row = labels[key], reviews[key]
@@ -307,9 +316,17 @@ def load_real(bundle: Path, release: Path, root: Path, expected: str) -> Cohort:
                     and row["image_status"] == "confirmed_negative",
                     "Unreviewed negative",
                 )
-            samples[sp].append(_sample(root, row, drr=False))
+            rows[sp].append((key, row))
+    return rows, len(reviews) - sum(map(len, rows.values()))
+
+
+def load_real(bundle: Path, release: Path, root: Path, expected: str) -> Cohort:
+    rows, withheld = reviewed_real_rows(bundle, release, expected)
     return _cohort(
-        samples,
+        {
+            sp: [_sample(root, row, drr=False) for _, row in part]
+            for sp, part in rows.items()
+        },
         {
             "source": "VinDr-CXR",
             "split_sha256": PARTITIONS,
@@ -317,7 +334,7 @@ def load_real(bundle: Path, release: Path, root: Path, expected: str) -> Cohort:
             "labels_sha256": LABELS_FILE,
             "release_sha256": expected,
             "grouping": "image_id_only_patient_identity_unavailable",
-            "withheld": len(reviews) - sum(map(len, samples.values())),
+            "withheld": withheld,
         },
     )
 

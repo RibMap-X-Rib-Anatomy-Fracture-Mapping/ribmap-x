@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from ribmapx.detection.model import coco_weights
+from ribmapx.detection.physionet import stage_physionet
 from ribmapx.detection.pipeline import run_pipeline
 from ribmapx.detection.release import ROOT, approval, load_config, review_template
 
@@ -43,6 +45,11 @@ def main() -> None:
     )
     actions.add_argument("--cache-weights", action="store_true")
     actions.add_argument("--review-template", action="store_true")
+    actions.add_argument(
+        "--stage-physionet",
+        action="store_true",
+        help="Train using DICOMs staged on the Slurm node",
+    )
     args = parser.parse_args()
     try:
         if args.check_gate:
@@ -62,20 +69,40 @@ def main() -> None:
                 args.bundle, ROOT / "outputs/frac03/real_review_template.json"
             )
             return
-        summary = run_pipeline(
-            args.condition,
-            args.sequence,
-            device=args.device,
-            workers=args.workers,
-            resume=args.resume,
-            end_epoch=args.end_epoch,
-            smoke="offline" if args.smoke_test else "full" if args.full_smoke else None,
-            bundle=args.bundle,
-            real_release=args.real_release,
-            real_root=args.real_root,
-            drr_release=args.drr_release,
-            drr_root=args.drr_root,
-        )
+        root = nullcontext(args.real_root)
+        if args.stage_physionet:
+            if not args.bundle or not args.real_release or args.real_root:
+                parser.error("--stage-physionet requires --bundle and --real-release")
+            if args.condition == "F1" and (
+                not args.drr_root
+                or not (args.drr_root / "drr_manifest.json").is_file()
+                or not args.drr_release
+                or not args.drr_release.is_file()
+            ):
+                parser.error(
+                    "F1 requires DRR_ROOT with its manifest and a reviewed DRR release"
+                )
+            load_config()
+            root = stage_physionet(args.condition, args.bundle, args.real_release)
+        with root as real_root:
+            summary = run_pipeline(
+                args.condition,
+                args.sequence,
+                device=args.device,
+                workers=args.workers,
+                resume=args.resume,
+                end_epoch=args.end_epoch,
+                smoke="offline"
+                if args.smoke_test
+                else "full"
+                if args.full_smoke
+                else None,
+                bundle=args.bundle,
+                real_release=args.real_release,
+                real_root=real_root,
+                drr_release=args.drr_release,
+                drr_root=args.drr_root,
+            )
         print(json.dumps(summary, indent=2))
     except (ValueError, FileExistsError) as exc:
         parser.error(str(exc))

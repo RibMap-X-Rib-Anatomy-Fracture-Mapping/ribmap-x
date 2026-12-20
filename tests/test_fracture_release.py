@@ -1,6 +1,8 @@
 """FRAC-03 intake. All files here are made in temporary directories."""
 
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -12,6 +14,7 @@ from pydicom.uid import (
     generate_uid,
 )
 
+from ribmapx.detection import physionet
 from ribmapx.detection import release as r
 from ribmapx.detection.data import FractureDataset
 from ribmapx.detection.pipeline import run_pipeline
@@ -179,6 +182,79 @@ def test_reject_extra_image_or_wrong_roster(real: dict, tmp_path: Path) -> None:
     (tmp_path / "labels.json").write_text("{}")
     with pytest.raises(ValueError, match="SHA-256"):
         load(tmp_path, real)
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_stage_physionet_verifies_and_cleans(
+    real: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, corrupt: bool
+) -> None:
+    split_path = tmp_path / "split.json"
+    labels_path = tmp_path / "labels.json"
+    split = r.read_json(split_path)
+    parts = split["partitions"]
+    for partition in ("train", "val"):
+        parts[partition] = [key * 32 for key in parts[partition]]
+    split["partitions_sha256"] = r.canonical_digest(parts)
+    real["partitions_sha256"] = split["partitions_sha256"]
+    labels = r.read_json(labels_path)
+    labels["images"] = {key * 32: row for key, row in labels["images"].items()}
+    real["images"] = {key * 32: row for key, row in real["images"].items()}
+    for key, row in real["images"].items():
+        if row["image_status"] != "withheld":
+            row["image_relpath"] = f"train/{key}.dicom"
+    save_json(split_path, split)
+    save_json(labels_path, labels)
+    release = tmp_path / "release.json"
+    save_json(release, real)
+    monkeypatch.setattr(r, "PARTITIONS", split["partitions_sha256"])
+    monkeypatch.setattr(r, "SPLIT_FILE", r.file_sha(split_path))
+    monkeypatch.setattr(r, "LABELS_FILE", r.file_sha(labels_path))
+    monkeypatch.setattr(
+        physionet,
+        "approval",
+        lambda _: {"real": {"reviewed_release_sha256": r.file_sha(release)}},
+    )
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setenv("SLURM_JOB_ID", "123")
+    monkeypatch.setenv("SLURM_TMPDIR", str(scratch))
+    calls = []
+
+    def fake_download(slug: str, **options: object) -> None:
+        assert slug == "vindr-cxr" and options["version"] == "1.0.0"
+        assert options["source"] == "physionet"
+        assert options["base_url"] == "https://physionet.org"
+        assert options["show_progress"] is False
+        root = Path(options["output_dir"])
+        assert root.is_relative_to(scratch)
+        for remote, local in options["files"].items():
+            key = Path(remote).stem
+            assert remote == f"train/{key}.dicom"
+            calls.append(key)
+            out = root / local
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(
+                b"corrupt"
+                if corrupt and key[0] == "a"
+                else (tmp_path / f"{key[0]}.dcm").read_bytes()
+            )
+
+    monkeypatch.setitem(
+        sys.modules, "physionet", SimpleNamespace(download=fake_download)
+    )
+    if corrupt:
+        with (
+            pytest.raises(ValueError, match="SHA-256"),
+            physionet.stage_physionet("F0", tmp_path, release),
+        ):
+            pytest.fail("A corrupt transfer must prevent training")
+    else:
+        with physionet.stage_physionet("F0", tmp_path, release) as staged:
+            cohort = r.load_real(tmp_path, release, staged, r.file_sha(release))
+            assert cohort.provenance["counts"]["val"]["images"] == 2
+            assert cohort.provenance["withheld"] == 1
+    assert sorted(calls) == [key * 32 for key in "abcd"]
+    assert not list(scratch.iterdir())
 
 
 def test_reviewed_v2_official_split_and_mask(

@@ -13,7 +13,7 @@
 
 Đã triển khai một detector Faster R-CNN ResNet-50 FPN v2 độc lập với segmentation. Đọc [căn cứ lựa chọn, kiểm tra hình học và quy tắc đánh giá](frac03_design.md) trước khi sửa cấu hình. Có loader, kiểm tra release, augmentation, train, validation, chọn checkpoint, resume theo epoch, so sánh và job Slurm.
 
-Đã chạy dữ liệu tổng hợp ở 2048 trên CPU và kiểm tra AMP ở 128 trên CUDA. **Chưa chạy UIT-HPC, chưa có dữ liệu y khoa đã duyệt cho detector, chưa có kết quả F0/F1 thật, test, HF hay checkpoint phát hành.** Không dùng điểm synthetic làm bằng chứng. Chưa hiệu chuẩn confidence, gán số sườn hay xuất ONNX. Giao diện 512 của viewer chưa nhận trực tiếp checkpoint này.
+Đã chạy smoke 2048 trên CPU và UIT-HPC. Log job 470566 xác nhận cả hai giai đoạn F1 tổng hợp hoàn tất trên H200 MIG 2g.35gb. Dữ liệu detector y khoa, huấn luyện thật và checkpoint phát hành vẫn chờ phê duyệt. Chưa hiệu chuẩn confidence, gán số sườn hay xuất ONNX. Giao diện 512 của viewer chưa nhận trực tiếp checkpoint này.
 
 ## 2. Bất biến và điều kiện mở gate
 
@@ -29,6 +29,7 @@
 |---|---|
 | [frac03.yaml](../configs/detection/frac03.yaml), [approval.json](../configs/detection/approval.json) | Cấu hình duy nhất và trạng thái phê duyệt tách rời. |
 | [release.py](../src/ribmapx/detection/release.py) | `load_config()`, `approval(condition)`, `review_template(bundle, output)`, `load_real(bundle, release, root, expected)`, `load_drr(release, root, gate)`. |
+| [physionet.py](../src/ribmapx/detection/physionet.py) | `stage_physionet(condition, bundle, release)` tạo thư mục tạm riêng trên node Slurm và tải các DICOM đã duyệt. |
 | [data.py](../src/ribmapx/detection/data.py) | `FractureDataset(samples, split, config)`, `make_loader(dataset, workers=0)`, `prepare`, `restore`, `EpochSampler`. |
 | [model.py](../src/ribmapx/detection/model.py) | `FractureDetector(config, pretrained=True)`, `ReviewedRPN`, `ReviewedRoIHeads`, mask bỏ qua mẫu nền. |
 | [fracture.py](../src/ribmapx/evaluation/fracture.py) | `evaluate_detections(predictions, targets, evaluation)`. Mỗi target có boxes, ignore_boxes và size_px. |
@@ -120,6 +121,25 @@ Có thể đặt `END_EPOCH=N` để tạm dừng sau N epoch mỗi stage. Tiế
 "$PYTHON_BIN" scripts/compare_fracture.py experiments/runs/DET-F0-42-001 experiments/runs/DET-F1-42-001
 ```
 
+### Tải DICOM trên node Slurm
+
+`REAL_SOURCE=physionet` dùng [SDK chính thức của PhysioNet](https://physionet.org/news/post/physionet-python-package/). Cài SDK và đăng nhập một lần bằng tài khoản có quyền tải [VinDr-CXR v1.0.0](https://physionet.org/content/vindr-cxr/1.0.0/). Chạy các lệnh này trên login node với đúng `PYTHON_BIN` dùng trong job.
+
+```bash
+"$PYTHON_BIN" -m pip install 'physionet==0.11.0'
+"$PYTHON_BIN" -m physionet login --no-browser
+```
+
+Giữ `BUNDLE` và `REAL_RELEASE` theo mô tả ở trên. Sau khi gate cho phép F0, nộp như sau.
+
+```bash
+MODE=train REAL_SOURCE=physionet CONDITION=F0 SEQ=1 sbatch scripts/run_hpc_fracture.sh
+```
+
+Chế độ này chỉ tải những ID train/val có DICOM trong release đã duyệt. Các ảnh withheld được bỏ qua. Job tải vào thư mục riêng trong `SLURM_TMPDIR`, `TMPDIR` của node hoặc `/tmp` và từ chối scratch dưới `/datastore`. Job đối chiếu SHA-256 của từng DICOM với release và dọn ảnh khi thoát bình thường hoặc xử lý SIGTERM. Kill cưỡng bức có thể để lại dữ liệu cho hệ thống dọn scratch. Cần có đủ dung lượng tạm và node tính toán truy cập được PhysioNet. Khi resume, DICOM được tải lại nếu node không còn thư mục tạm. `REAL_SOURCE=disk` tiếp tục dùng `REAL_ROOT` nếu có ảnh gốc ở vị trí được cấp quyền. Với F1, giữ `DRR_ROOT` trỏ vào DRR S1 hiện có và đặt `DRR_RELEASE` như trước.
+
+Đã kiểm tra chữ ký SDK 0.11.0, cú pháp Bash, Ruff, 35 kiểm thử detector trên Torch 2.5.1+cpu và 355 kiểm thử toàn repo trên checkout sạch. Kiểm thử tải giả lập loại ảnh withheld và test, xác minh bytes và dọn ảnh sau thành công hoặc lỗi hash. Chưa tải DICOM thật trên UIT-HPC bằng cấu hình mới.
+
 ## 5. Bằng chứng kiểm tra và giới hạn
 
 Đã kiểm tra trên cây làm việc trước commit, Windows, Python 3.12.15, `PYTHONPATH=src`, `PYTHONUTF8=1`, `OMP_NUM_THREADS=2` cho pytest.
@@ -160,30 +180,34 @@ python scripts/compare_fracture.py experiments/runs/SMOKE-DET-F0-42-006 experime
 - [ ] Xác minh DUA, nguồn DICOM gốc, trùng ảnh và khả năng trùng bệnh nhân. Kiểm kê ghi nhận 72/88 phim có cụm cần đọc lại. Chỉ lập release huấn luyện từ train/val, duyệt tọa độ gốc, vùng ignore, âm tính và ca loại. Giữ kín test.
 - [ ] Với F1, khóa ngưỡng chiếu trên train, duyệt độc lập tính nhìn thấy của từng ổ và phát hành `detector.json` v2. Không dùng 29 ứng viên pilot làm nhãn mặc định.
 - [ ] Ghi quyết định cho từng điều kiện trong PR giao thức, cập nhật mã băm ở `approval.json` khi được duyệt. Kiểm tra gate trước khi chạy. F0 có thể chạy khi đủ điều kiện riêng dù F1 còn chờ.
-- [ ] Chạy smoke 2048 trên UIT-HPC trước. Lưu job ID, môi trường, VRAM, bước AMP và thời gian. Chỉ chạy F0/F1 đã duyệt theo mục 4. Kiểm tra hash, số ảnh và số GT thật ở từng stage.
+- [x] Kiểm tra log smoke 2048 trên UIT-HPC cho job 470566.
+- [ ] Chạy F0/F1 đã duyệt theo mục 4. Kiểm tra hash, số ảnh và số GT thật ở từng stage.
 - [ ] So sánh trên validation chung. Báo mAP, AP50, AP75, recall, precision, FROC, FP/ảnh và mẫu số. Giữ nguyên test cho đánh giá cuối theo giao thức đã duyệt.
 - [ ] Lưu URI và SHA-256 đầu ra được phép chia sẻ, bổ sung bàn giao theo mẫu, cập nhật registry và filepath, chạy lại pytest và Ruff trước khi hợp nhất.
 
 ## Cập nhật kiểm kê dữ liệu Task 1 đã tải
 
-Kiểm tra tại workspace `feat/fracture-det`, nền `c88572d00badf6be399148ac9a529cd0cbfff5ee`. Đã xác minh gói Task 1 mới tải và chuẩn bị danh sách lấy nguồn. **F0 và F1 vẫn trả mã 2 khi chạy `--check-gate`.** Kết nối TCP 22 từ máy phát triển đến UIT-HPC hết thời gian trong lần kiểm tra. Job chưa được nộp.
+Kiểm tra tại workspace `feat/fracture-det`, nền `c88572d00badf6be399148ac9a529cd0cbfff5ee`. Đã xác minh gói Task 1 và chuẩn bị danh sách lấy nguồn. **F0 và F1 trả mã 2 khi chạy `--check-gate`.** Lần kiểm kê này diễn ra trước smoke UIT-HPC.
 
 | Đầu vào | Kết quả tại workspace | Phần còn thiếu |
 |---|---|---|
-| `BUNDLE` cho F0 và F1 | `outputs/frac01_v1/labels.json` đã tái tạo bằng `scripts/frac01/prepare_labels.py`. CSV `test_384.csv` lấy từ `test_bbox_384.csv` trong ZIP đã đối chiếu SHA. Bốn CSV khớp đầu vào lịch sử. | Cần `outputs/frac01_v1/split.json` đúng SHA `6b71ccf634e51fcf49a891cbac0dcfabd675575390e3295f1542adbe9f5d6947`. Hai file này là đầu vào trực tiếp của loader. |
+| `BUNDLE` cho F0 và F1 | `outputs/frac01_v1/labels.json` và `split.json` đều đã tái tạo đúng SHA. Xem bằng chứng bên dưới. | Chuyển hai JSON qua nơi lưu trữ được cấp quyền trước khi chạy. |
 | `REAL_ROOT` dùng chung | Gói ảnh `k384-001.zip` có 18.000 PNG và 2 CSV. SHA `c2b6dc619588d67efef106ba96532b8e74e51a8b73e2d32060138f9b359dca3e` trùng tên `k384.zip` trong hồ sơ. Workspace có 0 tệp `.dcm`/`.dicom` dưới `data/` và `outputs/`. | DICOM VinDr-CXR gốc cho các phim train/val được giữ. Gói hiện tại còn thiếu `annotations_train.csv` tọa độ gốc để đối chiếu nhãn khi duyệt. Lấy ảnh và CSV qua quyền truy cập [PhysioNet VinDr-CXR](https://physionet.org/content/vindr-cxr/1.0.0/). |
 | `REAL_RELEASE` cho F0 và F1 | Có nhãn kiểm kê và danh sách ứng viên theo split. | JSON release do nhóm duyệt trên DICOM gốc, có box xác nhận, ignore, âm tính xác nhận và các ca loại. Nhóm cần đối chiếu quyền sử dụng, chồng lấn và duyệt bản sửa protocol cho F0. |
 | `DRR_ROOT` cho F1 | `data/s1_task2_handoff/data/processed/drr_pa_v1/`. Manifest và cả 1.294 tệp được tham chiếu khớp SHA. Có 646 ảnh QA-valid, gồm 489 ảnh PA khớp cohort RibFrac train/val. | Dùng thư mục DRR đã giải nén trên HPC. Đường dẫn từng dùng được ghi trong [báo cáo S1](s1_drr_hpc_run_report.json). SHA của gói `data/drr_pa_v1.tar.gz` khớp mục 4. |
 | `DRR_RELEASE` cho F1 | Gói Task 1 có 500 mask gãy 3D, 500 header 352 byte và mask RibSeg. Cả 489 mask giải phẫu tương ứng khớp SHA trong S1. | Chưa thấy `detector.json` v2 có BBox gãy 2D đã duyệt. Nếu nhóm chưa có release, FRAC-02 còn cần `RibFracN-image.nii.gz` đầy đủ khớp hash nguồn S1, khóa ngưỡng trên train, chiếu và đọc QA. Khi đã có release, job F1 đọc ảnh DRR, mask nguồn và JSON; CT voxel chỉ phục vụ khâu sản xuất release. |
 | Phê duyệt trong repo | [approval.json](../configs/detection/approval.json) đang khóa cả hai. COCO_V1 đã được xác minh SHA trong cache phát triển. | Bản sửa giao thức ghi quyết định theo từng điều kiện, mã băm của release và dữ liệu đã được stage dưới vùng được phép trên HPC. Kiểm tra môi trường và chạy smoke 2048 trên GPU của trường. |
 
-**Phiên bản của gói Drive.** `FRAC-01-v1-local.zip` có SHA `17e39fd521eb7ebb6d07e4ddec6318df4e23b993ba26e08fde821ff0bb840c6b` và chứa đủ bốn manifest của snapshot trước vòng review. SHA thành viên `split.json` là `afc002b2c111d02ac4ceb4fc75e721a3ec6c5b31ea500e1bb6a6f390e72ccc9f`. Hash thành viên các tập vẫn là `a823cbf0ab8969947957e88a22b9dae1a977018fd32b81318e27c096badc7af8`. Sau review, PR #17 bổ sung provenance và cập nhật cờ overlap. Loader hiện hành từ chối snapshot cũ với `File SHA-256 mismatch`. Cần lấy split sau review hoặc chạy lại chuỗi FRAC-01 với đúng các báo cáo và CSV đã pin. Các lần dựng lại split và CT geometry từ dữ liệu hiện có chưa khớp byte với bản handoff. Bản geometry kiểm tra lại 500 header vẫn cho sai lệch affine tối đa 0 mm. `ct_geometry.json` và `validation.json` chính thức phục vụ đối chiếu, còn loader F0 chỉ đọc split và labels. Giữ test ngoài việc lấy ảnh cho train/val.
+**Phiên bản của gói Drive.** `FRAC-01-v1-local.zip` có SHA `17e39fd521eb7ebb6d07e4ddec6318df4e23b993ba26e08fde821ff0bb840c6b` và chứa bốn manifest trước vòng review. SHA thành viên `split.json` cũ là `afc002b2c111d02ac4ceb4fc75e721a3ec6c5b31ea500e1bb6a6f390e72ccc9f`. Hash thành viên các tập là `a823cbf0ab8969947957e88a22b9dae1a977018fd32b81318e27c096badc7af8`. Sau review, PR #17 bổ sung provenance và cập nhật cờ overlap. Loader kiểm tra đúng byte của bản sau review đã khôi phục. Bản đối chiếu lại 500 header cho sai lệch affine tối đa 0 mm. `ct_geometry.json` và `validation.json` chính thức phục vụ đối chiếu, còn loader F0 chỉ đọc split và labels. Giữ test ngoài việc lấy ảnh cho train/val.
 
 | Tệp đã chuẩn bị ngoài Git | Phạm vi | SHA-256 |
 |---|---|---|
+| `outputs/frac01_v1/split.json` | Bản hiện hành, khôi phục từ các đầu vào kể dưới đây | `6b71ccf634e51fcf49a891cbac0dcfabd675575390e3295f1542adbe9f5d6947` |
 | `outputs/frac01_v1/labels.json` | Bản khớp byte với FRAC-01 hiện hành | `2ddbe80684328fdb7d6e8fc56795281109f217ee0f2a3b0547eb7776e6086a33` |
 | `data/frac03_staging/vindr_cxr_development_inventory.csv` | Danh sách lấy DICOM riêng tư. 10.248 train + 2.196 val. 62 + 13 phim có ứng viên, 50 + 10 phim có cụm chưa được hỗ trợ. | `fbef23702202e0a9f70772b4c017e44d0d94f4daa2d0d0ec9489e806432f5e06` |
 | `data/frac03_staging/ribfrac_pa_source_inventory.csv` | 420 train + 69 val theo official split, có tên NIfTI và hash CT/RibSeg S1 mong đợi | `e84f82406246d4664ee4535745c4dcde1d21aa03252ad91c18d7ce8ccdaee729` |
+
+**Kết quả sau khi mở thư mục Drive của nhóm.** Đã lấy các CSV gốc, `k384_overlap.json` và `feasibility_report.json` ở khu vực hạn chế, đối chiếu mã băm nguồn trong inventory. Chạy lại `reader_review.build_reader_review`, `reconcile.reconcile` và `freeze_split.build_manifest` trên các đầu vào đó với ảnh 384 và CSV train_384 đã có. Hai digest trung gian lẫn digest của `split.json` khớp bản khóa sau review. Đã kiểm tra ingress bằng `--review-template`; kết quả là `outputs/frac03/real_review_template.json` cho 12.444 phim train/val, SHA `e039aef33663fc2205e4bc86e30a60ecfefdc3ffc7921f8529654e21ea555275`. Đây là hàng chờ với các dòng `unreviewed`. Bộ Drive Fracture chưa có release nhãn thật hay `detector.json` đã duyệt trong các thư mục đã kiểm tra.
 
 **Điều kiện nộp.** Sau khi các release đã được duyệt và đặt đúng chỗ, chạy `--check-gate`, đối chiếu dữ liệu bằng `load_real` và thêm `load_drr` cho F1. Nếu smoke 2048 trên UIT-HPC chạy qua, nộp job `MODE=train` theo mục 4. F0 dùng được trước khi DRR được phát hành.
 
@@ -211,3 +235,14 @@ if condition == "F1":
     print("DRR", drr.provenance["counts"])
 PY
 ```
+
+## Xác minh smoke 2048 trên UIT-HPC
+
+Đã đọc log job **470566**, run **`SMOKE-DET-F1-42-001`** ngày 2026-12-20. Chương trình báo `completed`. Log ghi nhận NVIDIA H200 MIG **2g.35gb**, Python 3.12.16, Torch 2.5.1+cu121 và TorchVision 0.20.1+cu121 trên commit `c13f2c164a59f0d06a1f83b5ca6af80981dc96d6`. Đã đối chiếu SHA cấu hình và SHA mã của 15 tệp với cây Git.
+
+| Giai đoạn | Epoch | Cập nhật optimizer | Giây | VRAM đỉnh PyTorch cấp phát |
+|---|---:|---:|---:|---:|
+| Pretrain tổng hợp | 1 | 1 | 8,945 | 4,050 GiB |
+| Fine-tune tổng hợp | 1 | 1 | 4,329 | 4,053 GiB |
+
+Log stderr chỉ có hai dòng tiến độ epoch. Log stdout ghi SHA của cả best và last ở mỗi giai đoạn. Chưa có tệp checkpoint hoặc báo cáo `sacct` của job này trong bản tải về để đối chiếu độc lập. Nguồn `logs/frac03-470566.out` có SHA-256 `e40364bd1152360a4339e5d236989fa3faa7271df1003bc29518c73385fe6498`. Tệp `logs/frac03-470566.err` có SHA-256 `2627b1b0835d399bb37e1e346fec18c27bb456d1e07067625dbbbd8fa49087e0`. Các điểm validation thuộc ảnh tổng hợp. Giữ GPU này làm cấu hình HPC ban đầu khi dữ liệu thật được duyệt vì smoke đã chạy đủ hai giai đoạn ở 2048.

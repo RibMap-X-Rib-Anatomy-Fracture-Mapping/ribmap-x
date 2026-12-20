@@ -29,8 +29,12 @@ case "${MODE:-smoke}" in
     train)
         "$python_bin" scripts/train_fracture.py --condition "$condition" --check-gate
         args+=(--bundle "${BUNDLE:?FRAC-01 bundle required}"
-               --real-root "${REAL_ROOT:?Original DICOM directory required}"
                --real-release "${REAL_RELEASE:?Reviewed real JSON required}")
+        case "${REAL_SOURCE:-disk}" in
+            disk) args+=(--real-root "${REAL_ROOT:?Original DICOM directory required}") ;;
+            physionet) args+=(--stage-physionet) ;;
+            *) echo "REAL_SOURCE must be disk or physionet" >&2; exit 2 ;;
+        esac
         if [[ "$condition" == F1 ]]; then
             args+=(--drr-root "${DRR_ROOT:?S1 directory required}"
                    --drr-release "${DRR_RELEASE:?Reviewed detector.json required}")
