@@ -29,7 +29,7 @@
 |---|---|
 | [frac03.yaml](../configs/detection/frac03.yaml), [approval.json](../configs/detection/approval.json) | Cấu hình duy nhất và trạng thái phê duyệt tách rời. |
 | [release.py](../src/ribmapx/detection/release.py) | `load_config()`, `approval(condition)`, `review_template(bundle, output)`, `load_real(bundle, release, root, expected)`, `load_drr(release, root, gate)`. |
-| [real_staging.py](../src/ribmapx/detection/real_staging.py), [kaggle_source.py](../src/ribmapx/detection/kaggle_source.py) | `stage_training_data` và `stage_review_data` tải từng DICOM thuộc danh sách đã chọn vào scratch riêng trên node Slurm. |
+| [real_staging.py](../src/ribmapx/detection/real_staging.py), [kaggle_source.py](../src/ribmapx/detection/kaggle_source.py) | `stage_training_data` và `stage_review_data` đưa các DICOM được chọn vào scratch riêng trên node Slurm. Nguồn Kaggle dùng ZIP của cuộc thi theo mặc định. |
 | [data.py](../src/ribmapx/detection/data.py) | `FractureDataset(samples, split, config)`, `make_loader(dataset, workers=0)`, `prepare`, `restore`, `EpochSampler`. |
 | [model.py](../src/ribmapx/detection/model.py) | `FractureDetector(config, pretrained=True)`, `ReviewedRPN`, `ReviewedRoIHeads`, mask bỏ qua mẫu nền. |
 | [fracture.py](../src/ribmapx/evaluation/fracture.py) | `evaluate_detections(predictions, targets, evaluation)`. Mỗi target có boxes, ignore_boxes và size_px. |
@@ -295,7 +295,7 @@ Theo bố cục `vixray/ribmap-x-frac`, runner tự tìm `../data/fracture/frac0
 
 Đã xác minh runner với hai trường hợp giả lập Slurm, gồm tái sử dụng môi trường đủ gói và tạo môi trường có `ensurepip` khi Python cũ thiếu gói. Checkout sạch đạt 367 kiểm thử, Ruff và kiểm tra cú pháp Bash. Chưa chạy việc cài lại môi trường trên UIT-HPC.
 
-Cả hai job tải mỗi DICOM riêng theo ID từ release hoặc file quyết định, bỏ qua test và ca withheld. DICOM, phản hồi ZIP một ảnh và file tạm nằm trong scratch của node, bên ngoài `/datastore`. Job dọn thư mục này khi thoát bình thường hoặc xử lý SIGTERM. Chỉ release JSON, log và checkpoint dùng thư mục đầu ra trên datastore. Train so SHA từng ảnh với JSON. F1 thêm `DRR_RELEASE` và giữ `DRR_ROOT` trỏ tới S1 hiện có. Compute node cần mạng Kaggle, đủ scratch và thông tin đăng nhập. Chưa chạy tải xác thực trên UIT-HPC; đã kiểm tra SDK 2.2.5 và luồng nhận DICOM/ZIP, từ chối file sai, xuất release và dọn thư mục bằng dữ liệu giả lập. Đã qua 45 kiểm thử detector với Torch 2.5.1+cpu và 365 kiểm thử toàn repo trên checkout sạch. Ruff và cú pháp Bash đạt.
+Cả hai job lấy DICOM theo ID từ release hoặc file quyết định. DICOM, ZIP tải về và file tạm nằm trong scratch của node, bên ngoài `/datastore`. Job dọn thư mục này khi thoát bình thường hoặc xử lý SIGTERM. Chỉ release JSON, log và checkpoint dùng thư mục đầu ra trên datastore. Train so SHA từng ảnh với JSON. F1 thêm `DRR_RELEASE` và giữ `DRR_ROOT` trỏ tới S1 hiện có. Compute node cần mạng Kaggle, đủ scratch và thông tin đăng nhập.
 
 ### Quyết định dữ liệu thật đã chuẩn bị
 
@@ -310,3 +310,13 @@ Runner mới ghi riêng bước xác thực và tải DICOM đầu tiên. Sau �
 Nộp lại bằng `MODE=prepare REAL_SOURCE=kaggle bash scripts/run_hpc_fracture.sh`. Nếu cả bốn lượt báo lỗi mạng cùng hostname, kiểm tra egress từ compute node với quản trị UIT-HPC. Node cần truy cập cả Kaggle API và hostname trả file. Chỉ dùng proxy được trường cấp nếu cần. Nếu cấu hình node không cho kết nối Kaggle, có thể chuyển sang PhysioNet với tài khoản và kết nối phù hợp. Release phải được tạo bằng chính nguồn sẽ dùng lúc train để hash ảnh khớp.
 
 Đã chạy 33 kiểm thử intake và runner trong môi trường có Requests 2.34.2. Các ca giả lập xác nhận timeout phục hồi, 403 dừng ngay, 429 tôn trọng thời gian do máy chủ yêu cầu và 503 dừng đúng số lượt. Các log kiểm thử không chứa đường dẫn ảnh hoặc token. Checkout sạch chạy toàn suite đạt 367 kiểm thử, bỏ qua 4 ca mạng giả lập vì môi trường chung thiếu Requests. Ruff và cú pháp Bash đạt. Chưa chạy lại job với mạng của compute node.
+
+### Tải một ZIP vào scratch để giảm số lần gọi API Kaggle
+
+Log tiếp theo do người vận hành gửi đã qua xác thực và tải được ảnh đầu tiên, sau đó có nhiều `ConnectTimeout` tại `api.kaggle.com`. Scratch lúc ghi log còn 1.254 GiB. Kaggle liệt kê bộ dữ liệu gốc có dung lượng 205,96 GB. Cần chừa chỗ cho cả ZIP và DICOM được giải nén trong lúc chuẩn bị. [Nguồn dữ liệu Kaggle](https://www.kaggle.com/competitions/vinbigdata-chest-xray-abnormalities-detection/data).
+
+`download_kaggle(root, files)` giữ cùng đầu vào và dùng `KAGGLE_TRANSFER=archive` theo mặc định. Job dùng `competition_download_files` của SDK 2.2.5 với `unzip=False`, ghi dung lượng đã nhận mỗi 60 giây, và giữ cùng đường dẫn trong các lần thử lại để SDK có thể tiếp tục file dở khi máy chủ hỗ trợ. Sau khi tải xong, kiểm tra đủ mục ZIP train/val đã duyệt, kích thước ảnh, dung lượng scratch và CRC khi đọc từng mục. ZIP có thể chứa ảnh test và ca withheld dưới dạng nén. Job chỉ mở mục khớp roster và dọn ZIP sau giải nén. `KAGGLE_TRANSFER=files` chọn lại cách tải từng DICOM khi cần giảm dung lượng truyền. [SDK tải dữ liệu cuộc thi](https://github.com/Kaggle/kaggle-cli/blob/main/docs/competitions.md#kaggle-competitions-download).
+
+Lệnh `MODE=prepare REAL_SOURCE=kaggle bash scripts/run_hpc_fracture.sh` tự chọn cách tải ZIP. Đợi job trước kết thúc nếu job đó dùng cùng `REAL_RELEASE`. Khi ZIP tải xong, log báo `Kaggle extracted 8927/8927` nếu vẫn dùng đúng roster hiện tại. Sau đó đợi `prepare` ghi `real_reviewed.json` và mã SHA-256. Mỗi job mới trên scratch mới sẽ tải lại. Nếu tải ZIP vẫn báo `ConnectTimeout` đến hết số lần thử, gửi job ID và hostname trong log cho quản trị UIT-HPC để kiểm tra kết nối HTTPS đi ra từ compute node.
+
+Đã kiểm thử ZIP giả lập gồm ảnh được chọn, ảnh withheld, ảnh test và đường dẫn bất thường. Đã xác minh giữ file dở trong cùng thư mục khi thử lại, chỉ mở mục đã chọn, dọn ZIP và báo lỗi trước giải nén nếu thiếu ảnh. Checkout sạch đạt 373 kiểm thử với hai cảnh báo NumPy/NiBabel, gồm 35 kiểm thử intake và Slurm runner. Ruff và cú pháp Bash đạt. Chưa xác minh tải ZIP thật trên UIT-HPC.

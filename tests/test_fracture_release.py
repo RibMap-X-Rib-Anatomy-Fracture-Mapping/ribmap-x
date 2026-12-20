@@ -349,6 +349,71 @@ def test_kaggle_one_file_isolated(tmp_path: Path, archive_member: str | None) ->
     assert not list(tmp_path.glob("kaggle-*"))
 
 
+def test_kaggle_archive_retries_and_only_opens_selected_members(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    errors = pytest.importorskip("requests.exceptions")
+    monkeypatch.setattr(kaggle_source.time, "sleep", lambda _: None)
+    paths = []
+    opened = []
+    read_member = ZipFile.open
+
+    def track_member(archive, member, mode="r", *args, **kwargs):
+        if mode == "r":
+            opened.append(member.filename)
+        return read_member(archive, member, mode, *args, **kwargs)
+
+    def transfer(competition, path, *, force, quiet, unzip):
+        assert competition == COMPETITION
+        assert (force, quiet, unzip) == (False, True, False)
+        paths.append(Path(path))
+        assert paths[-1].parent == tmp_path
+        package = paths[-1] / f"{competition}.zip"
+        if len(paths) == 1:
+            package.write_bytes(b"partial transfer")
+            raise errors.ConnectTimeout("test timeout")
+        assert package.read_bytes() == b"partial transfer"
+        with ZipFile(package, "w") as archive:
+            archive.writestr("test/held_out.dicom", b"held out")
+            archive.writestr("train/withheld.dicom", b"withheld")
+            archive.writestr("../escape.dicom", b"unexpected")
+            archive.writestr("train/wanted.dicom", b"selected DICOM")
+
+    monkeypatch.setattr(ZipFile, "open", track_member)
+    log = StringIO()
+    kaggle_source._download_archive(
+        SimpleNamespace(competition_download_files=transfer),
+        tmp_path,
+        {"train/wanted.dicom": "images/wanted.dicom"},
+        log,
+    )
+    assert len(paths) == 2 and paths[0] == paths[1]
+    assert opened == ["train/wanted.dicom"]
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == [
+        "images",
+        "images/wanted.dicom",
+    ]
+    assert (tmp_path / "images/wanted.dicom").read_bytes() == b"selected DICOM"
+    assert "archive download: ConnectTimeout" in log.getvalue()
+    assert "Kaggle extracted 1/1" in log.getvalue()
+
+
+def test_kaggle_archive_missing_selected_member_is_rejected_before_extraction(
+    tmp_path: Path,
+) -> None:
+    package = tmp_path / "test.zip"
+    with ZipFile(package, "w") as archive:
+        archive.writestr("train/present.dicom", b"test")
+    with pytest.raises(ValueError, match="Kaggle ZIP is missing 1 selected DICOMs"):
+        kaggle_source._extract_selected(
+            package,
+            tmp_path,
+            {"train/present.dicom": "a.dicom", "train/absent.dicom": "b.dicom"},
+            StringIO(),
+        )
+    assert list(tmp_path.iterdir()) == [package]
+
+
 def test_kaggle_retries_connect_timeout_and_redacts_url(monkeypatch) -> None:
     requests = pytest.importorskip("requests")
     waits = []
