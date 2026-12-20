@@ -300,3 +300,13 @@ Cả hai job tải mỗi DICOM riêng theo ID từ release hoặc file quyết �
 ### Quyết định dữ liệu thật đã chuẩn bị
 
 Theo xác nhận duyệt bản nháp của người dùng, tạo `outputs/frac03/real_review_decisions.json` ngoài Git, SHA-256 `c97e21e752d46fbde9b90af6121c0558c13eeee463ed1f3caed62a0ba7924339`. Giữ BBox đại diện từ CSV gốc cho cụm có hỗ trợ đa người đọc, dùng hình bao các BBox thành viên làm vùng ignore đối với cụm chưa đủ đồng thuận trên phim có box dương. Giữ âm tính thuộc nhóm `consensus_no_finding`. Loại các trường hợp còn lại. Bộ quyết định có 24 phim dương và 7.327 phim âm train, 6 phim dương và 1.570 phim âm validation. Có 52 box dương, 28 vùng ignore và 3.517 phim withheld. Kiểm tra roster và quyết định đã qua bằng `reviewed_real_rows`. Chưa có mã băm DICOM. Job `prepare` dùng file quyết định để xác minh ảnh thực tế và xuất `real_reviewed.json`. Chuyển hai file bundle và file quyết định vào vùng hạn chế trên HPC.
+
+### Xử lý lỗi mạng Kaggle ở job 472228
+
+`logs/frac03-472228.err` có SHA-256 `33220c2aa11160ae0511b58fe5e0e31c6c555caf192e951e79d0847fa5bc295f`. Job sử dụng Python đã dựng trong `envs/frac03` và lọc được 8.927 phim. Log báo `ConnectTimeout` trước dòng tiến độ tải ảnh đầu tiên. Bản log cũ thiếu thông tin để xác định hết thời gian ở xác thực hay máy chủ lưu file.
+
+Runner mới ghi riêng bước xác thực và tải DICOM đầu tiên. Sau ảnh đầu, mỗi lượt có tối đa 2 luồng tải. Mỗi thao tác thử tối đa 4 lần khi gặp lỗi mạng tạm thời hoặc HTTP 408, 429, 500, 502, 503, 504, có khoảng chờ tăng dần và tôn trọng `Retry-After` đến 60 giây. Lỗi 401/403 và lỗi TLS kết thúc với chẩn đoán riêng. Log chỉ hiện giai đoạn, số lượt, loại lỗi và hostname, giữ kín ID ảnh và URL có chữ ký. DICOM vẫn dùng scratch node.
+
+Nộp lại bằng `MODE=prepare REAL_SOURCE=kaggle bash scripts/run_hpc_fracture.sh`. Nếu cả bốn lượt báo lỗi mạng cùng hostname, kiểm tra egress từ compute node với quản trị UIT-HPC. Node cần truy cập cả Kaggle API và hostname trả file. Chỉ dùng proxy được trường cấp nếu cần. Nếu cấu hình node không cho kết nối Kaggle, có thể chuyển sang PhysioNet với tài khoản và kết nối phù hợp. Release phải được tạo bằng chính nguồn sẽ dùng lúc train để hash ảnh khớp.
+
+Đã chạy 33 kiểm thử intake và runner trong môi trường có Requests 2.34.2. Các ca giả lập xác nhận timeout phục hồi, 403 dừng ngay, 429 tôn trọng thời gian do máy chủ yêu cầu và 503 dừng đúng số lượt. Các log kiểm thử không chứa đường dẫn ảnh hoặc token. Checkout sạch chạy toàn suite đạt 367 kiểm thử, bỏ qua 4 ca mạng giả lập vì môi trường chung thiếu Requests. Ruff và cú pháp Bash đạt. Chưa chạy lại job với mạng của compute node.

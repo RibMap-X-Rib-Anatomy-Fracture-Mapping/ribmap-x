@@ -1,6 +1,7 @@
 """FRAC-03 intake. All files here are made in temporary directories."""
 
 import sys
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from zipfile import ZipFile
@@ -15,7 +16,7 @@ from pydicom.uid import (
     generate_uid,
 )
 
-from ribmapx.detection import real_staging
+from ribmapx.detection import kaggle_source, real_staging
 from ribmapx.detection import release as r
 from ribmapx.detection.data import FractureDataset
 from ribmapx.detection.kaggle_source import COMPETITION, _fetch
@@ -346,6 +347,60 @@ def test_kaggle_one_file_isolated(tmp_path: Path, archive_member: str | None) ->
         _fetch(api, tmp_path, "train/x.dicom", "my/train/x.dcm")
         assert (tmp_path / "my/train/x.dcm").read_bytes() == b"fixture"
     assert not list(tmp_path.glob("kaggle-*"))
+
+
+def test_kaggle_retries_connect_timeout_and_redacts_url(monkeypatch) -> None:
+    requests = pytest.importorskip("requests")
+    waits = []
+    monkeypatch.setattr(kaggle_source.time, "sleep", waits.append)
+    log = StringIO()
+    request = requests.Request(
+        "GET", "https://storage.googleapis.com/private-study.dicom?signature=secret"
+    ).prepare()
+    calls = []
+
+    def flaky() -> None:
+        calls.append(True)
+        if len(calls) <= 2:
+            raise requests.exceptions.ConnectTimeout(
+                "private DICOM error", request=request
+            )
+
+    kaggle_source._with_retry(flaky, "DICOM download", log)
+    assert len(calls) == 3 and waits == [2, 5]
+    assert "storage.googleapis.com" in log.getvalue()
+    assert "private" not in log.getvalue() and "secret" not in log.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("code", "attempts", "waits"),
+    [(403, 1, []), (429, 4, [20, 20, 20]), (503, 4, [2, 5, 10])],
+)
+def test_kaggle_http_failure_policy(
+    monkeypatch, code: int, attempts: int, waits
+) -> None:
+    requests = pytest.importorskip("requests")
+    sleep = []
+    monkeypatch.setattr(kaggle_source.time, "sleep", sleep.append)
+    response = requests.Response()
+    response.status_code = code
+    response.url = "https://api.kaggle.com/v1/secret"
+    if code == 429:
+        response.headers["Retry-After"] = "20"
+    calls = []
+
+    def fail() -> None:
+        calls.append(True)
+        raise requests.HTTPError("Hidden token", response=response)
+
+    log = StringIO()
+    with pytest.raises(
+        ValueError, match=rf"authentication: HTTP {code}.*api.kaggle.com"
+    ) as error:
+        kaggle_source._with_retry(fail, "authentication", log)
+    assert len(calls) == attempts and sleep == waits
+    assert "secret" not in str(error.value) + log.getvalue()
+    assert "Hidden token" not in str(error.value) + log.getvalue()
 
 
 def test_reviewed_v2_official_split_and_mask(
