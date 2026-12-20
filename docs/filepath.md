@@ -238,5 +238,6 @@ holdout result is claimed.** See the handoff before running production.
 | `src/ribmapx/evaluation/fracture.py` | `evaluate_detections` on original pixel boxes, AP, FROC, FP/image and size-stratified recall. |
 | `src/ribmapx/detection/trainer.py`, `pipeline.py` | `train_epoch`, `validate`, `fit`, `load_state`, `run_pipeline` and best-only F1 transfer. |
 | `requirements_frac03.txt`, `scripts/run_hpc_fracture.sh`, `scripts/train_fracture.py` | Detector dependencies, Slurm smoke by default, gated production and epoch resume. |
+| `scripts/finalize_fracture_release.py` | Checks explicit reader decisions against native DICOMs, publishes the validated off-Git real release and returns its SHA-256. |
 | `scripts/audit_fracture_anchors.py`, `scripts/compare_fracture.py` | Synthetic anchor geometry and paired validation summaries. |
 | `tests/test_fracture_{detector,metrics,release,training}.py` | Offline model, geometry, label intake, metrics, stage and comparison tests. |

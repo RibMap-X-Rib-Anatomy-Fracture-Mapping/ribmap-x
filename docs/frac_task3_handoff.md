@@ -246,3 +246,25 @@ PY
 | Fine-tune tổng hợp | 1 | 1 | 4,329 | 4,053 GiB |
 
 Log stderr chỉ có hai dòng tiến độ epoch. Log stdout ghi SHA của cả best và last ở mỗi giai đoạn. Chưa có tệp checkpoint hoặc báo cáo `sacct` của job này trong bản tải về để đối chiếu độc lập. Nguồn `logs/frac03-470566.out` có SHA-256 `e40364bd1152360a4339e5d236989fa3faa7271df1003bc29518c73385fe6498`. Tệp `logs/frac03-470566.err` có SHA-256 `2627b1b0835d399bb37e1e346fec18c27bb456d1e07067625dbbbd8fa49087e0`. Các điểm validation thuộc ảnh tổng hợp. Giữ GPU này làm cấu hình HPC ban đầu khi dữ liệu thật được duyệt vì smoke đã chạy đủ hai giai đoạn ở 2048.
+
+## Bản nháp review với tọa độ gốc
+
+Đã tạo `outputs/frac03/real_review_draft.json` ngoài Git, SHA-256 `8649e415310e2ef55450394b4a0a357e77c2c595a8ec8d8426e736b5f57cadf4`. Các đầu vào khớp hash, gồm split, labels, template, CSV gốc, CSV 384 và bảng kích thước. So khớp từng dòng theo ID ảnh, bác sĩ và lớp giữa hai CSV train. Đối chiếu tọa độ sau resize và giới hạn kích thước tại cả 243 box thành viên trong train/val. Bản nháp có 157 cụm trên 75 ảnh, trong đó 52 cụm đạt tiêu chí hỗ trợ đa người đọc. Tọa độ từng người và trung bình ứng viên nằm trong `native_bbox_review_candidates`; `shape_hw` lấy từ bảng kích thước để đối chiếu DICOM. Mọi dòng còn `unreviewed`, hash DICOM chưa có và trường train `boxes`/`ignore_boxes` rỗng. Đã xác minh loader từ chối bản nháp.
+
+Phiên PhysioNet 0.11.0 tại máy phát triển trả `authenticated=false`, `can_download=false` và yêu cầu đăng nhập. Kết quả ẩn danh chưa xác định quyền của tài khoản người dùng hoặc phiên HPC. Kiểm tra trên login node bằng `python -m physionet access vindr-cxr --version 1.0.0 --json`. Nếu `authenticated=false`, đăng nhập một lần bằng `python -m physionet login --no-browser` rồi kiểm tra lại. Chỉ đọc trạng thái và các mục còn thiếu. [Điều kiện truy cập của bộ dữ liệu](https://physionet.org/content/vindr-cxr/1.0.0/).
+
+## Kiểm tra nguồn Kaggle và xuất release thật
+
+[VinBigData Chest X-ray Abnormalities Detection](https://www.kaggle.com/competitions/vinbigdata-chest-xray-abnormalities-detection/data) là bộ DICOM do đơn vị tổ chức cung cấp. Trang dữ liệu liệt kê 18.000 ảnh và 14 lớp bất thường; danh sách lớp không có gãy sườn. Bài báo của nhóm mô tả bộ thi là một phiên bản đã sửa. Các điều khoản trên trang [Rules](https://www.kaggle.com/competitions/vinbigdata-chest-xray-abnormalities-detection/rules) áp dụng cho việc tải và sử dụng. [Bài báo VinDr-CXR](https://pmc.ncbi.nlm.nih.gov/articles/PMC9300612/).
+
+Đã đối chiếu metadata train của Kaggle mà TorchXRayVision phát hành với split khóa. Khớp ID ở 10.248/10.248 train và 2.196/2.196 validation, gồm đủ 75 phim có cụm ứng viên. Kết quả này chỉ xác minh ID trong bảng. Chưa so bytes, kích thước giải mã hoặc độ khớp BBox trên DICOM Kaggle. Đã chuẩn bị `outputs/frac03/kaggle_probe_paths.txt` có 6 đường dẫn DICOM train để xem trước, SHA-256 `277f93fd77aaac8d4cce8339c8aed706b47e9751a603932cf1db66c988312990`. Sau khi có quyền Kaggle, CLI chính thức hỗ trợ tải từng file bằng `kaggle competitions download vinbigdata-chest-xray-abnormalities-detection -f "$FILE" -p "$NODE_SCRATCH"`. Giữ nhãn gãy từ CSV gốc của bộ đã kiểm kê, so tọa độ trên phiên bản DICOM thực tế và ghi rõ nguồn trong hồ sơ review. [Metadata tham chiếu](https://github.com/mlmed/torchxrayvision/blob/main/torchxrayvision/data/vinbigdata-train.csv.gz) · [Hướng dẫn CLI](https://github.com/Kaggle/kaggle-cli/blob/main/docs/competitions.md#kaggle-competitions-download).
+
+Sau khi người duyệt ghi `review_ref`, trạng thái và BBox cuối cùng vào một bản sao riêng, dùng script sau để tính hash DICOM, xác minh ảnh giải mã, kích thước và chạy loader. Script giữ nguyên quyết định đã ghi, loại các trường ứng viên khỏi JSON đầu ra và in số ảnh, box và SHA-256 release. `DICOM_ROOT` là thư mục ảnh đã giải nén hoặc thư mục tạm trên node. `REVIEW_DECISIONS` là tệp đã điền từ bản nháp. Dùng `REAL_SOURCE=disk` khi ảnh đã được stage từ Kaggle hoặc nguồn đã được chấp thuận; chế độ `physionet` dùng các hash của đúng phiên bản ảnh nó tải.
+
+```bash
+"$PYTHON_BIN" scripts/finalize_fracture_release.py \
+  --bundle "$BUNDLE" --review "$REVIEW_DECISIONS" \
+  --dicom-root "$DICOM_ROOT" --output "$REAL_RELEASE"
+```
+
+Script xuất release dữ liệu. Việc dùng release để train vẫn do protocol và `approval.json` quyết định. Đã kiểm tra luồng tạo file với DICOM nhân tạo và các lỗi quyết định chưa được duyệt, kích thước sai và hash thay đổi. Kết quả 21 kiểm thử intake và 359 kiểm thử toàn repo trên checkout sạch. Hai cảnh báo NumPy/NiBabel có sẵn. Chưa có release chạy thật từ bước này.

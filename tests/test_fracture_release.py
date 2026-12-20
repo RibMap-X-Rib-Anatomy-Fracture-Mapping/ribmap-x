@@ -19,6 +19,7 @@ from ribmapx.detection import release as r
 from ribmapx.detection.data import FractureDataset
 from ribmapx.detection.pipeline import run_pipeline
 from ribmapx.detection.trainer import save_json
+from scripts.finalize_fracture_release import finalize
 
 
 @pytest.mark.parametrize("condition", ["F0", "F1"])
@@ -153,6 +154,43 @@ def test_native_dicom_review_intake(real: dict, tmp_path: Path) -> None:
     )
     assert target["ignore_boxes"].shape == (1, 4)
     assert ds[1][1]["boxes"].shape == (0, 4)
+
+
+def test_finalize_real_review_hashes_actual_images(real: dict, tmp_path: Path) -> None:
+    real["images"]["a"]["image_sha256"] = None
+    real["images"]["a"]["native_bbox_review_candidates"] = ["review workspace only"]
+    review = tmp_path / "decisions.json"
+    final = tmp_path / "reviewed.json"
+    save_json(review, real)
+    summary = finalize(tmp_path, review, tmp_path, final)
+    doc = r.read_json(final, summary["sha256"])
+    assert doc["images"]["a"]["image_sha256"] == r.file_sha(tmp_path / "a.dcm")
+    assert doc["images"]["a"]["boxes"] == real["images"]["a"]["boxes"]
+    assert "native_bbox_review_candidates" not in doc["images"]["a"]
+    assert doc["images"]["e"]["image_status"] == "withheld"
+    assert r.read_json(review) == real
+    with pytest.raises(ValueError, match="already exists"):
+        finalize(tmp_path, review, tmp_path, final)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("image_status", "unreviewed", "Inconsistent positive"),
+        ("shape_hw", [640, 512], "dimensions"),
+        ("image_sha256", "0" * 64, "bytes changed"),
+    ],
+)
+def test_finalize_refuses_to_publish_bad_review(
+    real: dict, tmp_path: Path, field: str, value: object, error: str
+) -> None:
+    real["images"]["a"][field] = value
+    review = tmp_path / "decisions.json"
+    final = tmp_path / "reviewed.json"
+    save_json(review, real)
+    with pytest.raises(ValueError, match=error):
+        finalize(tmp_path, review, tmp_path, final)
+    assert not final.exists()
 
 
 @pytest.mark.parametrize(
