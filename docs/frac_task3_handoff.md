@@ -29,7 +29,7 @@
 |---|---|
 | [frac03.yaml](../configs/detection/frac03.yaml), [approval.json](../configs/detection/approval.json) | Cấu hình duy nhất và trạng thái phê duyệt tách rời. |
 | [release.py](../src/ribmapx/detection/release.py) | `load_config()`, `approval(condition)`, `review_template(bundle, output)`, `load_real(bundle, release, root, expected)`, `load_drr(release, root, gate)`. |
-| [physionet.py](../src/ribmapx/detection/physionet.py) | `stage_physionet(condition, bundle, release)` tạo thư mục tạm riêng trên node Slurm và tải các DICOM đã duyệt. |
+| [real_staging.py](../src/ribmapx/detection/real_staging.py), [kaggle_source.py](../src/ribmapx/detection/kaggle_source.py) | `stage_training_data` và `stage_review_data` tải từng DICOM thuộc danh sách đã chọn vào scratch riêng trên node Slurm. |
 | [data.py](../src/ribmapx/detection/data.py) | `FractureDataset(samples, split, config)`, `make_loader(dataset, workers=0)`, `prepare`, `restore`, `EpochSampler`. |
 | [model.py](../src/ribmapx/detection/model.py) | `FractureDetector(config, pretrained=True)`, `ReviewedRPN`, `ReviewedRoIHeads`, mask bỏ qua mẫu nền. |
 | [fracture.py](../src/ribmapx/evaluation/fracture.py) | `evaluate_detections(predictions, targets, evaluation)`. Mỗi target có boxes, ignore_boxes và size_px. |
@@ -268,3 +268,22 @@ Sau khi người duyệt ghi `review_ref`, trạng thái và BBox cuối cùng v
 ```
 
 Script xuất release dữ liệu. Việc dùng release để train vẫn do protocol và `approval.json` quyết định. Đã kiểm tra luồng tạo file với DICOM nhân tạo và các lỗi quyết định chưa được duyệt, kích thước sai và hash thay đổi. Kết quả 21 kiểm thử intake và 359 kiểm thử toàn repo trên checkout sạch. Hai cảnh báo NumPy/NiBabel có sẵn. Chưa có release chạy thật từ bước này.
+
+### Job tải trực tiếp từ Kaggle
+
+Cài `kaggle==2.2.5` và `six==1.17.0` vào đúng `PYTHON_BIN` của FRAC-03. Đăng nhập bằng tài khoản đã chấp nhận [điều khoản cuộc thi](https://www.kaggle.com/competitions/vinbigdata-chest-xray-abnormalities-detection/rules). Có thể dùng `python -m kaggle auth login --no-launch-browser` hoặc token đặt riêng trong `~/.kaggle/access_token` với quyền 600. [Tài liệu xác thực Kaggle](https://github.com/Kaggle/kaggle-cli/blob/main/docs/README.md#authentication).
+
+Job `MODE=prepare` đọc các quyết định đã hoàn tất từ `REVIEW_DECISIONS`, tải các phim train/val được giữ và xuất JSON ở `REAL_RELEASE`. Job giữ quyết định của người duyệt, giải mã ảnh, đối chiếu kích thước, tính SHA-256 và chạy bộ kiểm tra đầu vào. File nháp chưa có quyết định không qua bước này.
+
+```bash
+MODE=prepare REAL_SOURCE=kaggle sbatch scripts/run_hpc_fracture.sh
+```
+
+Sau khi mã băm release được ghi vào phê duyệt, nộp F0 với cùng nguồn ảnh:
+
+```bash
+"$PYTHON_BIN" scripts/train_fracture.py --condition F0 --check-gate &&
+  MODE=train REAL_SOURCE=kaggle CONDITION=F0 SEQ=1 sbatch scripts/run_hpc_fracture.sh
+```
+
+Cả hai job tải mỗi DICOM riêng theo ID từ release hoặc file quyết định, bỏ qua test và ca withheld. DICOM, phản hồi ZIP một ảnh và file tạm nằm trong scratch của node, bên ngoài `/datastore`. Job dọn thư mục này khi thoát bình thường hoặc xử lý SIGTERM. Chỉ release JSON, log và checkpoint dùng thư mục đầu ra trên datastore. Train so SHA từng ảnh với JSON. F1 thêm `DRR_RELEASE` và giữ `DRR_ROOT` trỏ tới S1 hiện có. Compute node cần mạng Kaggle, đủ scratch và thông tin đăng nhập. Chưa chạy tải xác thực trên UIT-HPC; đã kiểm tra SDK 2.2.5 và luồng nhận DICOM/ZIP, từ chối file sai, xuất release và dọn thư mục bằng dữ liệu giả lập. Đã qua 45 kiểm thử detector với Torch 2.5.1+cpu và 365 kiểm thử toàn repo trên checkout sạch. Ruff và cú pháp Bash đạt.

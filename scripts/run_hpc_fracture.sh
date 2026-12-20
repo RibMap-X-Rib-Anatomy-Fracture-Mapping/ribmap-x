@@ -26,6 +26,13 @@ condition="${CONDITION:-F1}"
 args=(--device cuda --condition "$condition" --sequence "${SEQ:-1}" --workers "${WORKERS:-2}")
 case "${MODE:-smoke}" in
     smoke) args+=(--full-smoke) ;;
+    prepare)
+        exec "$python_bin" scripts/finalize_fracture_release.py \
+            --bundle "${BUNDLE:?FRAC-01 bundle required}" \
+            --review "${REVIEW_DECISIONS:?Completed reader decisions required}" \
+            --download-source "${REAL_SOURCE:-kaggle}" \
+            --output "${REAL_RELEASE:?Output release path required}"
+        ;;
     train)
         "$python_bin" scripts/train_fracture.py --condition "$condition" --check-gate
         args+=(--bundle "${BUNDLE:?FRAC-01 bundle required}"
@@ -33,14 +40,15 @@ case "${MODE:-smoke}" in
         case "${REAL_SOURCE:-disk}" in
             disk) args+=(--real-root "${REAL_ROOT:?Original DICOM directory required}") ;;
             physionet) args+=(--stage-physionet) ;;
-            *) echo "REAL_SOURCE must be disk or physionet" >&2; exit 2 ;;
+            kaggle) args+=(--stage-kaggle) ;;
+            *) echo "REAL_SOURCE must be disk, physionet or kaggle" >&2; exit 2 ;;
         esac
         if [[ "$condition" == F1 ]]; then
             args+=(--drr-root "${DRR_ROOT:?S1 directory required}"
                    --drr-release "${DRR_RELEASE:?Reviewed detector.json required}")
         fi
         ;;
-    *) echo "MODE must be smoke or train" >&2; exit 2 ;;
+    *) echo "MODE must be smoke, prepare or train" >&2; exit 2 ;;
 esac
 if [[ "${RESUME:-0}" == 1 ]]; then args+=(--resume); fi
 if [[ -n "${END_EPOCH:-}" ]]; then args+=(--end-epoch "$END_EPOCH"); fi

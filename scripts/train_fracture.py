@@ -11,8 +11,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from ribmapx.detection.model import coco_weights
-from ribmapx.detection.physionet import stage_physionet
 from ribmapx.detection.pipeline import run_pipeline
+from ribmapx.detection.real_staging import stage_training_data
 from ribmapx.detection.release import ROOT, approval, load_config, review_template
 
 
@@ -50,6 +50,11 @@ def main() -> None:
         action="store_true",
         help="Train using DICOMs staged on the Slurm node",
     )
+    actions.add_argument(
+        "--stage-kaggle",
+        action="store_true",
+        help="Train using Kaggle DICOMs staged on the Slurm node",
+    )
     args = parser.parse_args()
     try:
         if args.check_gate:
@@ -70,9 +75,11 @@ def main() -> None:
             )
             return
         root = nullcontext(args.real_root)
-        if args.stage_physionet:
+        if args.stage_physionet or args.stage_kaggle:
             if not args.bundle or not args.real_release or args.real_root:
-                parser.error("--stage-physionet requires --bundle and --real-release")
+                parser.error(
+                    "Remote staging requires --bundle and --real-release without --real-root"
+                )
             if args.condition == "F1" and (
                 not args.drr_root
                 or not (args.drr_root / "drr_manifest.json").is_file()
@@ -83,7 +90,10 @@ def main() -> None:
                     "F1 requires DRR_ROOT with its manifest and a reviewed DRR release"
                 )
             load_config()
-            root = stage_physionet(args.condition, args.bundle, args.real_release)
+            source = "kaggle" if args.stage_kaggle else "physionet"
+            root = stage_training_data(
+                args.condition, args.bundle, args.real_release, source
+            )
         with root as real_root:
             summary = run_pipeline(
                 args.condition,

@@ -232,7 +232,7 @@ holdout result is claimed.** See the handoff before running production.
 | [Design](frac03_design.md), [handoff](frac_task3_handoff.md) | Evidence, decision, approval boundaries and UIT-HPC commands. |
 | `configs/detection/frac03.yaml`, `approval.json` | Shared seed-42 detector recipe and separate, currently blocked F0/F1 approvals. |
 | `src/ribmapx/detection/release.py` | `approval`, `review_template`, `load_real`, `load_drr` and pinned release validation. |
-| `src/ribmapx/detection/physionet.py` | `stage_physionet` downloads reviewed VinDr-CXR files into private Slurm scratch and verifies SHA-256 before training. |
+| `src/ribmapx/detection/real_staging.py`, `kaggle_source.py` | `stage_training_data` and `stage_review_data` use private Slurm scratch for PhysioNet or Kaggle. The Kaggle adapter downloads the selected DICOMs individually. |
 | `src/ribmapx/detection/data.py` | `Sample`, `FractureDataset`, `prepare`, `restore`, `EpochSampler`, `make_loader` and synthetic fixtures. |
 | `src/ribmapx/detection/model.py` | `FractureDetector`, COCO digest check, multi-scale RPN and ignore handling before background sampling in both stages. |
 | `src/ribmapx/evaluation/fracture.py` | `evaluate_detections` on original pixel boxes, AP, FROC, FP/image and size-stratified recall. |
