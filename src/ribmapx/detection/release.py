@@ -1,21 +1,21 @@
-"""Fail closed on the reviewed FRAC-01 roster and FRAC-02 v2 export.
-
-The pinned FRAC-01 bundle is historical audit evidence, not an authorization.
-A separate, version-controlled protocol amendment must approve actual releases.
-"""
+"""Verify the approved X-Raydar development cohort and FRAC-02 v2 exports."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import math
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import yaml
+from PIL import Image
 
 from ribmapx.detection.data import Box, Sample
+from ribmapx.detection.xraydar import BOX_FORMAT, GROUPING, SOURCE, validate_plan
 from ribmapx.drr.dataset import validate_drr_manifest
 from ribmapx.drr.renderer import canonical_digest
 from ribmapx.preprocessing.fracture_data import official_split
@@ -26,13 +26,9 @@ CONFIG = ROOT / "configs/detection/frac03.yaml"
 APPROVAL = CONFIG.with_name("approval.json")
 PROTOCOL = ROOT / "docs/RibMap-X_experiment_protocol.md"
 CONFIG_SHA = "a058bc8e2f3085184eef1976a4b89f5f91df11588072e1ab9d03eb65c633056a"
-SPLIT_FILE = "6b71ccf634e51fcf49a891cbac0dcfabd675575390e3295f1542adbe9f5d6947"
-LABELS_FILE = "2ddbe80684328fdb7d6e8fc56795281109f217ee0f2a3b0547eb7776e6086a33"
-PARTITIONS = "a823cbf0ab8969947957e88a22b9dae1a977018fd32b81318e27c096badc7af8"
 S1 = "1e75441f87e42306c282097f026a32c49b79d93af5471554155b8a518f0e6f8b"
 CT_CORE = "a92c523264cb1f9aba4a7b6a1249262f367b26f7f36e39499c94d6f3a6e8241b"
 CAMERA = "b1c5a7bc029d69f156d9a4b1d0a2613e9d27f43d88b7a2d1d08356b2911452a6"
-BOX_FORMAT = "xyxy_pixels_max_exclusive"
 SPLITS = ("train", "val")
 
 
@@ -95,12 +91,10 @@ def approval(condition: str) -> dict:
         and gate["protocol_sha256"] == file_sha(PROTOCOL)
         and gate["config_sha256"] == CONFIG_SHA
         and real["status"] == "APPROVED"
-        and all(
-            real[k] is True
-            for k in ("dua_verified", "overlap_cleared", "reader_review_complete")
-        )
-        and _sha(real["reviewed_release_sha256"]),
-        "BLOCKED: FRAC-01 review and a protocol amendment approving DET-F0 are required",
+        and real["source"] == SOURCE
+        and _sha(real["plan_sha256"])
+        and _sha(real["release_sha256"]),
+        "BLOCKED: an approved X-Raydar DET-F0 protocol and plan are required",
     )
     if condition == "F1":
         drr = gate["drr"]
@@ -168,9 +162,8 @@ def _sample(root: Path, row: dict, *, drr: bool, projected: bool = False) -> Sam
     )
     if not drr:
         require(
-            min(h, w) > 384
-            and Path(row["image_relpath"]).suffix.lower() in {".dcm", ".dicom"},
-            "Only original DICOM is eligible. The 384 mirror is audit-only",
+            min(h, w) > 384 and Path(row["image_relpath"]).suffix == ".png",
+            "Expected a native-resolution X-Raydar PNG",
         )
     boxes = tuple(_box(b, h, w) for b in row["boxes"])
     ignored = tuple(_box(b, h, w) for b in row["ignore_boxes"])
@@ -215,133 +208,100 @@ def _cohort(samples: dict[str, list[Sample]], provenance: dict) -> Cohort:
     return Cohort(samples, {**provenance, "counts": counts})
 
 
-def _roster(bundle: Path) -> tuple[dict, dict]:
-    split = read_json(bundle / "split.json", SPLIT_FILE)
-    labels = read_json(bundle / "labels.json", LABELS_FILE)
-    parts = split["partitions"]
+def read_real_release(
+    release: Path, expected: str, file_digest: str | None = None
+) -> dict:
+    doc = read_json(release, file_digest)
+    plan = doc["plan"]
+    require(doc["plan_sha256"] == expected, "X-Raydar release plan SHA-256 mismatch")
+    validate_plan(plan, expected)
+    partitions = plan["partitions"]
+    entries = [row for rows in partitions.values() for row in rows]
+    names = {row["image_relpath"] for row in entries}
+    hashes = {row["image_sha256"] for row in entries}
+    dev_names = {row["image_relpath"] for sp in SPLITS for row in partitions[sp]}
     require(
-        split["version"] == "frac01_v1"
-        and split["seed"] == 42
-        and split["partitions_sha256"] == canonical_digest(parts) == PARTITIONS,
-        "Not the frozen FRAC-01 roster",
+        set(partitions) == {*SPLITS, "test"}
+        and len(names) == len(hashes) == len(entries)
+        and set(doc["image_shapes"]) == dev_names,
+        "X-Raydar release has duplicate content or invalid development membership",
     )
-    protected = set(split["official_test"]["image_ids"]) | set(parts["test"])
-    ids = parts["train"] + parts["val"]
-    require(
-        len(set(ids)) == len(ids) and not protected.intersection(ids), "Holdout leakage"
-    )
-    return parts, labels["images"]
+    return doc
 
 
-def review_template(bundle: Path, output: Path) -> None:
-    """Off-Git review queue. No test rows, inferred coordinates or default negatives."""
-    parts, labels = _roster(bundle)
-    rows = {}
-    for split in SPLITS:
-        for key in parts[split]:
-            label = labels[key]
-            rows[key] = {
-                "split": split,
-                "label_group": label["label_group"],
-                "component_ids": [c["component_id"] for c in label["iou_components"]],
-                "image_status": "unreviewed",
-                "image_relpath": None,
-                "image_sha256": None,
-                "shape_hw": None,
-                "boxes": [],
-                "ignore_boxes": [],
-            }
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with output.open("x", encoding="utf-8", newline="\n") as stream:
-        json.dump(
-            {
-                "schema_version": 1,
-                "source": "VinDr-CXR",
-                "class_names": ["rib_fracture"],
-                "partitions_sha256": PARTITIONS,
-                "bbox_format": BOX_FORMAT,
-                "review_ref": None,
-                "images": rows,
-            },
-            stream,
-            indent=2,
-        )
-
-
-def reviewed_real_rows(
-    bundle: Path, release: Path, expected: str
-) -> tuple[dict[str, list[tuple[str, dict]]], int]:
-    """Validate the signed-off roster before resolving or fetching image files."""
-    parts, labels = _roster(bundle)
-    doc = read_json(release, expected)
-    require(
-        doc["schema_version"] == 1
-        and doc["source"] == "VinDr-CXR"
-        and doc["class_names"] == ["rib_fracture"]
-        and doc["bbox_format"] == BOX_FORMAT
-        and doc["partitions_sha256"] == PARTITIONS
-        and isinstance(doc["review_ref"], str)
-        and bool(doc["review_ref"].strip()),
-        "Missing original-coordinate review",
-    )
-    reviews = doc["images"]
-    require(
-        set(reviews) == set(parts["train"] + parts["val"]),
-        "Missing or non-development image",
-    )
-    rows: dict[str, list[tuple[str, dict]]] = {sp: [] for sp in SPLITS}
-    for sp in SPLITS:
-        for key in parts[sp]:
-            label, row = labels[key], reviews[key]
-            require(
-                row["split"] == sp
-                and label["source_split"] == "train"
-                and row["label_group"] == label["label_group"]
-                and not label["malformed_rows"],
-                "Real split or label mismatch",
-            )
-            if row["image_status"] == "withheld":
-                continue
-            require(Path(row["image_relpath"]).stem == key, "DICOM identity mismatch")
-            ids = [b["component_id"] for b in row["boxes"] + row["ignore_boxes"]]
-            expected_ids = [c["component_id"] for c in label["iou_components"]]
-            require(
-                sorted(ids) == sorted(expected_ids) and len(set(ids)) == len(ids),
-                "Unaccounted or repeated reader component",
-            )
-            if expected_ids:
-                require(
-                    bool(row["boxes"]),
-                    "Never turn an uncertain positive into a negative",
-                )
-            else:
-                require(
-                    label["label_group"]
-                    in {"consensus_no_finding", "hard_negative_other_findings"}
-                    and row["image_status"] == "confirmed_negative",
-                    "Unreviewed negative",
-                )
-            rows[sp].append((key, row))
-    return rows, len(reviews) - sum(map(len, rows.values()))
-
-
-def load_real(bundle: Path, release: Path, root: Path, expected: str) -> Cohort:
-    rows, withheld = reviewed_real_rows(bundle, release, expected)
+def load_real(
+    release: Path, root: Path, expected: str, file_digest: str | None = None
+) -> Cohort:
+    """Load only approved train/validation PNGs, never the reserved partition."""
+    doc = read_real_release(release, expected, file_digest)
+    plan = doc["plan"]
+    partitions = plan["partitions"]
     return _cohort(
         {
-            sp: [_sample(root, row, drr=False) for _, row in part]
-            for sp, part in rows.items()
+            sp: [
+                _sample(
+                    root,
+                    {**row, "shape_hw": doc["image_shapes"][row["image_relpath"]]},
+                    drr=False,
+                )
+                for row in partitions[sp]
+            ]
+            for sp in SPLITS
         },
         {
-            "source": "VinDr-CXR",
-            "split_sha256": PARTITIONS,
-            "split_file_sha256": SPLIT_FILE,
-            "labels_sha256": LABELS_FILE,
-            "release_sha256": expected,
-            "grouping": "image_id_only_patient_identity_unavailable",
-            "withheld": withheld,
+            "source": SOURCE,
+            "revision": plan["revision"],
+            "split_sha256": canonical_digest(
+                {
+                    key: [row["image_relpath"] for row in rows]
+                    for key, rows in partitions.items()
+                }
+            ),
+            "plan_sha256": expected,
+            "release_sha256": file_sha(release),
+            "grouping": GROUPING,
+            "withheld": plan["withheld"],
+            "reserved_test": len(partitions["test"]),
         },
     )
+
+
+def finalize_real(
+    plan: dict, root: Path, output: Path, expected: str, file_digest: str | None = None
+) -> dict:
+    """Check native PNGs and publish a reproducible, immutable real-data manifest."""
+    digest = validate_plan(plan, expected)
+    if output.exists():
+        return load_real(output, root, expected, file_digest).provenance
+
+    shapes = {}
+    for split in SPLITS:
+        for row in plan["partitions"][split]:
+            name = row["image_relpath"]
+            with Image.open(release_path(root, name), formats=["PNG"]) as image:
+                w, h = image.size
+                require(
+                    min(h, w) > 384 and h * w <= MAX_PIXELS and not image.is_animated,
+                    "Expected a native-resolution, single-frame X-Raydar PNG",
+                )
+                image.verify()
+            shapes[name] = [h, w]
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output.parent) as temp:
+        candidate = Path(temp) / "xraydar.json"
+        doc = {"plan": plan, "plan_sha256": digest, "image_shapes": shapes}
+        candidate.write_text(
+            json.dumps(doc, indent=2, allow_nan=False) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        candidate.chmod(0o600)
+        cohort = load_real(candidate, root, expected, file_digest)
+        try:
+            os.link(candidate, output)
+        except FileExistsError:
+            return load_real(output, root, expected, file_digest).provenance
+    return cohort.provenance
 
 
 def load_drr(release: Path, root: Path, gate: dict | None) -> Cohort:

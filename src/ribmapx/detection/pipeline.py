@@ -9,9 +9,9 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import pydicom
 import torch
 import torchvision
+from PIL import __version__ as pillow_version
 
 from ribmapx.detection.data import FractureDataset, SyntheticDataset, make_loader
 from ribmapx.detection.model import FractureDetector
@@ -69,6 +69,7 @@ def _environment(device: torch.device) -> dict:
         "src/ribmapx/drr/dataset.py",
         "src/ribmapx/drr/renderer.py",
         "scripts/train_fracture.py",
+        "scripts/finalize_fracture_release.py",
         "scripts/run_hpc_fracture.sh",
         "configs/detection/frac03.yaml",
         "configs/detection/approval.json",
@@ -93,7 +94,7 @@ def _environment(device: torch.device) -> dict:
         "torchvision": str(torchvision.__version__),
         "numpy": np.__version__,
         "opencv": cv2.__version__,
-        "pydicom": pydicom.__version__,
+        "pillow": pillow_version,
         "cudnn": torch.backends.cudnn.version(),
         "cuda": torch.version.cuda,
         "device": str(device),
@@ -189,7 +190,6 @@ def run_pipeline(
     *,
     device: str = "cuda",
     smoke: str | None = None,
-    bundle: Path | None = None,
     real_release: Path | None = None,
     real_root: Path | None = None,
     drr_release: Path | None = None,
@@ -213,20 +213,17 @@ def run_pipeline(
     real = drr = None
     if smoke:
         require(
-            all(
-                x is None
-                for x in (bundle, real_release, real_root, drr_release, drr_root)
-            ),
+            all(x is None for x in (real_release, real_root, drr_release, drr_root)),
             "Synthetic smoke cannot accept datasets",
         )
     else:
         gate = approval("F0" if projected_drr else condition)
-        require(
-            bundle and real_release and real_root,
-            "Missing FRAC-01 or reviewed DICOM release",
-        )
+        require(real_release and real_root, "Missing X-Raydar release or PNG root")
         real = load_real(
-            bundle, real_release, real_root, gate["real"]["reviewed_release_sha256"]
+            real_release,
+            real_root,
+            gate["real"]["plan_sha256"],
+            gate["real"]["release_sha256"],
         )
         if condition == "F1":
             require(drr_release and drr_root, "Missing FRAC-02 release")
@@ -242,7 +239,7 @@ def run_pipeline(
         "Requested device unavailable",
     )
     variant = "F1-PROJECTED" if projected_drr else condition
-    run_id = ("SMOKE-" if smoke else "") + f"DET-{variant}-42-{sequence:03d}"
+    run_id = ("SMOKE-" if smoke else "XRAYDAR-") + f"DET-{variant}-42-{sequence:03d}"
     run = runs / run_id
     meta = run / "pipeline_metadata.json"
     context = {

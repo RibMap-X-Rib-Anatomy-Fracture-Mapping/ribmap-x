@@ -28,7 +28,7 @@
 - **Giả thuyết nghiên cứu:** $\Delta\text{Dice} = \text{Dice}(\text{S1}) - \text{Dice}(\text{S0})$ trên cùng seed 42; không mặc định $\Delta\text{Dice} > 0$.
 - **Khóa quy tắc khởi tạo (Parity Invariant):** Cả S0 và S1 đều bắt đầu từ weights ImageNet của encoder EfficientNet-B0; decoder và segmentation head được khởi tạo ngẫu nhiên theo seed 42. **TUYỆT ĐỐI KHÔNG LẤY CHECKPOINT S0 ĐỂ KHỞI TẠO S1**, vì S0 đã được tối ưu hóa trên VinDr-RibCXR; việc tái sử dụng S0 sẽ gây hiện tượng double-training và rò rỉ phân phối thực, làm hỏng hoàn toàn tính hợp lệ khoa học của phép ablation.
 - **Thử nghiệm mở rộng (Auxiliary Experiments):** Thử nghiệm multi-view DRR (nếu thực hiện) phải là một experiment phụ riêng biệt mang mã `SEG-S1-MULTIVIEW`, không được gộp vào hay thay thế cho benchmark chính S1 (single PA-like DRR).
-- **Fracture detection:** Nhánh độc lập, **không nằm trong phép ablation S0/S1**. `DET-F0/F1` chỉ được kích hoạt bằng bản sửa protocol sau khi kiểm kê được bộ nhãn gãy 2D đủ hợp lệ. Không sử dụng CANDID-PTX.
+- **Fracture detection:** Nhánh độc lập, **không nằm trong phép ablation S0/S1**. `DET-F0/F1` dùng X-Raydar theo phụ lục FRAC-XRAYDAR-v1 bên dưới.
 - **Ứng dụng cuối:** Một segmentation checkpoint + một detection checkpoint; kết hợp tại inference bằng association và uncertainty. Không ghép weights, không train tuần tự segmentation thành detection.
 
 ---
@@ -40,7 +40,7 @@
 | `RibSeg v2` | CT, nhãn giải phẫu → DRR và 20 rib masks | Kiểm tra ID, affine, orientation, nhãn xương |
 | `RibFrac` | CT/nhãn gãy phục vụ nhánh fracture về sau | Chỉ ghép CT đúng ID và hệ tọa độ; không suy ra gãy nhìn thấy trên DRR |
 | `VinDr-RibCXR` | Fine-tune, validation, test segmentation | Giữ **196 ảnh train / 49 ảnh official holdout**; R1–R10, L1–L10 |
-| `VinDr-CXR` | Khảo sát nguồn nhãn gãy thật | Chưa sử dụng làm ground truth cho S0/S1 |
+| `X-Raydar Multimodal` | Ảnh thật và nhãn gãy sườn cho DET-F0/F1 | Phân vùng theo mã ảnh, xem phụ lục FRAC-XRAYDAR-v1 |
 
 - **VinDr-RibCXR Split:** Duy trì **49 ảnh official holdout** chỉ dành riêng cho **1 lần đánh giá test cuối cùng**. Chia 196 ảnh còn lại thành **80% train (156 ảnh) / 20% internal validation (40 ảnh)** theo seed `42`, nhóm theo patient/case ID khi có thông tin. Manifest đã khóa: `data/splits/vindr_ribcxr_real_v1.json` (SHA-256 `e3d5ce8c2648b4a9966244b11bd09aea9b130aa6fec2321eb957ea1162610bb6`). S0 và S1 sử dụng **chính xác cùng** real train, internal validation và holdout test split này.
 - **DRR Data Split:** Phân chia CT thành **80% DRR train / 20% DRR validation**, seed `42`, theo patient/CT gốc **TRƯỚC KHI RENDER**; toàn bộ ảnh chiếu sinh từ cùng một CT volume phải nằm trọn vẹn trong cùng một partition. Tuyệt đối không để rò rỉ ca bệnh giữa các tập train và validation. Kiểm tra chéo (ID audit) để bảo đảm không có bệnh nhân trùng giữa RibSeg v2 và VinDr-RibCXR.
@@ -245,46 +245,17 @@ $$\begin{aligned}
 4. [CLAIM 2024](https://pmc.ncbi.nlm.nih.gov/articles/PMC11304031/) — chuẩn báo cáo nghiên cứu AI ảnh y khoa.
 5. [PyTorch reproducibility](https://docs.pytorch.org/docs/stable/notes/randomness.html) — giới hạn tính tái lập.
 
-## FRAC-01 v1 — Phụ lục kiểm kê và quyết định khả thi (15/12/2026)
+## FRAC-XRAYDAR-v1 — DET-F0
 
-Phụ lục ghi nhận kết quả kiểm kê. Giao thức SEG-S0/S1 giữ nguyên phiên bản 1.1.
-Đã khóa dữ liệu v1 theo ID ảnh. Nhóm chưa duyệt mở huấn luyện DET-F0/F1.
+Trưởng nhóm chọn X-Raydar Multimodal làm nguồn ảnh thật cho nhánh phát hiện gãy. Lượt DET-F0 là thử nghiệm nghiên cứu nội bộ trên ảnh X-quang thật, khởi tạo Faster R-CNN từ COCO, chỉ học lớp `rib_fracture`. Dataset card giới hạn mục đích học thuật và phi thương mại. Dùng ảnh PNG nguồn tại độ phân giải gốc. [Dataset card X-Raydar](https://huggingface.co/datasets/dnamodel/xraydar-multimodal).
 
-### Quy tắc nhãn và chia tập
+- Khóa revision `ef4ba6ff8cbaca02d835b51a10380e31ba3250fa`, SHA-256 annotation `2b7e09d306320b63c9b8cb43d22e49343b8a1a6520addef5a6ddba84e0f071fd` và SHA-256 kế hoạch `73c0feb4fa41814a2c53f15febec480029dd024b2e02ca917b75676c0abe1ac4`. Mọi thay đổi nguồn, nhãn hoặc phân vùng cần một phiên bản dữ liệu mới.
+- Dùng nhãn đồng thuận ở cấp ảnh và tọa độ từ từng người đọc. Với hai người đọc, ghép khung một-một theo IoU ≥ 0,30, lấy trung bình tọa độ hai box. Giữ khung lẻ làm vùng ignore nếu đã có khung ghép. Với ảnh dương chỉ có một người định vị, giữ các khung đó và ghi nguồn một người đọc. Giữ ngoài các ảnh dương có hai người đọc nhưng không có khung ghép được. Ảnh âm cần vắng nhãn gãy trong cả đồng thuận và khung từng người đọc.
+- Chia theo nhóm nhãn, dùng thứ tự SHA-256 theo seed 42 và mã ảnh. Giữ xấp xỉ 20% mỗi nhóm làm test nội bộ, chia 80/20 trên phần còn lại. Train gồm 598 ảnh và 61 ảnh dương. Validation gồm 149 ảnh và 15 ảnh dương. Giữ riêng 188 ảnh test. Job chỉ tải PNG train/validation. Chính sách chống trùng đối chiếu mã ảnh và SHA-256 PNG. Nguồn thiếu mã bệnh nhân, nên kết quả được báo cáo ở cấp ảnh và giới hạn suy luận độc lập theo bệnh nhân.
+- Tiêu chí chọn checkpoint là FROC trung bình trên validation. Báo cáo mAP, precision, recall và số báo nhầm trung bình mỗi ảnh. Giữ tập test dành cho một lượt đánh giá cuối sau khi khóa mô hình và ngưỡng. Các tệp ảnh, nhãn theo ca và checkpoint nằm ngoài Git.
 
-- Chỉ nhận lớp `Rib fracture`. Tọa độ xyxy trên ảnh 384 × 384 phải hữu hạn,
-  đúng thứ tự và nằm trong ảnh. Giữ CSV gốc để phát hiện lỗi bị che khi cắt tọa độ.
-  **Giới hạn độ phân giải & tỷ lệ khung hình:** bộ Kaggle `384 × 384` đã ép vuông
-  ảnh X-quang ngực dọc (méo tỷ lệ khung hình) và giảm độ phân giải ~6–8 lần so với
-  DICOM gốc (~2.000–3.000 px), có nguy cơ làm mờ/mất tín hiệu tổn thương mảnh như
-  gãy xương sườn. Do đó `384 × 384` hiện **chỉ dùng cho bước kiểm kê và QA v1**;
-  nếu nhóm phê duyệt mở `DET-F0/F1`, cần quyết định rõ việc sử dụng DICOM gốc từ
-  PhysioNet kèm tiền xử lý giữ nguyên tỷ lệ khung hình (aspect-preserving resize +
-  padding ở độ phân giải `512 × 512` hoặc cao hơn, tương đồng S0/S1) thay vì huấn
-  luyện trực tiếp trên PNG `384 × 384` ép vuông.
-- Ghép BBox của các bác sĩ khác nhau trên cùng ảnh nếu IoU ≥ 0,5.
-  Một cụm được tính là có hỗ trợ từ nhiều bác sĩ khi có ít nhất hai người,
-  mọi cặp đạt ngưỡng, không lặp bác sĩ và ảnh không có phiếu No finding mâu thuẫn.
-  Cụm một người, chuỗi bắc cầu và bất đồng cần đọc lại. Không coi vùng chưa
-  xác minh là nền. Giữ từng BBox đồng thuận của test chính thức độc lập.
-- Tách No finding đồng thuận khỏi ảnh có bệnh khác. Nhóm thứ hai chỉ là
-  ứng viên âm tính. Loại nhãn thiếu, lỗi và bất đồng khỏi tập âm tính.
-- Dùng split FRAC-01 v1 seed 42 trong [bàn giao](frac_task1_handoff.md).
-  Giữ nguyên 3.000 ảnh test chính thức ngoài mọi tập nội bộ. Không dùng test
-  để điều chỉnh ngưỡng. Bất kỳ thay đổi thành viên nào cần tạo phiên bản mới.
-  F0 và F1 phải dùng cùng tập ảnh thật nếu được duyệt.
-- CT dùng phân vùng RibFrac chính thức. ID ổ gãy dương với mã loại -1 vẫn là
-  ổ gãy. Không suy ra tính nhìn thấy trên DRR chỉ từ phép chiếu hình học.
+## FRAC-XRAYDAR-v1 — DET-F1
 
-### Quyết định triển khai
+Dùng cùng dữ liệu ảnh thật và thiết lập fine-tune của DET-F0. Bắt đầu từ COCO, học trước trên DRR của RibFrac bằng split CT chính thức, rồi fine-tune từ checkpoint DRR của chính lần chạy đó. Giữ camera PA S1 và loại ca test RibFrac khỏi phép chiếu phục vụ huấn luyện. Mã loại gãy `-1` vẫn được tính là ổ gãy có loại chưa xác định.
 
-| Nhánh | Quyết định hiện tại | Điều kiện xem xét lại |
-|---|---|---|
-| FRAC-02 | Có thể phát triển và kiểm thử phép chiếu | Xác thực hash volume và camera S1 trước khi phát hành nhãn chiếu. Đánh giá khả năng nhìn thấy từng tổn thương. |
-| DET-F0 | Chưa mở training. Dữ liệu chỉ hỗ trợ đề xuất thử nghiệm thăm dò | Rà soát nhãn và trùng ảnh, xác minh quyền dùng, thống nhất mục tiêu đánh giá và phê duyệt giao thức. |
-| DET-F1 | Chưa mở training | Đạt điều kiện F0 và có nhãn DRR qua QA độc lập với tập đánh giá. |
-| FRAC-04 | Cho phép thử thuật toán liên kết và cơ chế trả về chưa xác định | Chỉ báo cáo độ chính xác số sườn khi có nhãn bên và số sườn do chuyên gia xác nhận. |
-
-Sau khi lọc, 88 ảnh dương tính nội bộ có 36 ảnh chứa ít nhất một cụm đạt
-tiêu chí nhiều bác sĩ. Validation và test nội bộ mỗi tập chỉ có 6 ảnh loại này.
-Chưa có căn cứ để khóa ngưỡng số ca tối thiểu hay kết luận hiệu năng lâm sàng.
+Lượt `F1-PROJECTED` được phép thử bằng `detector_projected.json` có nguồn nhãn hình học. Điểm trên DRR đo mức khớp với nhãn chiếu. Đánh giá lợi ích của bước học trước trên validation X-Raydar. F1 với nhãn DRR do người đọc kiểm tra vẫn cần khóa ngưỡng trên train, file `detector.json` v2 đã duyệt và SHA-256 trong `approval.json`. [Bàn giao FRAC-02](frac_task2_handoff.md) · [Bàn giao và lệnh HPC](frac_task3_handoff.md).

@@ -1,6 +1,6 @@
 # FRAC-02 — Fracture projection & BBox generation
 
-- **Owner:** Thành Nguyên · **Protocol:** v1.1 + FRAC-01 v1 appendix · **Date:** 2026-12-19.
+- **Owner:** Thành Nguyên · **Protocol:** v1.1 + FRAC-XRAYDAR-v1 · **Date:** 2026-12-19.
 - **Scope/status:** [PR #18](https://github.com/RibMap-X-Rib-Anatomy-Fracture-Mapping/ribmap-x/pull/18), branch `feat/frac-02-projection`, PR1 tooling and reader QA. PR2 threshold lock and reviewed dataset release: **blocked**.
 - **Upstream:** [FRAC-01](frac_task1_handoff.md), [CT audit](s1_task1_handoff.md), [PA camera and DRR export](s1_task2_handoff.md). **Consumers:** FRAC-03 detector and FRAC-04 association.
 
@@ -10,7 +10,7 @@ Project each audited RibFrac fracture instance independently onto the **existing
 
 ## 2. Locked decisions
 
-- Keep release train/val from FRAC-01 distinct from the frozen S1 split; exclude RibFrac test. The official-validation cases seen during S1 training are not independent evaluation for a pipeline using that checkpoint. Even S1 validation is not an untouched final holdout. No VinDr holdout is used here.
+- Keep release train/val from FRAC-01 distinct from the frozen S1 split; exclude RibFrac test. The official-validation cases seen during S1 training are not independent evaluation for a pipeline using that checkpoint. Even S1 validation is not an untouched final holdout. X-Raydar is used only at the real-image fine-tuning and evaluation stages.
 - Reuse the S1 20-rib camera center and pixel-center rays. Project one **3D instance ID**, not one rib or fracture type. Unknown type (`label_code=-1`) is still a positive instance. Compare exact any-hit, selected-cutoff and S1-cutoff chord lengths; retain lost lesions in the audit.
 - Box format: `[x0,y0,x1,y1)` in original detector pixels. Masks are independent. Assign rib ID conservatively from the 24-label 3D anatomy; never score ribs 11/12 against a 20-channel model. Uncertain anatomy stays unassigned, independently of fracture visibility.
 

@@ -45,9 +45,6 @@ def test_prepare_runner_selects_complete_environment(
 
     files = tmp_path / "data" / "fracture"
     for item in (
-        files / "frac01_v1" / "split.json",
-        files / "frac01_v1" / "labels.json",
-        files / "releases" / "real_review_decisions.json",
         files / "frac02_raw" / "source-stub",
         tmp_path / "data" / "drr_pa_v1" / "drr_manifest.json",
     ):
@@ -105,9 +102,8 @@ exec env SLURM_JOB_ID=42 SLURM_SUBMIT_DIR="$PWD" bash "$1"
         "SLURM_SUBMIT_DIR",
         "CONDITION",
         "FRAC_DATA",
-        "BUNDLE",
-        "REVIEW_DECISIONS",
-        "REAL_RELEASE",
+        "XRAYDAR_RELEASE",
+        "XRAYDAR_ROOT",
         "DRR_ROOT",
         "PROJECTED_DRR",
         "PROJECTED_RELEASE_DIR",
@@ -117,7 +113,6 @@ exec env SLURM_JOB_ID=42 SLURM_SUBMIT_DIR="$PWD" bash "$1"
     env.update(
         PATH=str(commands) + os.pathsep + env["PATH"],
         MODE=mode,
-        REAL_SOURCE="kaggle",
         PYTHON_BIN=bad_python.as_posix(),
         FRAC03_BOOTSTRAP_PYTHON=bootstrap.as_posix(),
         FRAC_TEST_TEMPLATE=template.as_posix(),
@@ -138,9 +133,7 @@ exec env SLURM_JOB_ID=42 SLURM_SUBMIT_DIR="$PWD" bash "$1"
     assert events[-2].endswith("envs/frac03/bin/python")
     if mode == "prepare":
         assert events[-1].startswith("run scripts/finalize_fracture_release.py ")
-        assert "--download-source kaggle" in events[-1]
-        assert "real_review_decisions.json" in events[-1]
-        assert events[-1].endswith("releases/real_reviewed.json")
+        assert events[-1].endswith("releases/xraydar_v1.json")
     else:
         assert events[-1].startswith("run scripts/generate_fracture_drr.py --raw-root ")
         assert "--projected-labels --threshold-mm 0" in events[-1]

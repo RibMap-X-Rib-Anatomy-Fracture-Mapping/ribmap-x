@@ -202,20 +202,9 @@ holdout result is claimed.** See the handoff before running production.
 
 ## FRAC-01
 
-- `src/ribmapx/preprocessing/fracture_data.py` inventories RibFrac volumes and links S1 metadata.
-- `src/ribmapx/detection/audit.py` audits VinDr-CXR labels, overlap and candidate splits.
-- `scripts/inspect_fracture.py` runs both audits. See [staging and limitations](frac_task1_handoff.md).
-- `tests/test_fracture_data.py` and `tests/test_fracture_audit.py` exercise offline fixtures.
-- `scripts/frac01/qa_k384.py` checks PNGs and resized boxes and renders local overlays.
-- `scripts/frac01/overlap_qa.py` ranks image-content matches against the S0 roster.
-- `scripts/frac01/reconcile.py` builds a separate provisional split with image exclusions.
-- `tests/test_k384_qa.py`, `tests/test_overlap_qa.py` and `tests/test_frac_reconcile.py` cover these commands.
-- `scripts/frac01/reader_review.py` reproduces the canonical LF reader agreement evidence.
-- `scripts/frac01/freeze_split.py` and `prepare_labels.py` build the v1 roster and label manifest (sharing distinct-reader clustering from `src/ribmapx/detection/audit.py`).
-- `scripts/frac01/fetch_ct_headers.py` fetches 352-byte NIfTI-1 headers for the 500 released RibFrac CTs via HTTP Range.
-- `scripts/frac01/verify_ct_headers.py` compares the original CT header with both masks and records S1 split metadata.
-- `scripts/frac01/validate_bundle.py` verifies joins, label policy consistency, and CT S1 metadata, and writes the local review queue.
-- `tests/test_frac_freeze.py`, `tests/test_frac_labels.py`, and `tests/test_frac_reconcile.py` cover v1 split, label rules, header fetching, reader review, and bundle validation.
+- `src/ribmapx/preprocessing/fracture_data.py` inventories RibFrac CT volumes, fracture masks and S1 geometry.
+- `scripts/frac01/fetch_ct_headers.py` and `verify_ct_headers.py` reproduce the CT header audit. Historical real-image audit tooling is documented through the archived handoff linked from [FRAC-01](frac_task1_handoff.md).
+- `tests/test_fracture_data.py` exercises the CT intake contract.
 
 ## FRAC-02 — Projection & reader QA (PR #18, tooling only)
 
@@ -231,15 +220,15 @@ holdout result is claimed.** See the handoff before running production.
 | Path | Role |
 | --- | --- |
 | [Design](frac03_design.md), [handoff](frac_task3_handoff.md) | Evidence, decision, approval boundaries and UIT-HPC commands. |
-| `configs/detection/frac03.yaml`, `approval.json` | Shared seed-42 detector recipe and separate, currently blocked F0/F1 approvals. |
-| `src/ribmapx/detection/release.py` | `approval`, `review_template`, `load_real`, `load_drr` and pinned release validation. |
-| `src/ribmapx/detection/real_staging.py`, `kaggle_source.py` | `stage_training_data` and `stage_review_data` use private Slurm scratch for PhysioNet or Kaggle. The Kaggle adapter downloads the selected DICOMs individually. |
+| `configs/detection/frac03.yaml`, `approval.json` | Shared seed-42 detector recipe and separate, approved X-Raydar F0 manifest and separate DRR release approval. |
+| `src/ribmapx/detection/release.py` | `approval`, `finalize_real`, `read_real_release`, `load_real`, `load_drr` and pinned release validation. |
+| `src/ribmapx/detection/xraydar.py` | `build_plan`, `fetch_plan`, `validate_plan` and `stage_development` pin source labels, reader boxes, partitions and native PNG hashes. |
 | `src/ribmapx/detection/data.py` | `Sample`, `FractureDataset`, `prepare`, `restore`, `EpochSampler`, `make_loader` and synthetic fixtures. |
 | `src/ribmapx/detection/model.py` | `FractureDetector`, COCO digest check, multi-scale RPN and ignore handling before background sampling in both stages. |
 | `src/ribmapx/evaluation/fracture.py` | `evaluate_detections` on original pixel boxes, AP, FROC, FP/image and size-stratified recall. |
 | `src/ribmapx/detection/trainer.py`, `pipeline.py` | `train_epoch`, `validate`, `fit`, `load_state`, `run_pipeline` and best-only F1 transfer. |
 | `requirements_frac03.txt`, `scripts/run_hpc_fracture.sh`, `scripts/train_fracture.py` | Detector dependencies and downloader SDKs, automatic HPC environment and submission, gated production and epoch resume. |
 | `scripts/run_hpc_fracture.sh MODE=prepare-drr`, `MODE=train PROJECTED_DRR=1 CONDITION=F1` | Automated DRR label preparation and the exploratory two-stage detector run using the approved real F0 cohort. |
-| `scripts/finalize_fracture_release.py` | Checks explicit reader decisions against native DICOMs, publishes the validated off-Git real release and returns its SHA-256. |
+| `scripts/finalize_fracture_release.py` | Publishes the locked X-Raydar metadata release after checking selected native PNGs. Training also creates this manifest on first use. |
 | `scripts/audit_fracture_anchors.py`, `scripts/compare_fracture.py` | Synthetic anchor geometry and paired validation summaries. |
 | `tests/test_fracture_{detector,metrics,release,training}.py` | Offline model, geometry, label intake, metrics, stage and comparison tests. |

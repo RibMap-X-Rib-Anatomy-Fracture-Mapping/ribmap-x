@@ -40,7 +40,7 @@
 | `RibSeg v2` | CT, nhãn giải phẫu → DRR và 20 rib masks | Kiểm tra ID, affine, orientation, nhãn xương |
 | `RibFrac` | CT/nhãn gãy phục vụ nhánh fracture về sau | Chỉ ghép CT đúng ID và hệ tọa độ; không suy ra gãy nhìn thấy trên DRR |
 | `VinDr-RibCXR` | Fine-tune, validation, test segmentation | Giữ **196 ảnh train / 49 ảnh official holdout**; R1–R10, L1–L10 |
-| `VinDr-CXR` | Khảo sát nguồn nhãn gãy thật | Chưa sử dụng làm ground truth cho S0/S1 |
+| `X-Raydar Multimodal` | Ảnh thật cho detector gãy | [Phụ lục DET-F0/F1](RibMap-X_experiment_protocol.md#frac-xraydar-v1--det-f0) |
 
 - **VinDr-RibCXR Split:** Duy trì **49 ảnh official holdout** chỉ dành riêng cho **1 lần đánh giá test cuối cùng**. Chia 196 ảnh còn lại thành **80% train (156 ảnh) / 20% internal validation (40 ảnh)** theo seed `42`, nhóm theo patient/case ID khi có thông tin. Manifest đã khóa: `data/splits/vindr_ribcxr_real_v1.json` (SHA-256 `e3d5ce8c2648b4a9966244b11bd09aea9b130aa6fec2321eb957ea1162610bb6`). S0 và S1 sử dụng **chính xác cùng** real train, internal validation và holdout test split này.
 - **DRR Data Split:** Phân chia CT thành **80% DRR train / 20% DRR validation**, seed `42`, theo patient/CT gốc **TRƯỚC KHI RENDER**; toàn bộ ảnh chiếu sinh từ cùng một CT volume phải nằm trọn vẹn trong cùng một partition. Tuyệt đối không để rò rỉ ca bệnh giữa các tập train và validation. Kiểm tra chéo (ID audit) để bảo đảm không có bệnh nhân trùng giữa RibSeg v2 và VinDr-RibCXR.

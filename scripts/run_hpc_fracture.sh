@@ -30,16 +30,14 @@ export PIP_CACHE_DIR="${PIP_CACHE_DIR:-$project/.cache/pip}"
 export PYTHONPATH="$repo/src${PYTHONPATH:+:$PYTHONPATH}"
 export MODE="${MODE:-smoke}" CONDITION="${CONDITION:-F1}"
 condition="$CONDITION"
-if [[ "$MODE" == prepare ]]; then
-    export REAL_SOURCE="${REAL_SOURCE:-kaggle}"
-else
-    export REAL_SOURCE="${REAL_SOURCE:-disk}"
-fi
 export FRAC_DATA="${FRAC_DATA:-$project/data/fracture}"
-export BUNDLE="${BUNDLE:-$FRAC_DATA/frac01_v1}"
-export REVIEW_DECISIONS="${REVIEW_DECISIONS:-$FRAC_DATA/releases/real_review_decisions.json}"
-export REAL_RELEASE="${REAL_RELEASE:-$FRAC_DATA/releases/real_reviewed.json}"
-export REAL_ROOT="${REAL_ROOT:-$FRAC_DATA/vindr-cxr}"
+export REAL_RELEASE="${XRAYDAR_RELEASE:-$FRAC_DATA/releases/xraydar_v1.json}"
+export REAL_ROOT="${XRAYDAR_ROOT:-}"
+real_flags=()
+if [[ -n "$REAL_ROOT" && ( "$MODE" == prepare || "$MODE" == train ) ]]; then
+    [[ -d "$REAL_ROOT/images" ]] || { echo "Missing X-Raydar images directory: $REAL_ROOT/images" >&2; exit 2; }
+    real_flags+=(--real-root "$REAL_ROOT")
+fi
 export DRR_ROOT="${DRR_ROOT:-$project/data/drr_pa_v1}"
 export RIBFRAC_ROOT="${RIBFRAC_ROOT:-$FRAC_DATA/frac02_raw}"
 export PROJECTED_RELEASE_DIR="${PROJECTED_RELEASE_DIR:-$FRAC_DATA/releases/drr_projected}"
@@ -65,9 +63,6 @@ check_files() {
 case "$MODE" in
     smoke) ;;
     prepare)
-        [[ "$REAL_SOURCE" == kaggle || "$REAL_SOURCE" == physionet ]] ||
-            { echo "Prepare requires REAL_SOURCE=kaggle or physionet." >&2; exit 2; }
-        check_files "$BUNDLE/split.json" "$BUNDLE/labels.json" "$REVIEW_DECISIONS"
         [[ ! -e "$REAL_RELEASE" ]] ||
             { echo "Release already exists: $REAL_RELEASE" >&2; exit 2; }
         ;;
@@ -78,11 +73,6 @@ case "$MODE" in
             { echo "Projected release directory already exists: $PROJECTED_RELEASE_DIR" >&2; exit 2; }
         ;;
     train)
-        case "$REAL_SOURCE" in
-            disk|physionet|kaggle) ;;
-            *) echo "REAL_SOURCE must be disk, physionet or kaggle." >&2; exit 2 ;;
-        esac
-        check_files "$BUNDLE/split.json" "$BUNDLE/labels.json" "$REAL_RELEASE"
         if [[ "$condition" == F1 ]]; then
             check_files "$DRR_RELEASE" "$DRR_ROOT/drr_manifest.json"
         fi
@@ -106,7 +96,7 @@ for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
         if version(name).split("+", 1)[0] != expected:
             raise SystemExit(1)
 
-import cv2, nibabel, pydicom, torch, torchvision, yaml
+import cv2, nibabel, requests, torch, torchvision, yaml
 from PIL import Image
 
 if torch.version.cuda is None or not torchvision.extension._has_ops():
@@ -168,10 +158,7 @@ case "${MODE:-smoke}" in
     smoke) args+=(--full-smoke) ;;
     prepare)
         exec "$python_bin" scripts/finalize_fracture_release.py \
-            --bundle "${BUNDLE:?FRAC-01 bundle required}" \
-            --review "${REVIEW_DECISIONS:?Completed reader decisions required}" \
-            --download-source "${REAL_SOURCE:-kaggle}" \
-            --output "${REAL_RELEASE:?Output release path required}"
+            --output "${REAL_RELEASE:?Output release path required}" "${real_flags[@]}"
         ;;
     prepare-drr)
         exec "$python_bin" scripts/generate_fracture_drr.py \
@@ -179,14 +166,12 @@ case "${MODE:-smoke}" in
             --projected-labels --threshold-mm 0 --output "$PROJECTED_RELEASE_DIR"
         ;;
     train)
-        args+=(--bundle "${BUNDLE:?FRAC-01 bundle required}"
-               --real-release "${REAL_RELEASE:?Reviewed real JSON required}")
-        case "${REAL_SOURCE:-disk}" in
-            disk) args+=(--real-root "${REAL_ROOT:?Original DICOM directory required}") ;;
-            physionet) args+=(--stage-physionet) ;;
-            kaggle) args+=(--stage-kaggle) ;;
-            *) echo "REAL_SOURCE must be disk, physionet or kaggle" >&2; exit 2 ;;
-        esac
+        args+=(--real-release "${REAL_RELEASE:?X-Raydar release required}")
+        if [[ -n "$REAL_ROOT" ]]; then
+            args+=("${real_flags[@]}")
+        else
+            args+=(--stage-xraydar)
+        fi
         if [[ "$condition" == F1 ]]; then
             args+=(--drr-root "${DRR_ROOT:?S1 directory required}"
                    --drr-release "${DRR_RELEASE:?DRR label release required}"

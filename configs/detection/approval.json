@@ -1,13 +1,12 @@
 {
-  "protocol_amendment": null,
-  "protocol_sha256": null,
-  "config_sha256": null,
+  "protocol_amendment": "FRAC-XRAYDAR-v1",
+  "protocol_sha256": "ef4d60215e30f07fe1be479120ae1b3aac9afd8ed7b4a7b8eb06124e4693cecc",
+  "config_sha256": "a058bc8e2f3085184eef1976a4b89f5f91df11588072e1ab9d03eb65c633056a",
   "real": {
-    "status": "BLOCKED",
-    "reviewed_release_sha256": null,
-    "dua_verified": false,
-    "overlap_cleared": false,
-    "reader_review_complete": false
+    "status": "APPROVED",
+    "source": "X-Raydar",
+    "plan_sha256": "73c0feb4fa41814a2c53f15febec480029dd024b2e02ca917b75676c0abe1ac4",
+    "release_sha256": "7233fa34abf6ae384c9ef2759fb5874318432f8da87e8101207e3bf3665a0635"
   },
   "drr": {
     "status": "BLOCKED",

@@ -12,7 +12,7 @@ Cả nhóm làm rõ RibMap-X sẽ nhận ảnh X-quang ngực và tạo ra nhữ
 
 ### Mốc 2 — Kiểm tra dữ liệu và xác nhận tính khả thi
 
-Nhóm kiểm tra quyền truy cập, giấy phép sử dụng, nội dung nhãn và số lượng mẫu thực tế của từng nguồn trước khi bắt đầu huấn luyện. **RibSeg v2** cung cấp CT và nhãn xương để xây dựng bản đồ xương trên ảnh mô phỏng; **RibFrac** cung cấp thông tin gãy trên CT, nhưng chỉ được ghép với RibSeg v2 nếu đối chiếu chính xác mã ca và hệ tọa độ. **VinDr-RibCXR** là nguồn X-quang thật để huấn luyện và kiểm tra bản đồ/đánh số xương, với phạm vi nhãn R1–R10 và L1–L10. **VinDr-CXR** được khảo sát cho nhánh phát hiện gãy, song không được mặc định có đủ ca gãy được chú giải để đánh giá đáng tin cậy. Đồng thời, nhóm kiểm tra dung lượng lưu trữ, GPU và khả năng tạo DRR. Kết thúc mốc này phải biết chắc dữ liệu nào dùng được, dữ liệu nào chưa đủ và các thí nghiệm thực sự khả thi.
+Nhóm kiểm tra quyền truy cập, giấy phép sử dụng, nội dung nhãn và số lượng mẫu thực tế của từng nguồn trước khi bắt đầu huấn luyện. **RibSeg v2** cung cấp CT và nhãn xương để xây dựng bản đồ xương trên ảnh mô phỏng; **RibFrac** cung cấp thông tin gãy trên CT, nhưng chỉ được ghép với RibSeg v2 nếu đối chiếu chính xác mã ca và hệ tọa độ. **VinDr-RibCXR** là nguồn X-quang thật để huấn luyện và kiểm tra bản đồ/đánh số xương, với phạm vi nhãn R1–R10 và L1–L10. **X-Raydar Multimodal** cung cấp ảnh thật và khung gãy cho nhánh phát hiện gãy. Đồng thời, nhóm kiểm tra dung lượng lưu trữ, GPU và khả năng tạo DRR. Kết thúc mốc này phải biết chắc dữ liệu nào dùng được, dữ liệu nào chưa đủ và các thí nghiệm thực sự khả thi.
 
 ### Mốc 3 — Chuẩn bị môi trường và quy trình làm việc
 
@@ -24,7 +24,7 @@ Nhóm xây dựng quy trình đọc, kiểm tra và chuẩn hóa ảnh cùng nh�
 
 ### Mốc 5 — Xây dựng mô hình đối chứng trên X-quang thật
 
-Nhóm bắt đầu bằng hướng đơn giản nhất: huấn luyện hoặc fine-tune một mô hình 2D trực tiếp trên X-quang thật **mà không pre-train bằng DRR**. Trọng tâm trước tiên là bản đồ và đánh số xương với VinDr-RibCXR, vì đây là nhiệm vụ có nhãn phù hợp để đo kết quả. Với phát hiện gãy, nhóm chỉ triển khai đối chứng định lượng từ VinDr-CXR nếu việc kiểm kê nhãn ở mốc 2 cho thấy dữ liệu đáp ứng yêu cầu; nếu không, phải ghi rõ giới hạn này. Trong quá trình chạy, nhóm lưu cấu hình, checkpoint, kết quả trên validation và các lỗi thường gặp. Đây là **baseline A** để so sánh với hướng học trước bằng DRR ở các mốc sau, vì vậy cần có kết quả ổn định và cách đánh giá rõ ràng trước khi chuyển tiếp.
+Nhóm bắt đầu bằng hướng đơn giản nhất: huấn luyện hoặc fine-tune một mô hình 2D trực tiếp trên X-quang thật **mà không pre-train bằng DRR**. Trọng tâm trước tiên là bản đồ và đánh số xương với VinDr-RibCXR, vì đây là nhiệm vụ có nhãn phù hợp để đo kết quả. Với phát hiện gãy, F0 học trên tập train X-Raydar, dùng cùng phân vùng ảnh thật với bước fine-tune F1. Ghi rõ giới hạn đánh giá ở cấp ảnh. Trong quá trình chạy, nhóm lưu cấu hình, checkpoint, kết quả trên validation và các lỗi thường gặp. Đây là **baseline A** để so sánh với hướng học trước bằng DRR ở các mốc sau, vì vậy cần có kết quả ổn định và cách đánh giá rõ ràng trước khi chuyển tiếp.
 
 ### Mốc 6 — Tạo và kiểm tra ảnh X-quang mô phỏng từ CT
 

@@ -2,7 +2,7 @@
 
 **Chốt một kiến trúc cho thí nghiệm thăm dò** — Faster R-CNN ResNet-50 FPN v2, khởi tạo COCO, một lớp đích `rib_fracture`, ảnh toàn trường 2048 × 2048. [Cấu hình](../configs/detection/frac03.yaml) áp dụng cho cả F0 và F1. Đây là quyết định thiết kế có thể kiểm chứng. Chưa có bằng chứng mô hình đạt SOTA trên RibMap-X hoặc phát hiện được mọi đường gãy.
 
-**Trạng thái dữ liệu** — [Phụ lục FRAC-01](RibMap-X_experiment_protocol.md#frac-01-v1--phụ-lục-kiểm-kê-và-quyết-định-khả-thi-15122026) vẫn khóa huấn luyện. Tài liệu này đề xuất quy trình để duyệt và không cấp quyền chạy. Không dùng CANDID-PTX. Giữ nguyên nhánh SEG và mọi tập test.
+**Dữ liệu thật** — [X-Raydar Multimodal](https://huggingface.co/datasets/dnamodel/xraydar-multimodal) là nguồn ảnh thật đã khóa theo [phụ lục FRAC-XRAYDAR-v1](RibMap-X_experiment_protocol.md#frac-xraydar-v1--det-f0). Dùng cùng tập train và validation cho F0 và bước fine-tune của F1.
 
 ## Căn cứ lựa chọn
 
@@ -15,16 +15,14 @@
 
 ### Giới hạn quyết định là nhãn tham chiếu
 
-[FRAC-01](frac_task1_handoff.md) ghi nhận 14.640 phim nội bộ, trong đó 88 phim có ứng viên dương. Chỉ 24 phim train, 6 phim validation và 6 phim test nội bộ có ít nhất một cụm được nhiều người đọc ủng hộ. Số cụm được ủng hộ tương ứng là 42, 10 và 11. Trên cả ba tập, 72 phim dương có ít nhất một cụm cần đọc lại. Các con số này lấy từ kiểm kê, chưa phải số mẫu qua duyệt. Nếu validation chỉ còn 10 ổ gãy, một ổ thay đổi recall 10 điểm phần trăm. Không chọn họ kiến trúc qua nhiều lần thử trên 6 phim.
-
-[VinDr-CXR](https://physionet.org/content/vindr-cxr/1.0.0/) yêu cầu quyền truy cập. Bản ảnh 384 ép vuông chỉ phục vụ kiểm kê. Dùng DICOM gốc đã xác thực và box do người đọc xác nhận trong hệ pixel ảnh gốc. Không phóng to PNG 384 để thay DICOM. Bề rộng box, độ mảnh đường gãy và khả năng nhìn thấy là ba đại lượng khác nhau.
+X-Raydar sau kiểm kê có 61 ảnh dương với 76 box trong train và 15 ảnh dương với 23 box trong validation. Có 44 ảnh dương bị giữ ngoài tập vì hai người đọc không có khung ghép được theo ngưỡng IoU 0,30. Dữ liệu chỉ có mã ảnh, nên phép chia chống trùng nội dung chính xác và kết quả được báo cáo ở cấp ảnh. Giữ 188 ảnh test riêng và ghi mẫu số khi so sánh recall trên nhóm gãy nhỏ. [Bàn giao nguồn và split](frac_task3_handoff.md).
 
 [FRAC-02](frac_task2_handoff.md) đã chiếu thử 29 ứng viên trên 4 CT train. Số box phát hành từ đợt này bằng 0. Chiếu đúng hình học chưa xác nhận ổ gãy nhìn thấy. DRR 512 đã được tạo sẵn, tăng kích thước lên 2048 chỉ để dùng chung detector. Không tự sinh thêm chi tiết hay tăng độ phân giải vật lý của DRR.
 
 ## Thiết kế đã khóa trong mã
 
 - **Độc lập với U-Net++**. Detector nhận ảnh xám lặp 3 kênh. Không lấy mask, số sườn, trọng số hoặc vùng quan tâm do SEG dự đoán. Mask S1 chỉ được đối chiếu SHA-256 khi xác minh nguồn DRR. Không loại sườn 11, 12 khỏi nhiệm vụ phát hiện.
-- **Ảnh**. DICOM một frame đơn sắc, modality LUT hoặc rescale rồi đảo MONOCHROME1. Clip P1/P99 từng ảnh, đưa về [0,1], resize song tuyến tính giữ tỷ lệ, đệm 0 ở giữa khung 2048. Chuẩn hóa ImageNet một lần trong TorchVision. Giữ nguyên tọa độ box dạng số thực `[x0,y0,x1,y1)`. Dùng đúng chiều cao và rộng sau làm tròn khi đổi hệ tọa độ.
+- **Ảnh**. PNG một frame ở độ phân giải nguồn X-Raydar, đọc dưới dạng ảnh xám. Clip P1/P99 từng ảnh, đưa về [0,1], resize song tuyến tính giữ tỷ lệ, đệm 0 ở giữa khung 2048. Chuẩn hóa ImageNet một lần trong TorchVision. Giữ nguyên tọa độ box dạng số thực `[x0,y0,x1,y1)`. Dùng đúng chiều cao và rộng sau làm tròn khi đổi hệ tọa độ.
 - **Train**. Lấy mẫu đều góc ±5°, dịch ±3%, tỷ lệ 0,95–1,05, sáng và tương phản ±10%. Biến đổi bốn góc của box dương và box cần bỏ qua bằng cùng ma trận với ảnh. Nếu bất kỳ box nào bị cắt, bỏ phép biến đổi hình học đó. Không lật, không augment validation.
 - **Đề xuất**. P2–P6 có bước 4, 8, 16, 32, 64 px. Mỗi tầng có 5 cạnh danh định bằng bước nhân với 1, 2, 3, 4, 8. Tỷ lệ cao/rộng 0,5 / 1 / 2. Giữ cả năm cỡ gốc 32–512. Nhân bản kênh objectness và từng nhóm bốn delta theo đúng thứ tự tỷ lệ rồi kích thước. Các bản sao học độc lập. Trước NMS giữ tối đa 5.000 ứng viên mỗi tầng, sau NMS 0,7 giữ 2.000. Đầu cuối NMS 0,5, giữ tối đa 100 box/ảnh, ngưỡng đầu vào đánh giá 0.
 - **Phân lớp**. Thay predictor bằng hai chỉ mục TorchVision, 0 dành cho nền và 1 cho `rib_fracture`. Giữ bốn loss gốc của Faster R-CNN gồm objectness, hồi quy RPN, phân lớp RoI và hồi quy RoI. Cố định thống kê BatchNorm, chỉ mở layer2–4 của ResNet và các tầng FPN/RPN/RoI. Không thay đổi 20 kênh sigmoid hay loss của SEG.
@@ -58,4 +56,4 @@ Chạy `python scripts/audit_fracture_anchors.py`. Dịch tâm box vuông qua to
 
 ### Ghi nhận công cụ
 
-Đã tham khảo các hướng dẫn thao tác của [Kassis, Agarwal, He, Patel và Brueckner, Scientific Agent Skills (2026, v2)](https://arxiv.org/abs/2609.00065) cho kiểm kê, DICOM và quy trình kiểm thử. [Bàn giao FRAC-03](frac_task3_handoff.md) mô tả cách chạy và giới hạn đã xác minh.
+Đã tham khảo các hướng dẫn thao tác của [Kassis, Agarwal, He, Patel và Brueckner, Scientific Agent Skills (2026, v2)](https://arxiv.org/abs/2609.00065) cho kiểm kê và quy trình kiểm thử. [Bàn giao FRAC-03](frac_task3_handoff.md) mô tả cách chạy và giới hạn đã xác minh.
