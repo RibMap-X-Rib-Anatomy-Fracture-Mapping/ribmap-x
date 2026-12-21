@@ -1,7 +1,7 @@
 # FRAC-02 — Fracture projection & BBox generation
 
 - **Owner:** Thành Nguyên · **Protocol:** v1.1 + FRAC-XRAYDAR-v1 · **Date:** 2026-12-19.
-- **Scope/status:** [PR #18](https://github.com/RibMap-X-Rib-Anatomy-Fracture-Mapping/ribmap-x/pull/18), branch `feat/frac-02-projection`, PR1 tooling and reader QA. PR2 threshold lock and reviewed dataset release: **blocked**.
+- **Scope/status:** [PR #18](https://github.com/RibMap-X-Rib-Anatomy-Fracture-Mapping/ribmap-x/pull/18), projection tooling and reader QA. Job 479260 built the projected release for F1-PROJECTED. The independently reviewed dataset release remains blocked.
 - **Upstream:** [FRAC-01](frac_task1_handoff.md), [CT audit](s1_task1_handoff.md), [PA camera and DRR export](s1_task2_handoff.md). **Consumers:** FRAC-03 detector and FRAC-04 association.
 
 ## 1. Scope
@@ -102,7 +102,7 @@ MODE=prepare-drr RIBFRAC_ROOT=/datastore/khanhnd/vixray/data/fracture/frac02_raw
   bash scripts/run_hpc_fracture.sh
 ```
 
-Kết quả mặc định nằm ở `../data/fracture/releases/drr_projected/`. `PROJECTED_RELEASE_DIR` đổi thư mục ngoài Git nếu cần chạy lại với đầu vào mới. Mã băm và số ảnh của bản chạy thật được xác định sau khi job hoàn tất. 489 ảnh PA khớp cohort là số ứng viên đầu vào. Số ảnh và box xuất ra phụ thuộc kết quả chiếu và điều kiện kiểm tra.
+Kết quả mặc định nằm ở `../data/fracture/releases/drr_projected/`. `PROJECTED_RELEASE_DIR` đổi thư mục ngoài Git nếu cần chạy lại với đầu vào mới. Mã băm và số ảnh thực tế của job 479260 được ghi ở mục 9.
 
 `MODE=full-f1 bash scripts/run_hpc_fracture.sh` nộp một job dùng lại hoặc tạo nhãn DRR rồi chạy cả pretrain và fine-tune X-Raydar. [Lệnh F1 đầy đủ](frac_task3_handoff.md#3-lệnh-uit-hpc).
 
@@ -118,4 +118,10 @@ Khi `full-f1` chưa có release và `RIBFRAC_ROOT` để trống, runner gọi `
 
 `src/ribmapx/drr/ribfrac_staging.py` lập danh sách CT theo `ct_id`, khóa kích thước và hash trước tải, chỉ giải nén các mask cần dùng và trả thư mục tạm về cho audit. Bước audit phải nhận đủ danh sách 489 CT đã khóa trước khi chiếu. Sau chiếu, loader xác minh chia tập, mã băm ảnh/mask và dữ liệu train/validation trước khi công bố release. `qa.json` ghi các ca không có box đủ điều kiện sau chiếu. Phạm vi kết quả là nhãn hình học `projection_only` cho F1-PROJECTED.
 
-Trên máy phát triển đã tải CT và nhãn thật, audit và chiếu 8 CT đại diện, rồi nạp lại release bằng loader F1. Train có 2 ảnh dương và 3 box. Validation có 6 ảnh, gồm 4 dương với 5 box. SHA-256 manifest pilot là `a870040ac42a19aebcd9519b52872536e30f43075dac65a7ad4005682922c287`. Pilot nằm ngoài Git và chỉ xác minh quy trình. Chưa đo chất lượng detector từ nhãn này và chưa chạy toàn bộ job trên UIT-HPC.
+Trên máy phát triển đã tải CT và nhãn thật, audit và chiếu 8 CT đại diện, rồi nạp lại release bằng loader F1. Train có 2 ảnh dương và 3 box. Validation có 6 ảnh, gồm 4 dương với 5 box. SHA-256 manifest pilot là `a870040ac42a19aebcd9519b52872536e30f43075dac65a7ad4005682922c287`. Pilot nằm ngoài Git và chỉ xác minh quy trình.
+
+## 9. Bản chiếu dùng cho F1 trên UIT-HPC
+
+Job **479260** đã audit 489 CT và nạp bộ chiếu gồm 488 ảnh với 4.415 box. RibFrac train có 419 ảnh dương và 3.980 box. Validation có 69 ảnh, gồm 60 ảnh dương và 435 box. Kết quả giữ `label_source=projection_only` và `threshold_mm=0`. Bản dựa trên đánh giá độc lập về khả năng nhìn thấy ổ gãy vẫn chờ duyệt. [Log và kết quả detector](frac_task3_handoff.md#kết-quả-f0-và-f1-trên-uit-hpc).
+
+Bản đầy đủ ở HPC: `/datastore/khanhnd/vixray/data/fracture/releases/drr_projected/detector_projected.json`, SHA-256 `6ce6d042d36deaca06f69baf565ca5a7a13a60944380b485dd294e5bf31f8eb3` theo log và checkpoint. Lấy thêm `qa.json` cùng thư mục nếu cần giải thích trường hợp loại. Hai file này chưa có trong bản tải kết quả local. Giữ bản pilot tách riêng khi chuyển giao.

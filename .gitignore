@@ -8,6 +8,7 @@
 /checkpoints/
 /weights/
 /outputs/
+/output/hf_realese_frac/
 /artifacts/
 /runs/
 /experiments/runs/

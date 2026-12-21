@@ -144,7 +144,7 @@ trainer = Trainer(
 | Artifact | Location | Size | Exact SHA-256 | Notes |
 |---|---|---|---|---|
 | **Full PA DRR Dataset (`drr_pa_v1.tar.gz`)** | Team Google Drive (`<PENDING_UPDATE_FILE_ID>`) & HPC `/datastore/khanhnd/vixray/data/drr_pa_v1.tar.gz` | `224.38 MiB` (`235,283,680 B`) | `15efa73f2f08dcba7b1b8a7a580aa3f80d19353c89f025e2a3a56bd36801e685` | Extracts to `drr_pa_v1/`: `647` PNG+NPZ pairs + `drr_manifest.json` (`646 VALID = 516 train + 130 val`, `1 EXCLUDED`) |
-| **Unpacked DRR Manifest (`drr_manifest.json`)** | Inside `drr_pa_v1.tar.gz` | `227.66 MiB` unpacked | `1e75441f87e42306c282097f026a32c49b79d93af5471554155b8a518f0e685` | Verified with `--verify-checksums` after bulk render |
+| **Unpacked DRR Manifest (`drr_manifest.json`)** | Inside `drr_pa_v1.tar.gz` | 5,811,930 B | Canonical JSON `1e75441f87e42306c282097f026a32c49b79d93af5471554155b8a518f0e6f8b` | Matches the [render report](s1_drr_hpc_run_report.json) and [FRAC-02 audit](frac_task2_handoff.md). |
 | **Frozen CT Split (`configs/splits/ribseg_ct_v1.json`)** | Tracked on Git `main` | ~60 KB | `core_partitions_sha256 = a92c523264cb1f9aba4a7b6a1249262f367b26f7f36e39499c94d6f3a6e8241b` | `517 train`, `130 val`, `13 excluded` (`seed=42`) |
 | **S1 Task 1+Pilot Verification Zip (`ribseg_task1_handoff_bundle.zip`)** | Team Google Drive (`<PENDING_UPDATE_FILE_ID>`) | `29.96 MiB` (`31,420,573 B`) | — | Contains `ribseg_ct_manifest.json`, `drr_pa_pilot_v1/`, `ribseg_qa/`, `drr_qa/` |
 

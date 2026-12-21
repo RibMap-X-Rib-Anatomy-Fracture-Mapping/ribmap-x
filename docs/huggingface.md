@@ -15,7 +15,7 @@
 
 *Đây là hai **phiên bản thí nghiệm của cùng nhiệm vụ rib segmentation**, không phải hai model chạy song song trong app.* Tên trên là tên dự kiến từ kế hoạch nhóm; nếu repo thực tế có tên khác, thay `repo_id` trong các ví dụ. Hai repo có thể để **Private** trong thời gian thực hiện đồ án.
 
-Về sau có thể có `fracture-det-no-drr` (F0), `fracture-det-drr-ft` (F1) **nếu dữ liệu cho phép**. Ứng dụng RibMap-X cuối cùng chỉ chọn **một checkpoint segmentation + một checkpoint detection**, rồi chạy association/uncertainty từ code GitHub. Không phải gộp hai file weights hoặc train tuần tự segmentation thành detection.
+Nhánh phát hiện gãy đã chuẩn bị hai model release local riêng. [Bộ phát hành detector FRAC-03](#bộ-phát-hành-detector-frac-03). Ứng dụng RibMap-X chọn một checkpoint segmentation và một checkpoint detection, sau đó liên kết kết quả từ code GitHub.
 
 ## 2. Dùng các mục trên trang Hugging Face
 
@@ -202,3 +202,30 @@ HF là nơi lưu **artifacts**, không phải mặc định có GPU miễn phí.
 - [Access tokens và scope](https://huggingface.co/docs/hub/security-tokens)
 
 **Nguyên tắc ngắn gọn:** `GitHub = code + cấu hình`, `Local/Lab = dữ liệu + training`, `Hugging Face = checkpoint được duyệt + phiên bản cố định + Model Card`; **S0 vs S1 là phép so sánh nghiên cứu, không phải hai model của app cuối**.
+
+## Bộ phát hành detector FRAC-03
+
+Hai bộ file đã được chuẩn bị tại `output/hf_realese_frac/`. Tên đích dưới đây dành cho kho model riêng của nhóm. `hf_revision` đang để `null` vì đây là các bản local.
+
+| Thư mục con cần chọn | Model repository đích | Nguồn trọng số |
+|---|---|---|
+| `rib-frac-det-f0/` | `ribmap-x-team/rib-frac-det-f0` | `XRAYDAR-DET-F0-42-001/finetune/best.pt` |
+| `rib-frac-det-f1-projected/` | `ribmap-x-team/rib-frac-det-f1-projected` | `XRAYDAR-DET-F1-PROJECTED-42-001/finetune/best.pt` |
+
+Ở tab **Files and versions → Add file → Upload files** của từng Model repository, đưa **sáu file của đúng thư mục con** lên thư mục gốc của repo. Gói gồm `README.md` cho model card, `model.safetensors` cho weights-only, `config.json` để khởi tạo detector, `experiment.json` cho provenance, `metrics.json` cho validation và `SHA256SUMS` để kiểm tra. Khi đã xuất bản, ghi `repo_id`, full commit SHA của Hub và SHA trọng số vào hồ sơ bàn giao. [Hướng dẫn tải lên](https://huggingface.co/docs/huggingface_hub/guides/upload).
+
+`paired_validation.json` ở thư mục cha dành cho nhóm. Các checkpoint pretrain, last, log và dataset giữ ở HPC hoặc kho hạn chế được mô tả trong [bàn giao FRAC-04](frac_task4_handoff.md). Khi cần chạy lại F1, dùng checkpoint liên quan trong run HPC. Cả hai bộ model hiện dùng cho đánh giá nghiên cứu. Kiểm tra quyền chia sẻ và quyền truy cập nhóm trước khi xuất bản. [Điều kiện nguồn X-Raydar](https://huggingface.co/datasets/dnamodel/xraydar-multimodal) · [RibFrac](https://zenodo.org/records/3893508).
+
+### Tạo lại bản local
+
+Trong môi trường FRAC-03, cài thêm `safetensors` để đóng gói. Lệnh dưới đây chạy từ gốc repo sau khi đặt hai run theo cấu trúc HPC. Nếu bản tải F1 có `pipeline_metadata.json`, `pretrain/` và `finetune/` đặt trực tiếp trong `experiments/runs/`, dùng `--f1 experiments/runs`. Đường dẫn `--out` cần chưa tồn tại.
+
+```bash
+python -m pip install safetensors
+python scripts/prepare_hf_fracture_release.py \
+  --f0 experiments/runs/XRAYDAR-DET-F0-42-001 \
+  --f1 experiments/runs/XRAYDAR-DET-F1-PROJECTED-42-001 \
+  --out output/hf_realese_frac
+```
+
+Script đối chiếu best checkpoint và config với run metadata. Nó kiểm tra nạp trọng số nghiêm ngặt và so sánh box, score, label trên cùng ảnh tổng hợp 2048 px trước và sau lưu. Khi chỉ sử dụng gói local, dùng đoạn mã nạp model trong `README.md` của từng model.

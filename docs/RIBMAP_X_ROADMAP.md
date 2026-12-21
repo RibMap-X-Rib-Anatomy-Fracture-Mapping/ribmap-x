@@ -6,6 +6,8 @@
 
 ## Lộ trình triển khai
 
+Nhánh phát hiện gãy đã có hai detector F0 và F1-PROJECTED được đối chiếu trên validation X-Raydar. F0 có FROC trung bình cao hơn và được ưu tiên khi bắt đầu tích hợp. F1-PROJECTED được giữ để so sánh. Bước tiếp theo là liên kết box với sườn trên ảnh gốc, bổ sung nhãn tham chiếu nếu đo độ đúng số sườn trên ảnh thật và khóa cấu hình trước đánh giá test. [Kết quả FRAC-03](frac_task3_handoff.md) · [Bàn giao FRAC-04](frac_task4_handoff.md).
+
 ### Mốc 1 — Thống nhất bài toán và kết quả cần xây dựng
 
 Cả nhóm làm rõ RibMap-X sẽ nhận ảnh X-quang ngực và tạo ra những kết quả nào: bản đồ các xương sườn, vị trí nghi gãy và thông tin xương tương ứng nếu xác định được. Nhóm thống nhất cách quy ước bên trái/phải, đánh số xương, định dạng đầu ra và trường hợp hệ thống phải báo **“chưa xác định”** thay vì cố đưa ra một kết luận. Cũng cần phân biệt chức năng có thể đánh giá bằng dữ liệu hiện có với chức năng mới ở mức thử nghiệm. Từ đầu, nhóm xác định rõ câu hỏi nghiên cứu chính: **học trước bằng DRR có giúp mô hình hoạt động tốt hơn trên X-quang thật hay không?** Mốc này hoàn thành khi cả nhóm có cùng một phạm vi công việc và biết cần dùng kết quả nào để chứng minh hiệu quả của đồ án.

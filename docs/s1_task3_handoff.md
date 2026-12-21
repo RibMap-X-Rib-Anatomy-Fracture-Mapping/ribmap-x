@@ -64,7 +64,7 @@ Artifacts: `pipeline_metadata.json` at run root; each `pretrain/` and `finetune/
 | Real data / frozen manifest | Authorized team storage; see `HPC_VINDR_DEPLOYMENT_GUIDE.md` and `task1_handoff.md` | Canonical manifest `e3d5ce8c2648b4a9966244b11bd09aea9b130aa6fec2321eb957ea1162610bb6` | 156/40/49; not staged locally here. |
 | Local synthetic smoke summary | `experiments/runs/s1-task3-smoke-summary.json` (ignored, not a shared download) | 3,030 B; `0a2fb2d560cd78c3077eee68329340d6fcc859d37f3c5d00388f03ccde178556` | CPU synthetic-only verification evidence; temporary checkpoints removed. |
 
-Canonical DRR manifest hash: `1e75441f87e42306c282097f026a32c49b79d93af5471554155b8a518f0e6f8b`, from `s1_drr_hpc_run_report.json` (use this exact value; Task 2 prose contains a typo). Camera hash: `b1c5a7bc029d69f156d9a4b1d0a2613e9d27f43d88b7a2d1d08356b2911452a6`. Production loading verifies actual DRR image/mask checksums, camera and CT split; real provenance includes image-source bytes, annotations, grouping and split.
+Canonical DRR manifest hash: `1e75441f87e42306c282097f026a32c49b79d93af5471554155b8a518f0e6f8b`, from `s1_drr_hpc_run_report.json`. Camera hash: `b1c5a7bc029d69f156d9a4b1d0a2613e9d27f43d88b7a2d1d08356b2911452a6`. Production loading verifies actual DRR image/mask checksums, camera and CT split; real provenance includes image-source bytes, annotations, grouping and split.
 
 No production S1 weights or new Drive/HF links exist from this task. Do not invent a download URI. Stage authorized data using the upstream handoffs; smoke below requires no dataset/network.
 

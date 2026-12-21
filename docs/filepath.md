@@ -206,7 +206,7 @@ holdout result is claimed.** See the handoff before running production.
 - `scripts/frac01/fetch_ct_headers.py` and `verify_ct_headers.py` reproduce the CT header audit. Historical real-image audit tooling is documented through the archived handoff linked from [FRAC-01](frac_task1_handoff.md).
 - `tests/test_fracture_data.py` exercises the CT intake contract.
 
-## FRAC-02 — Projection & reader QA (PR #18, tooling only)
+## FRAC-02 — Projection & reader QA
 
 - `scripts/prepare_frac02_inputs.py`: select verified official train/val cases from the FRAC-01 audit.
 - `scripts/generate_fracture_drr.py`: CLI for `ribmapx.drr.generate_fracture_dataset`; `src/ribmapx/drr/fracture_pipeline.py` owns review validation, provenance and detector export.
@@ -232,4 +232,9 @@ holdout result is claimed.** See the handoff before running production.
 | `scripts/run_hpc_fracture.sh MODE=full-f1` | One exploratory F1 job. Reuses or creates the projected DRR release, pretrains on DRR and fine-tunes on the approved real F0 cohort. `MODE=prepare-drr` can publish projected labels by itself. |
 | `scripts/finalize_fracture_release.py` | Publishes the locked X-Raydar metadata release after checking selected native PNGs. Training also creates this manifest on first use. |
 | `scripts/audit_fracture_anchors.py`, `scripts/compare_fracture.py` | Synthetic anchor geometry and paired validation summaries. |
+| `scripts/prepare_hf_fracture_release.py --f0 RUN --f1 RUN --out NEW_DIR` | Verifies paired completed runs and selected checkpoints. Exports and verifies weight-only model packages, with aggregate validation metrics and provenance. See [Hub packaging](huggingface.md#bộ-phát-hành-detector-frac-03). |
 | `tests/test_fracture_{detector,metrics,release,training}.py` | Offline model, geometry, label intake, metrics, stage and comparison tests. |
+
+## FRAC-04 — Anatomical association and integrated evaluation
+
+[Handoff and evaluation contract](frac_task4_handoff.md) identifies both detector candidates and the segmentation interface. Compare detector boxes from `ribmapx.detection.data.restore` with segmentation masks in original image coordinates. Preserve the 20 independently predicted rib channels and support `unassigned` when association is ambiguous. The association implementation belongs to FRAC-04.

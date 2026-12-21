@@ -1,8 +1,46 @@
 # FRAC-03 · Detector gãy xương sườn với X-Raydar
 
-- **Trạng thái**: dữ liệu X-Raydar train/val đã kiểm tra tại máy phát triển. Có thể nộp F0 trên UIT-HPC. F1-PROJECTED cần nhãn DRR chiếu tự động. F1 có nhãn DRR do người đọc kiểm tra cần bản phát hành FRAC-02 đã duyệt.
+- **Trạng thái**: F0 và F1-PROJECTED đã hoàn thành trên UIT-HPC, đối chiếu được log, checkpoint và kết quả validation. Sẵn sàng bàn giao hai detector nghiên cứu cho [FRAC-04](frac_task4_handoff.md). F1 với nhãn DRR được duyệt độc lập và đánh giá test còn pending.
 - **Giao thức**: [FRAC-XRAYDAR-v1](RibMap-X_experiment_protocol.md#frac-xraydar-v1--det-f0), [kiến trúc](frac03_design.md), [phê duyệt dataset](../configs/detection/approval.json).
 - **Bên tiếp nhận**: nhóm chạy UIT-HPC, FRAC-02 và FRAC-04. Đối chiếu [nguồn CT](frac_task1_handoff.md) và [nhãn DRR](frac_task2_handoff.md).
+
+## Kết quả F0 và F1 trên UIT-HPC
+
+Job **477771** hoàn tất run `XRAYDAR-DET-F0-42-001`. Job **479260** hoàn tất `XRAYDAR-DET-F1-PROJECTED-42-001`, gồm chuẩn bị DRR, pretrain và fine-tune. Hai lượt dùng cùng seed 42, cấu hình detector, X-Raydar release và validation gồm 149 ảnh, 15 ảnh dương, 23 box và 4 vùng ignore. Job chạy trên H200 MIG 2g.35gb với Torch 2.5.1+cu121 và TorchVision 0.20.1+cu121. Commit F0 là `83d42c5`, F1 là `98d0ed1`. Báo cáo so sánh giữ `same_environment=false` vì snapshot code khác nhau. Training recipe và điều kiện validation đã được đối chiếu bằng `scripts/compare_fracture.py`.
+
+| Giai đoạn | Epoch chạy | Epoch tốt nhất, gốc 0 | Thời gian | VRAM PyTorch đỉnh | SHA-256 `best.pt` |
+|---|---:|---:|---:|---:|---|
+| F0 fine-tune | 49 | 28 | 52,0 phút | 4,37 GiB | `6b926e25acc2839742a79c4d65d4c687c5d0b1dad3bff905589d3823e41e60ed` |
+| F1 DRR pretrain | 47 | 34 | 71,4 phút | 4,87 GiB | `8035d3f08408056792559b683bfe6d4ef822fcec21f5b9ae59db967f8bf721e6` |
+| F1 X-Raydar fine-tune | 29 | 8 | 30,8 phút | 4,38 GiB | `a7df69e44f5a380b90ea70d0507e63c225716a073b594ce841bcdcc8cde9af99` |
+
+SHA checkpoint DRR chính là `source_sha256` của bước fine-tune F1. Đã xác minh byte SHA-256 của cả `best.pt` và `last.pt` của ba giai đoạn bằng bản tải local. Đối chiếu `best_validation.json` với metric trong checkpoint. `last.pt` phục vụ lưu vết và resume, bộ HF lấy trọng số fine-tune từ `best.pt`. Thư mục run HPC nằm dưới `experiments/runs/`. Bản tải F1 local chứa `experiments/runs/pipeline_metadata.json`, `pretrain/` và `finetune/` trực tiếp dưới `experiments/runs/`.
+
+| Validation X-Raydar | F0 | F1-PROJECTED |
+|---|---:|---:|
+| FROC trung bình | 0,08075 | 0,06211 |
+| AP50 | 0,02574 | 0,05387 |
+| AP75 | 0,00000437 | 0,00000 |
+| mAP@0.50–0.95 | 0,00393 | 0,01613 |
+| Recall tại 0,01 FP/ảnh | 0,00% | 4,35% |
+| Recall tại 0,25 FP/ảnh | 13,04% | 8,70% |
+| Recall tại 0,5 FP/ảnh | 17,39% | 8,70% |
+| Recall tại 1 FP/ảnh | 17,39% | 8,70% |
+| TP / FP / FN tại score 0,5 và IoU 0,5 | 3 / 28 / 20 | 0 / 0 / 23 |
+| Precision tại score 0,5 | 9,68% | Không xác định vì không có dự đoán |
+| Recall tại score 0,5 | 13,04% | 0,00% |
+| FP/ảnh tại score 0,5 | 0,18792 | 0,00000 |
+
+F1 tăng AP50 2,81 điểm phần trăm và giảm FROC trung bình 1,86 điểm phần trăm. F0 dẫn theo FROC trung bình đã khóa trước và là detector ưu tiên để thử tích hợp. F1 cần chọn và khóa điểm vận hành trên validation nếu muốn đối chiếu ở ngưỡng khác 0,5. Chỉ có 23 box validation và hai nhóm box dưới 32 px không có mẫu. Phạm vi là đánh giá validation ở cấp ảnh, một seed. Tập test 188 ảnh còn giữ riêng và hiệu quả lâm sàng chưa được đánh giá.
+
+F1 xử lý 489 ca CT và xuất 488 ảnh có nhãn, tổng 4.415 box. Train có 419 ảnh dương với 3.980 box. Validation DRR có 69 ảnh gồm 60 ảnh dương với 435 box. Release SHA-256 `6ce6d042d36deaca06f69baf565ca5a7a13a60944380b485dd294e5bf31f8eb3` được ghi trong log và metadata checkpoint. Bản full `detector_projected.json` trên HPC cần lấy riêng nếu FRAC-04 cần đối chiếu từng ca. [Bàn giao FRAC-04](frac_task4_handoff.md).
+
+| Log tải về | SHA-256 |
+|---|---|
+| `frac03-477771.out` | `9aab4db3a6cf2495e070ab1bbea229ed3d8cccd2663be81c683c680c361be87b` |
+| `frac03-477771.err` | `ac8b66df7a6833eb03ff741cf810af59e803a64c176982a7ff115a7f0204a7ee` |
+| `frac03-479260.out` | `5a6e77cde06aa780f0fc57fe88711c76774745b1b108c3e4f382eee9d557dd1a` |
+| `frac03-479260.err` | `6763c178cebba153787a39f2ac8bbff11b2b73b074701040761b949746fc0f6a` |
 
 ## 1. Dữ liệu thật và phạm vi kết quả
 
@@ -55,16 +93,13 @@ Run mặc định là `experiments/runs/XRAYDAR-DET-F1-PROJECTED-42-001/`. `DRR_
 
 Máy phát triển đã tải 747 PNG từ revision khóa, xác minh kích thước file và SHA-256 từng ảnh, mở PNG, kiểm tra tất cả tọa độ qua loader, phát hành manifest với SHA-256 ở mục 2 và nạp một ảnh dương thật vào dataloader ở 2048 px. Toàn bộ 355 kiểm thử đã qua, cùng Ruff và kiểm tra cú pháp Bash. Lượt này chưa chạy optimizer trên dữ liệu X-Raydar. Tập dành cho test chỉ có metadata ID, SHA PNG và nhóm nhãn trong danh sách, không tải pixel trong bước này.
 
-Sau khi thêm `MODE=full-f1`, toàn suite đạt 359 kiểm thử. Kiểm thử Slurm giả lập xác nhận chỉ một job được nộp và cả hai đường dùng lại hoặc tạo manifest DRR đều chuyển sang lệnh train F1. Ruff và cú pháp Bash đạt. Chưa chạy `MODE=full-f1` với CT RibFrac và GPU thật trên UIT-HPC.
+Trước job 479260, kiểm thử Slurm giả lập của `MODE=full-f1` xác nhận chỉ một job được nộp và cả hai đường dùng lại hoặc tạo manifest DRR đều chuyển sang lệnh train F1. Lúc đó 359 kiểm thử, Ruff và cú pháp Bash đạt.
 
-Bản tự tải CT và nhãn đạt 362 kiểm thử. Pilot dữ liệu thật đã đi từ tải nguồn đến tạo và nạp `detector_projected.json` cho 8 CT. [Chi tiết nguồn và kết quả xác minh](frac_task2_handoff.md#8-tải-nguồn-và-tạo-nhãn-tự-động-trên-uit-hpc). F0 X-Raydar job 477771 đã hoàn tất 49 epoch và chọn epoch 28 theo FROC, với FROC trung bình 0,08075 trên validation. Chưa có kết quả F1 UIT-HPC để so với mốc này.
+Bản tự tải CT và nhãn đạt 362 kiểm thử. Pilot dữ liệu thật đã đi từ tải nguồn đến tạo và nạp `detector_projected.json` cho 8 CT. [Chi tiết nguồn và kết quả xác minh](frac_task2_handoff.md#8-tải-nguồn-và-tạo-nhãn-tự-động-trên-uit-hpc). Kết quả F0 và F1 chạy trên UIT-HPC nằm ở đầu tài liệu.
 
 Ở khung đầu vào 2048, tính kích thước box bằng căn bậc hai của diện tích sau resize giữ tỷ lệ. Box nhỏ nhất và trung vị lần lượt là 56,0 và 162,3 px trong train, 95,4 và 149,7 px trong validation. Cả 23 box validation đều ở ngoài các nhóm dưới 32 px. Đây là kích thước vùng đánh dấu. Chiều dài hoặc bề rộng của đường gãy có thể nhỏ hơn vùng đó. Vì mỗi box chiếm khoảng 4,35 điểm phần trăm recall theo ổ gãy, báo cáo kết quả như so sánh thăm dò và giữ giới hạn đánh giá cấp ảnh do thiếu mã bệnh nhân. [CLAIM 2024](https://github.com/RSNA/CLAIM/blob/main/claim_full.md).
 
-1. Nộp F0 và ghi job ID. Kiểm tra pha tải ảnh, manifest và epoch train đầu tiên.
-2. Xác nhận đầu vào CT hoặc nhãn DRR ở [FRAC-02](frac_task2_handoff.md). Chạy F1-PROJECTED khi có bản phát hành phù hợp.
-3. So sánh checkpoint trên cùng validation X-Raydar bằng `scripts/compare_fracture.py`. Báo cáo mAP, precision, recall, FROC, FP/ảnh và số ổ gãy nhỏ. Lưu ý validation có 23 box dương, báo cáo cả mẫu số khi nhận xét cải thiện.
-4. Sau khi chốt mô hình và ngưỡng, đánh giá một lần trên test dự phòng với nhãn tương ứng. Protocol này chưa có kết quả test hoặc kết luận hiệu năng trên bệnh nhân độc lập.
+Hai job đã qua bước so sánh checkpoint bằng `scripts/compare_fracture.py`. Bộ phát hành weights-only kèm config, metric và provenance dùng cho người nhận ở [hướng dẫn Hugging Face](huggingface.md#bộ-phát-hành-detector-frac-03). [FRAC-04](frac_task4_handoff.md) tiếp nhận việc khóa ngưỡng, liên kết giải phẫu và đánh giá cuối.
 
 ### Chạy thử toàn tuyến bằng ảnh tổng hợp
 
