@@ -34,21 +34,26 @@ def nonblank(value):
     return isinstance(value, str) and bool(value.strip())
 
 
-def _detector_record(rec, lesions, annotation_status, official, image_review):
+def _detector_record(
+    rec, lesions, annotation_status, official, image_review, *, projected_labels=False
+):
     """Never turn an unlocated or misregistered lesion into negative supervision."""
     boxes, ignored = [], []
     if not lesions:
         if annotation_status != "negative":
             raise ValueError("Empty instance set requires audited negative annotation")
-        if image_review["decision"] != "confirmed_negative":
+        if not projected_labels and image_review["decision"] != "confirmed_negative":
             return None
-        status = "confirmed_negative"
+        status = "annotation_negative" if projected_labels else "confirmed_negative"
     else:
         if annotation_status != "positive":
             raise ValueError("Fracture instances require a positive CT annotation")
         for lesion in lesions:
-            decision = lesion["review"]["decision"]
             bbox = lesion["bbox_xyxy"]
+            if projected_labels:
+                decision = "projected" if bbox is not None else "ambiguous"
+            else:
+                decision = lesion["review"]["decision"]
             if decision == "not_visible_aligned":
                 continue
             if decision in {"unreviewed", "misaligned"}:
@@ -63,12 +68,15 @@ def _detector_record(rec, lesions, annotation_status, official, image_review):
                 k: lesion[k]
                 for k in ("instance_id", "label_code", "rib_id", "rib_scope")
             }
-            (boxes if decision == "visible_aligned" else ignored).append(
+            (boxes if decision in {"visible_aligned", "projected"} else ignored).append(
                 {**box, "bbox_xyxy": bbox}
             )
         if not boxes:
             return None  # An annotated positive CT is never a confirmed negative.
-        status = "positive_with_ignore" if ignored else "positive_clean"
+        if projected_labels:
+            status = "projected_with_ignore" if ignored else "projected_positive"
+        else:
+            status = "positive_with_ignore" if ignored else "positive_clean"
     return {
         **{
             k: rec[k]
@@ -180,9 +188,14 @@ def generate_fracture_dataset(
     split: dict,
     *,
     min_rib_fraction: float = 0.5,
+    projected_labels: bool = False,
 ):
     if not math.isfinite(threshold_mm) or threshold_mm < 0:
         raise ValueError("threshold-mm must be finite and nonnegative")
+    if projected_labels and (reviews_path is not None or threshold_mm != 0):
+        raise ValueError(
+            "Projected labels require threshold-mm=0 without reader decisions"
+        )
     if out.exists():
         raise FileExistsError(f"Output already exists: {out}; choose a new directory")
     frac_bytes = frac_path.read_bytes()
@@ -236,6 +249,8 @@ def generate_fracture_dataset(
         "min_rib_fraction": min_rib_fraction,
         "bbox_format": "xyxy_pixels_max_exclusive",
     }
+    if projected_labels:
+        provenance["label_source"] = "projection_only"
     seen = set()
     cases, templates = [], []
     detector = {"train": [], "val": []}
@@ -347,32 +362,41 @@ def generate_fracture_dataset(
                 strata["rib_evidence_status"][lesion["rib_evidence"]["status"]] += 1
                 strata["loss_reason"][qa["loss_reason"] or "none"] += 1
                 mask = lesion.pop("mask")
-                mask_file = f"masks/{sid}_{iid}.png"
-                Image.fromarray(mask).save(root / mask_file)
-                lesion["mask_path"] = mask_file
-                mask_sha = hashlib.sha256((root / mask_file).read_bytes()).hexdigest()
-                lesion["mask_sha256"] = mask_sha
-            overlay_file = f"overlays/{sid}.png"
-            overlay_sha = write_overlay(image, lesions, root, root / overlay_file)
-            image_review = None
-            for lesion in lesions or (None,):
-                template = _review_template(
-                    rec, lesion, overlay_file, overlay_sha, provenance
-                )
-                templates.append(template)
-                review = apply_review(template, submitted)
-                decisions[review["decision"]] += 1
-                if lesion is None:
-                    image_review = review
-                    continue
-                lesion["review"] = review
+                if not projected_labels:
+                    mask_file = f"masks/{sid}_{iid}.png"
+                    Image.fromarray(mask).save(root / mask_file)
+                    lesion["mask_path"] = mask_file
+                    mask_sha = hashlib.sha256(
+                        (root / mask_file).read_bytes()
+                    ).hexdigest()
+                    lesion["mask_sha256"] = mask_sha
                 counts["lost" if lesion["bbox_xyxy"] is None else "candidates"] += 1
                 counts["overlapping_instances"] += int(
                     lesion["threshold_qa"]["overlap_pixels"] > 0
                 )
                 counts["rib_ids_assigned"] += int(lesion["rib_id"] is not None)
+            overlay_file = overlay_sha = image_review = None
+            if not projected_labels:
+                overlay_file = f"overlays/{sid}.png"
+                overlay_sha = write_overlay(image, lesions, root, root / overlay_file)
+                for lesion in lesions or (None,):
+                    template = _review_template(
+                        rec, lesion, overlay_file, overlay_sha, provenance
+                    )
+                    templates.append(template)
+                    review = apply_review(template, submitted)
+                    decisions[review["decision"]] += 1
+                    if lesion is None:
+                        image_review = review
+                    else:
+                        lesion["review"] = review
             record = _detector_record(
-                rec, lesions, row["annotation_status"], official, image_review
+                rec,
+                lesions,
+                row["annotation_status"],
+                official,
+                image_review,
+                projected_labels=projected_labels,
             )
             if record is not None:
                 mask_path = (drr_path.parent / rec["mask_relpath"]).resolve()
@@ -418,7 +442,8 @@ def generate_fracture_dataset(
                 "Unknown or stale review_key(s); use template from this projection"
             )
         dump(root / "manifest.json", {"provenance": provenance, "cases": cases})
-        dump(root / "review_template.json", templates)
+        if not projected_labels:
+            dump(root / "review_template.json", templates)
         release = {
             "schema_version": 2,
             "class_names": ["rib_fracture"],
@@ -426,7 +451,8 @@ def generate_fracture_dataset(
             "provenance": provenance,
             "partitions": detector,
         }
-        dump(root / "detector.json", {**release, "sha256": canonical_digest(release)})
+        name = "detector_projected.json" if projected_labels else "detector.json"
+        dump(root / name, {**release, "sha256": canonical_digest(release)})
         dump(
             root / "qa.json", {**counts, **strata, "review_decisions": dict(decisions)}
         )

@@ -160,7 +160,7 @@ def _box(row: dict, h: int, w: int) -> Box:
     return float(x), float(y), float(right), float(bottom)
 
 
-def _sample(root: Path, row: dict, *, drr: bool) -> Sample:
+def _sample(root: Path, row: dict, *, drr: bool, projected: bool = False) -> Sample:
     h, w = row["shape_hw"]
     require(
         type(h) is int and type(w) is int and min(h, w) > 0 and h * w <= MAX_PIXELS,
@@ -175,14 +175,19 @@ def _sample(root: Path, row: dict, *, drr: bool) -> Sample:
     boxes = tuple(_box(b, h, w) for b in row["boxes"])
     ignored = tuple(_box(b, h, w) for b in row["ignore_boxes"])
     status = row["image_status"]
+    positive, with_ignore, negative = (
+        ("projected_positive", "projected_with_ignore", "annotation_negative")
+        if projected
+        else ("positive_clean", "positive_with_ignore", "confirmed_negative")
+    )
     if boxes:
         require(
-            status == ("positive_with_ignore" if ignored else "positive_clean"),
-            "Inconsistent positive review",
+            status == (with_ignore if ignored else positive),
+            "Inconsistent positive sample status",
         )
     else:
         require(
-            not ignored and status == "confirmed_negative", "Missing confirmed negative"
+            not ignored and status == negative, "Inconsistent negative sample status"
         )
     path = _path(root, row["image_relpath"], row["image_sha256"])
     return Sample(path, row["image_sha256"], (h, w), boxes, ignored)
@@ -339,8 +344,11 @@ def load_real(bundle: Path, release: Path, root: Path, expected: str) -> Cohort:
     )
 
 
-def load_drr(release: Path, root: Path, gate: dict) -> Cohort:
-    expected = gate["reviewed_release_sha256"]
+def load_drr(release: Path, root: Path, gate: dict | None) -> Cohort:
+    """Load reviewed DRR labels, or the explicitly selected geometric release."""
+    projected = gate is None
+    expected = file_sha(release) if gate is None else gate["reviewed_release_sha256"]
+    threshold = 0 if gate is None else gate["threshold_mm"]
     doc = read_json(release, expected)
     require(
         doc.pop("sha256") == canonical_digest(doc)
@@ -351,6 +359,11 @@ def load_drr(release: Path, root: Path, gate: dict) -> Cohort:
         "Expected FRAC-02 detector.json v2",
     )
     p = doc["provenance"]
+    label_source = "projection_only" if projected else "reader_review"
+    require(
+        p.get("label_source", "reader_review") == label_source,
+        "DRR release label source does not match the selected training mode",
+    )
     split = read_json(ROOT / "configs/splits/ribseg_ct_v1.json")
     manifest = read_json(root / "drr_manifest.json")
     validate_drr_manifest(manifest, split_manifest=split)
@@ -361,7 +374,7 @@ def load_drr(release: Path, root: Path, gate: dict) -> Cohort:
         and p["s1_ct_split_sha256"] == manifest["ct_split_sha256"]
         and p["ct_split_sha256"] in {split["sha256"], manifest["ct_split_sha256"]}
         and _number(p["threshold_mm"])
-        and p["threshold_mm"] == gate["threshold_mm"]
+        and p["threshold_mm"] == threshold
         and _sha(p["frac01_sha256"])
         and bool(p["verified_by"].strip())
         and bool(
@@ -415,7 +428,7 @@ def load_drr(release: Path, root: Path, gate: dict) -> Cohort:
                 )
                 ids.add(ix)
             _path(root, row["mask_relpath"], row["mask_sha256"])
-            samples[sp].append(_sample(root, row, drr=True))
+            samples[sp].append(_sample(root, row, drr=True, projected=projected))
     membership = {
         sp: [r["ct_id"] for r in rows] for sp, rows in doc["partitions"].items()
     }
@@ -429,5 +442,6 @@ def load_drr(release: Path, root: Path, gate: dict) -> Cohort:
             "camera_sha256": CAMERA,
             "core_partitions_sha256": CT_CORE,
             "threshold_mm": p["threshold_mm"],
+            **({"label_source": label_source} if projected else {}),
         },
     )

@@ -189,10 +189,9 @@ def _label_ids(image: nib.Nifti1Image) -> set[int]:
 
 
 def _s1_manifest_data(
-    root: Path,
+    split_path: Path,
+    drr_path: Path,
 ) -> tuple[dict[str, str], dict[str, list[dict[str, Any]]], dict[str, str]]:
-    split_path = root / "ribseg_ct_v1.json"
-    drr_path = root / "drr_manifest.json"
     hashes = {}
     s1 = {}
     views: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -349,13 +348,19 @@ def _audit_case(
     }
 
 
-def audit_ct(root: Path) -> dict[str, Any]:
+def audit_ct(
+    root: Path,
+    *,
+    s1_split_path: Path | None = None,
+    drr_manifest_path: Path | None = None,
+    train_val_only: bool = False,
+) -> dict[str, Any]:
     """Audit extracted official CTs and labels recursively below a local directory.
 
     Inputs use RibFrac{n}-image/label.nii[.gz] and the three official release CSV
     filenames. Extracted RibSeg masks use RibFrac{n}-rib-seg.nii[.gz]. Optional
-    S1 manifests live directly under root. A DRR manifest requires its matching
-    ribseg_ct_v1.json. DRR references are checked at the manifest level.
+    S1 manifests default to paths directly below root. A DRR manifest requires
+    its matching ribseg_ct_v1.json. Train/validation-only mode skips test volumes.
     """
     root = Path(root)
     if not root.is_dir():
@@ -372,12 +377,17 @@ def audit_ct(root: Path) -> dict[str, Any]:
             csv_paths.append(path)
 
     labels, csv_errors, csv_hashes = _read_labels(root, csv_paths)
-    s1, views, hashes = _s1_manifest_data(root)
+    s1, views, hashes = _s1_manifest_data(
+        s1_split_path or root / "ribseg_ct_v1.json",
+        drr_manifest_path or root / "drr_manifest.json",
+    )
     partitions: dict[str, list[str]] = {partition: [] for partition in _PARTITIONS}
     cases = []
     exclusions = []
     case_ids = volumes.keys() | labels.keys() | csv_errors.keys() | views.keys()
     for case_id in sorted(case_ids, key=_case_number):
+        if train_val_only and official_split(case_id) == "test":
+            continue
         case = _audit_case(
             case_id,
             volumes[case_id],

@@ -194,12 +194,17 @@ def run_pipeline(
     real_root: Path | None = None,
     drr_release: Path | None = None,
     drr_root: Path | None = None,
+    projected_drr: bool = False,
     workers: int = 0,
     resume: bool = False,
     end_epoch: int | None = None,
     runs: Path = ROOT / "experiments/runs",
 ) -> dict:
     require(condition in {"F0", "F1"} and 1 <= sequence <= 999, "Invalid run ID")
+    require(
+        not projected_drr or (condition == "F1" and smoke is None),
+        "Projected DRR is only available for the exploratory F1 run",
+    )
     require(
         smoke in {None, "offline", "full"} and workers >= 0, "Invalid execution mode"
     )
@@ -215,7 +220,7 @@ def run_pipeline(
             "Synthetic smoke cannot accept datasets",
         )
     else:
-        gate = approval(condition)
+        gate = approval("F0" if projected_drr else condition)
         require(
             bundle and real_release and real_root,
             "Missing FRAC-01 or reviewed DICOM release",
@@ -224,8 +229,10 @@ def run_pipeline(
             bundle, real_release, real_root, gate["real"]["reviewed_release_sha256"]
         )
         if condition == "F1":
-            require(drr_release and drr_root, "Missing reviewed FRAC-02 release")
-            drr = load_drr(drr_release, drr_root, gate["drr"])
+            require(drr_release and drr_root, "Missing FRAC-02 release")
+            drr = load_drr(
+                drr_release, drr_root, None if projected_drr else gate["drr"]
+            )
         else:
             require(not (drr_release or drr_root), "F0 cannot use DRR inputs")
     target = torch.device(device)
@@ -234,7 +241,8 @@ def run_pipeline(
         and (target.type == "cpu" or torch.cuda.is_available()),
         "Requested device unavailable",
     )
-    run_id = ("SMOKE-" if smoke else "") + f"DET-{condition}-42-{sequence:03d}"
+    variant = "F1-PROJECTED" if projected_drr else condition
+    run_id = ("SMOKE-" if smoke else "") + f"DET-{variant}-42-{sequence:03d}"
     run = runs / run_id
     meta = run / "pipeline_metadata.json"
     context = {

@@ -320,3 +320,18 @@ Log tiếp theo do người vận hành gửi đã qua xác thực và tải đ�
 Lệnh `MODE=prepare REAL_SOURCE=kaggle bash scripts/run_hpc_fracture.sh` tự chọn cách tải ZIP. Đợi job trước kết thúc nếu job đó dùng cùng `REAL_RELEASE`. Khi ZIP tải xong, log báo `Kaggle extracted 8927/8927` nếu vẫn dùng đúng roster hiện tại. Sau đó đợi `prepare` ghi `real_reviewed.json` và mã SHA-256. Mỗi job mới trên scratch mới sẽ tải lại. Nếu tải ZIP vẫn báo `ConnectTimeout` đến hết số lần thử, gửi job ID và hostname trong log cho quản trị UIT-HPC để kiểm tra kết nối HTTPS đi ra từ compute node.
 
 Đã kiểm thử ZIP giả lập gồm ảnh được chọn, ảnh withheld, ảnh test và đường dẫn bất thường. Đã xác minh giữ file dở trong cùng thư mục khi thử lại, chỉ mở mục đã chọn, dọn ZIP và báo lỗi trước giải nén nếu thiếu ảnh. Checkout sạch đạt 373 kiểm thử với hai cảnh báo NumPy/NiBabel, gồm 35 kiểm thử intake và Slurm runner. Ruff và cú pháp Bash đạt. Chưa xác minh tải ZIP thật trên UIT-HPC.
+
+### F1 thử nghiệm với nhãn gãy DRR chiếu tự động
+
+`MODE=prepare-drr` chuẩn bị nhãn từ mask gãy 3D RibFrac trên ảnh PA S1 đã có. Hướng dẫn nguồn CT, thư mục và bước xuất nằm ở [bàn giao Task 2](frac_task2_handoff.md#7-tạo-nhãn-gãy-bằng-phép-chiếu-tự-động-cho-lượt-train-thử). Job tạo `detector_projected.json` và metadata nguồn ngoài Git, sau khi loader xác minh nhãn và tập train/validation. Mã băm của bộ dữ liệu thật sẽ có sau job UIT-HPC đầu tiên.
+
+Sau khi job `prepare` ghi `real_reviewed.json`, cập nhật phê duyệt F0 theo mục 4. Sau khi `prepare-drr` xuất file projected, nộp lượt thử nghiệm:
+
+```bash
+MODE=train CONDITION=F1 PROJECTED_DRR=1 REAL_SOURCE=kaggle KAGGLE_TRANSFER=archive \
+  bash scripts/run_hpc_fracture.sh
+```
+
+CLI trực tiếp dùng `--condition F1 --projected-drr` và `--drr-release` phù hợp. `load_drr(..., gate=None)` chỉ nhận v2 với `provenance.label_source=projection_only` và ngưỡng 0. `run_pipeline(..., projected_drr=True)` dùng gate ảnh thật của F0, lưu mã băm file nhãn cùng nguồn nhãn chiếu và tạo run `DET-F1-PROJECTED-42-NNN`. Seed, cấu hình detector và tập ảnh thật giữ parity. Checkpoint tốt nhất trên DRR là điểm khởi đầu của fine-tune của chính lượt thử. `--resume` ràng buộc provenance, bao gồm mã băm release tương ứng. Gate F1 chính thức vẫn yêu cầu release đã duyệt độc lập. Điểm trên validation DRR chiếu tự động đo mức khớp nhãn hình học. Dùng validation ảnh thật đã duyệt để đánh giá tác dụng của pretrain trên mục tiêu của dự án.
+
+Kiểm thử với dữ liệu tổng hợp xác nhận lệnh Slurm chuẩn bị DRR, xuất khung từ CT, bỏ ca ngoài trường nhìn, loại test khỏi kiểm kê, từ chối nạp nhầm nhãn chiếu trong lượt F1 chính thức, và truyền checkpoint pretrain sang fine-tune ở lượt thử. Toàn suite đạt 380 kiểm thử với hai cảnh báo NumPy/NiBabel. Ruff và cú pháp Bash đều đạt. Chưa tạo bộ nhãn đầy đủ hoặc chạy train biến thể này trên UIT-HPC.

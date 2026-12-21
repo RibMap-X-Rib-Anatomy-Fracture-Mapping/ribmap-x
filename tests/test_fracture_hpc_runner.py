@@ -21,8 +21,9 @@ def shell_stub(path: Path, script: str) -> None:
 
 
 @pytest.mark.parametrize("installed", [True, False])
+@pytest.mark.parametrize("mode", ["prepare", "prepare-drr"])
 def test_prepare_runner_selects_complete_environment(
-    tmp_path: Path, installed: bool
+    tmp_path: Path, installed: bool, mode: str
 ) -> None:
     git_bash = Path("C:/Program Files/Git/bin/bash.exe")
     bash = (
@@ -47,6 +48,8 @@ def test_prepare_runner_selects_complete_environment(
         files / "frac01_v1" / "split.json",
         files / "frac01_v1" / "labels.json",
         files / "releases" / "real_review_decisions.json",
+        files / "frac02_raw" / "source-stub",
+        tmp_path / "data" / "drr_pa_v1" / "drr_manifest.json",
     ):
         item.parent.mkdir(parents=True, exist_ok=True)
         item.touch()
@@ -105,11 +108,15 @@ exec env SLURM_JOB_ID=42 SLURM_SUBMIT_DIR="$PWD" bash "$1"
         "BUNDLE",
         "REVIEW_DECISIONS",
         "REAL_RELEASE",
+        "DRR_ROOT",
+        "PROJECTED_DRR",
+        "PROJECTED_RELEASE_DIR",
+        "RIBFRAC_ROOT",
     }
     env = {key: value for key, value in os.environ.items() if key not in defaults}
     env.update(
         PATH=str(commands) + os.pathsep + env["PATH"],
-        MODE="prepare",
+        MODE=mode,
         REAL_SOURCE="kaggle",
         PYTHON_BIN=bad_python.as_posix(),
         FRAC03_BOOTSTRAP_PYTHON=bootstrap.as_posix(),
@@ -129,10 +136,15 @@ exec env SLURM_JOB_ID=42 SLURM_SUBMIT_DIR="$PWD" bash "$1"
     assert completed.returncode == 0, completed.stdout + completed.stderr
     events = log.read_text(encoding="utf-8").splitlines()
     assert events[-2].endswith("envs/frac03/bin/python")
-    assert events[-1].startswith("run scripts/finalize_fracture_release.py ")
-    assert "--download-source kaggle" in events[-1]
-    assert "real_review_decisions.json" in events[-1]
-    assert events[-1].endswith("releases/real_reviewed.json")
+    if mode == "prepare":
+        assert events[-1].startswith("run scripts/finalize_fracture_release.py ")
+        assert "--download-source kaggle" in events[-1]
+        assert "real_review_decisions.json" in events[-1]
+        assert events[-1].endswith("releases/real_reviewed.json")
+    else:
+        assert events[-1].startswith("run scripts/generate_fracture_drr.py --raw-root ")
+        assert "--projected-labels --threshold-mm 0" in events[-1]
+        assert events[-1].endswith("releases/drr_projected")
     assert sum(
         line.startswith("-m pip --require-virtualenv install") for line in events
     ) == (0 if installed else 2)

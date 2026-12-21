@@ -41,7 +41,20 @@ export REVIEW_DECISIONS="${REVIEW_DECISIONS:-$FRAC_DATA/releases/real_review_dec
 export REAL_RELEASE="${REAL_RELEASE:-$FRAC_DATA/releases/real_reviewed.json}"
 export REAL_ROOT="${REAL_ROOT:-$FRAC_DATA/vindr-cxr}"
 export DRR_ROOT="${DRR_ROOT:-$project/data/drr_pa_v1}"
-export DRR_RELEASE="${DRR_RELEASE:-$FRAC_DATA/releases/detector.json}"
+export RIBFRAC_ROOT="${RIBFRAC_ROOT:-$FRAC_DATA/frac02_raw}"
+export PROJECTED_RELEASE_DIR="${PROJECTED_RELEASE_DIR:-$FRAC_DATA/releases/drr_projected}"
+export PROJECTED_DRR="${PROJECTED_DRR:-0}"
+drr_flags=()
+case "$PROJECTED_DRR" in
+    0) export DRR_RELEASE="${DRR_RELEASE:-$FRAC_DATA/releases/detector.json}" ;;
+    1)
+        [[ "$MODE" == train && "$condition" == F1 ]] ||
+            { echo "PROJECTED_DRR=1 requires MODE=train and CONDITION=F1." >&2; exit 2; }
+        export DRR_RELEASE="${DRR_RELEASE:-$PROJECTED_RELEASE_DIR/detector_projected.json}"
+        drr_flags+=(--projected-drr)
+        ;;
+    *) echo "PROJECTED_DRR must be 0 or 1." >&2; exit 2 ;;
+esac
 
 check_files() {
     for path in "$@"; do
@@ -58,6 +71,12 @@ case "$MODE" in
         [[ ! -e "$REAL_RELEASE" ]] ||
             { echo "Release already exists: $REAL_RELEASE" >&2; exit 2; }
         ;;
+    prepare-drr)
+        check_files "$DRR_ROOT/drr_manifest.json"
+        [[ -d "$RIBFRAC_ROOT" ]] || { echo "Missing extracted RibFrac root: $RIBFRAC_ROOT" >&2; exit 2; }
+        [[ ! -e "$PROJECTED_RELEASE_DIR" ]] ||
+            { echo "Projected release directory already exists: $PROJECTED_RELEASE_DIR" >&2; exit 2; }
+        ;;
     train)
         case "$REAL_SOURCE" in
             disk|physionet|kaggle) ;;
@@ -68,7 +87,7 @@ case "$MODE" in
             check_files "$DRR_RELEASE" "$DRR_ROOT/drr_manifest.json"
         fi
         ;;
-    *) echo "MODE must be smoke, prepare or train" >&2; exit 2 ;;
+    *) echo "MODE must be smoke, prepare, prepare-drr or train" >&2; exit 2 ;;
 esac
 [[ "$condition" == F0 || "$condition" == F1 ]] ||
     { echo "CONDITION must be F0 or F1." >&2; exit 2; }
@@ -134,11 +153,11 @@ export PYTHON_BIN="$python_bin"
 echo "FRAC-03 Python: $PYTHON_BIN" >&2
 
 if [[ "$MODE" == train ]]; then
-    "$python_bin" scripts/train_fracture.py --condition "$condition" --check-gate
+    "$python_bin" scripts/train_fracture.py --condition "$condition" --check-gate "${drr_flags[@]}"
 fi
 if [[ -z "${SLURM_JOB_ID:-}" ]]; then
     mkdir -p logs
-    if [[ "$MODE" != prepare ]]; then
+    if [[ "$MODE" == train || "$MODE" == smoke ]]; then
         "$python_bin" scripts/train_fracture.py --cache-weights
     fi
     exec sbatch "$@" scripts/run_hpc_fracture.sh
@@ -154,6 +173,11 @@ case "${MODE:-smoke}" in
             --download-source "${REAL_SOURCE:-kaggle}" \
             --output "${REAL_RELEASE:?Output release path required}"
         ;;
+    prepare-drr)
+        exec "$python_bin" scripts/generate_fracture_drr.py \
+            --raw-root "$RIBFRAC_ROOT" --s1-manifest "$DRR_ROOT/drr_manifest.json" \
+            --projected-labels --threshold-mm 0 --output "$PROJECTED_RELEASE_DIR"
+        ;;
     train)
         args+=(--bundle "${BUNDLE:?FRAC-01 bundle required}"
                --real-release "${REAL_RELEASE:?Reviewed real JSON required}")
@@ -165,10 +189,11 @@ case "${MODE:-smoke}" in
         esac
         if [[ "$condition" == F1 ]]; then
             args+=(--drr-root "${DRR_ROOT:?S1 directory required}"
-                   --drr-release "${DRR_RELEASE:?Reviewed detector.json required}")
+                   --drr-release "${DRR_RELEASE:?DRR label release required}"
+                   "${drr_flags[@]}")
         fi
         ;;
-    *) echo "MODE must be smoke, prepare or train" >&2; exit 2 ;;
+    *) echo "MODE must be smoke, prepare, prepare-drr or train" >&2; exit 2 ;;
 esac
 if [[ "${RESUME:-0}" == 1 ]]; then args+=(--resume); fi
 if [[ -n "${END_EPOCH:-}" ]]; then args+=(--end-epoch "$END_EPOCH"); fi

@@ -221,6 +221,7 @@ holdout result is claimed.** See the handoff before running production.
 
 - `scripts/prepare_frac02_inputs.py`: select verified official train/val cases from the FRAC-01 audit.
 - `scripts/generate_fracture_drr.py`: CLI for `ribmapx.drr.generate_fracture_dataset`; `src/ribmapx/drr/fracture_pipeline.py` owns review validation, provenance and detector export.
+- `scripts/generate_fracture_drr.py --raw-root ... --projected-labels --threshold-mm 0`: verifies staged CT sources and writes `detector_projected.json` for the exploratory F1 run. `src/ribmapx/preprocessing/fracture_data.py:audit_ct` can take explicit S1 manifest paths and limit the inventory to train/validation.
 - `src/ribmapx/drr/fracture_inputs.py`, `fracture_projection.py`, `fracture_overlay.py`: verified S1 sources, exact per-instance projection and reviewer visualization.
 - `tests/test_frac02_inputs.py`, `test_fracture_projection.py`, `test_fracture_drr_pipeline.py`, `test_fracture_overlay.py`: intake, geometry, review/export and overlay coverage.
 - [FRAC-02 handoff](frac_task2_handoff.md): portable artifact contract, known pilot hashes and separate clinical review/release gates.
@@ -238,6 +239,7 @@ holdout result is claimed.** See the handoff before running production.
 | `src/ribmapx/evaluation/fracture.py` | `evaluate_detections` on original pixel boxes, AP, FROC, FP/image and size-stratified recall. |
 | `src/ribmapx/detection/trainer.py`, `pipeline.py` | `train_epoch`, `validate`, `fit`, `load_state`, `run_pipeline` and best-only F1 transfer. |
 | `requirements_frac03.txt`, `scripts/run_hpc_fracture.sh`, `scripts/train_fracture.py` | Detector dependencies and downloader SDKs, automatic HPC environment and submission, gated production and epoch resume. |
+| `scripts/run_hpc_fracture.sh MODE=prepare-drr`, `MODE=train PROJECTED_DRR=1 CONDITION=F1` | Automated DRR label preparation and the exploratory two-stage detector run using the approved real F0 cohort. |
 | `scripts/finalize_fracture_release.py` | Checks explicit reader decisions against native DICOMs, publishes the validated off-Git real release and returns its SHA-256. |
 | `scripts/audit_fracture_anchors.py`, `scripts/compare_fracture.py` | Synthetic anchor geometry and paired validation summaries. |
 | `tests/test_fracture_{detector,metrics,release,training}.py` | Offline model, geometry, label intake, metrics, stage and comparison tests. |

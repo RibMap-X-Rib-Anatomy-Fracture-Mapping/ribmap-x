@@ -16,7 +16,7 @@ from pydicom.uid import (
     generate_uid,
 )
 
-from ribmapx.detection import kaggle_source, real_staging
+from ribmapx.detection import kaggle_source, pipeline, real_staging
 from ribmapx.detection import release as r
 from ribmapx.detection.data import FractureDataset
 from ribmapx.detection.kaggle_source import COMPETITION, _fetch
@@ -32,6 +32,64 @@ def test_current_gate_blocks_before_data(tmp_path: Path, condition: str) -> None
     with pytest.raises(ValueError, match="Synthetic"):
         run_pipeline(condition, 1, bundle=tmp_path, smoke="offline", runs=tmp_path)
     assert not list(tmp_path.iterdir())
+
+
+def test_projected_f1_uses_real_gate_and_distinct_run(tmp_path, monkeypatch):
+    def choose_gate(condition):
+        assert condition == "F0"
+        return {"real": {"reviewed_release_sha256": "stub"}}
+
+    real = r.Cohort({}, {"source": "real"})
+    drr = r.Cohort({}, {"source": "DRR", "label_source": "projection_only"})
+
+    def load_projected(release, root, gate):
+        assert release == tmp_path / "detector_projected.json"
+        assert root == tmp_path and gate is None
+        return drr
+
+    stages = []
+
+    def stage(name, run, context, config, data, device, resume, parent, end_epoch):
+        assert context["seed"] == 42
+        assert data is (drr if name == "pretrain" else real)
+        assert parent is (stages[-1] if stages else None)
+        result = dict.fromkeys(
+            (
+                "best_epoch",
+                "best",
+                "best_sha256",
+                "last_sha256",
+                "elapsed_seconds",
+                "peak_vram_bytes",
+                "gpu_hours",
+                "epochs",
+                "steps",
+            ),
+            0,
+        )
+        result["status"] = "completed"
+        stages.append(result)
+        return result
+
+    monkeypatch.setattr(pipeline, "approval", choose_gate)
+    monkeypatch.setattr(pipeline, "load_real", lambda *args: real)
+    monkeypatch.setattr(pipeline, "load_drr", load_projected)
+    monkeypatch.setattr(pipeline, "_stage", stage)
+    result = run_pipeline(
+        "F1",
+        1,
+        device="cpu",
+        bundle=tmp_path,
+        real_release=tmp_path,
+        real_root=tmp_path,
+        drr_release=tmp_path / "detector_projected.json",
+        drr_root=tmp_path,
+        projected_drr=True,
+        runs=tmp_path,
+    )
+    assert result["status"] == "completed"
+    assert list(result["stages"]) == ["pretrain", "finetune"]
+    assert result["identity"]["run_id"] == "DET-F1-PROJECTED-42-001"
 
 
 def test_independent_gates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -468,8 +526,9 @@ def test_kaggle_http_failure_policy(
     assert "Hidden token" not in str(error.value) + log.getvalue()
 
 
-def test_reviewed_v2_official_split_and_mask(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("projected", [False, True])
+def test_drr_v2_label_source_official_split_and_mask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, projected: bool
 ) -> None:
     split = r.read_json(r.ROOT / "configs/splits/ribseg_ct_v1.json")
     s1 = {"sha256": r.S1, "ct_split_sha256": split["sha256"], "samples": []}
@@ -485,12 +544,17 @@ def test_reviewed_v2_official_split_and_mask(
             "core_partitions_sha256": r.CT_CORE,
             "s1_ct_split_sha256": split["sha256"],
             "ct_split_sha256": split["sha256"],
-            "threshold_mm": 0.1,
+            "threshold_mm": 0 if projected else 0.1,
             "frac01_sha256": "1" * 64,
             "verified_by": "fixture",
             "verification_ref": "fixture.json#sha256=" + "a" * 64,
         },
     }
+    if projected:
+        release["provenance"]["label_source"] = "projection_only"
+        positive, negative = "projected_positive", "annotation_negative"
+    else:
+        positive, negative = "positive_clean", "confirmed_negative"
     for i, cid in enumerate(("RibFrac1", "RibFrac421", "RibFrac422")):
         official = r.official_split(cid)
         path = tmp_path / f"{i}.png"
@@ -515,7 +579,7 @@ def test_reviewed_v2_official_split_and_mask(
                 "official_split": official,
                 "s1_split": "train",
                 "ignore_boxes": [],
-                "image_status": "positive_clean" if i != 2 else "confirmed_negative",
+                "image_status": positive if i != 2 else negative,
                 "boxes": [
                     {"instance_id": 1, "label_code": -1, "bbox_xyxy": [1, 2, 3, 4]}
                 ]
@@ -525,16 +589,15 @@ def test_reviewed_v2_official_split_and_mask(
         )
     save_json(tmp_path / "drr_manifest.json", s1)
 
-    def read() -> r.Cohort:
+    def read(*, mismatch: bool = False) -> r.Cohort:
         doc = tmp_path / "detector.json"
         save_json(doc, {**release, "sha256": r.canonical_digest(release)})
-        return r.load_drr(
-            doc,
-            tmp_path,
-            {"reviewed_release_sha256": r.file_sha(doc), "threshold_mm": 0.1},
-        )
+        gate = {"reviewed_release_sha256": r.file_sha(doc), "threshold_mm": 0.1}
+        return r.load_drr(doc, tmp_path, None if projected != mismatch else gate)
 
     assert len(read().samples["val"]) == 2
+    with pytest.raises(ValueError, match="label source"):
+        read(mismatch=True)
     val = release["partitions"]["val"]
     val[0]["official_split"] = "train"
     with pytest.raises(ValueError, match="misplaced"):

@@ -88,3 +88,18 @@ Historical train pilot: 4 CTs, 29 candidate boxes at 0.1 mm; 6 lesions overlap a
 1. Stage audited original volumes and verify their source SHA; header-only geometry matching is insufficient. Use `--all-eligible --official-split train` to select a training batch; do not calibrate with validation.
 2. Read the unannotated PA first, then compare CT, overlay, mask and box; review every instance, including those with no detector footprint. Preserve decision, reader identity and notes. Changing projected evidence invalidates previous reviews.
 3. Freeze the train-derived cutoff and rationale, apply it unchanged to validation, validate the released positive/ignore/negative counts and integrity with FRAC-03/04 consumers. Record the restricted dataset URI, checksums and clinical sign-off in the **dataset release**, not in a tooling approval.
+
+## 7. Tạo nhãn gãy bằng phép chiếu tự động cho lượt train thử
+
+Ảnh DRR S1 và mask gãy RibFrac 3D được ghép theo CT gốc. Dùng `--projected-labels --threshold-mm 0` để xuất `detector_projected.json` v2, có `provenance.label_source=projection_only`. Bất kỳ tia nào cắt mask gãy với chiều dài dương đều góp vào khung. Không cần điền `review_template.json` hay vẽ lại box. Trường `projected_with_ignore` đánh dấu ảnh dương có thêm vùng cần bỏ qua. Ca dương với tổn thương không định vị được hoặc không có box dương bị giữ ngoài bộ train. Mẫu âm có `image_status=annotation_negative` lấy từ mask và CSV âm tính của RibFrac. Box được chiếu có thể đánh dấu một ổ gãy khó nhìn thấy trên DRR.
+
+`scripts/generate_fracture_drr.py --raw-root ...` tự tạo audit train/validation, đối chiếu SHA-256 với ảnh nguồn S1, kiểm tra hình học, chiếu nhãn và kiểm tra bằng loader dùng khi train trước khi công bố thư mục kết quả. Giữ `ct_manifest.json`, `projection_inputs.json`, `manifest.json`, `qa.json` và `detector_projected.json` trong vùng hạn chế ngoài Git. Các box giữ hợp đồng xyxy pixel `[x0,y0,x1,y1)` theo ảnh S1. Nhãn chiếu dùng bộ chia chính thức của RibFrac và camera PA S1. `audit_ct` hỗ trợ cung cấp manifest S1 và giới hạn train/validation qua `s1_split_path`, `drr_manifest_path`, `train_val_only`.
+
+Runner mặc định đọc ảnh và mask 2D từ `../data/drr_pa_v1/`. `RIBFRAC_ROOT` trỏ tới thư mục đã giải nén có đủ `RibFracN-image.nii.gz`, `RibFracN-label.nii.gz`, `RibFracN-rib-seg.nii.gz` và ba CSV RibFrac train 1, train 2, validation. Có thể dùng lại CT đang lưu trên HPC. Nguồn CT train/validation và bản mirror được ghi trong [bàn giao nguồn S1](s1_task1_handoff.md). Job đối chiếu mã băm file CT trực tiếp với manifest S1. Bộ Drive Task 1 đã kiểm kê có mask gãy, CSV và header CT. Bản kiểm kê chưa xác nhận CT đầy đủ trên HPC. Chế độ render `stream_tmp` của S1 có thể lấy CT từ xa chỉ trong thời gian render.
+
+```bash
+MODE=prepare-drr RIBFRAC_ROOT=/datastore/khanhnd/vixray/data/fracture/frac02_raw \
+  bash scripts/run_hpc_fracture.sh
+```
+
+Kết quả mặc định nằm ở `../data/fracture/releases/drr_projected/`. `PROJECTED_RELEASE_DIR` đổi thư mục ngoài Git nếu cần chạy lại với đầu vào mới. Mã băm và số ảnh của bản chạy thật được xác định sau khi job hoàn tất. 489 ảnh PA khớp cohort là số ứng viên đầu vào. Số ảnh và box xuất ra phụ thuộc kết quả chiếu và điều kiện kiểm tra. [Lượt huấn luyện từ nhãn chiếu](frac_task3_handoff.md#f1-thử-nghiệm-với-nhãn-gãy-drr-chiếu-tự-động).

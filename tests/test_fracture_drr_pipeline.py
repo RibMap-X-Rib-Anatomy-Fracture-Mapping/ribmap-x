@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import shutil
 from dataclasses import replace
 from pathlib import Path
 
@@ -10,10 +11,12 @@ import numpy as np
 import pytest
 from PIL import Image
 
+from ribmapx.detection import release
 from ribmapx.drr import generate_fracture_dataset as generate
 from ribmapx.drr.dataset import build_drr_manifest, export_drr_sample
 from ribmapx.drr.renderer import DRRQAConfig, load_drr_camera_config, render_pa_drr
 from ribmapx.drr.ribseg_data import audit_ct_and_label_bytes
+from scripts.generate_fracture_drr import generate_from_raw
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -114,6 +117,62 @@ def test_official_train_case_cannot_be_submitted_as_validation(inputs, tmp_path)
     ):
         generate(frac, s1, None, out, 0.1, camera, split)
     assert not out.exists()
+
+
+@pytest.mark.parametrize("inputs", ["RibFrac422", "outside"], indirect=True)
+def test_projected_labels_export_without_reader_review(inputs, tmp_path):
+    frac, s1, camera, split = inputs
+    out = tmp_path / "projected"
+    with pytest.raises(ValueError, match="threshold-mm=0"):
+        generate(frac, s1, None, out, 0.1, camera, split, projected_labels=True)
+    counts = generate(frac, s1, None, out, 0, camera, split, projected_labels=True)
+    doc = get(out / "detector_projected.json")
+    assert doc["provenance"]["label_source"] == "projection_only"
+    assert not (out / "detector.json").exists()
+    assert not (out / "review_template.json").exists()
+    validation = doc["partitions"]["val"]
+    if counts["lost"]:
+        assert validation == []  # The phantom has an instance entirely outside the PA.
+    else:
+        (row,) = validation
+        assert row["image_status"] == "projected_positive"
+        assert {box["instance_id"] for box in row["boxes"]} == {3, 52}
+        assert row["ignore_boxes"] == []
+
+
+def test_projected_batch_audits_raw_inputs_and_keeps_source_provenance(
+    inputs, tmp_path, monkeypatch
+):
+    frac, s1, camera, split = inputs
+    row = get(frac)["cases"][0]
+    raw = tmp_path / "ribfrac"
+    raw.mkdir()
+    for field, role in (("ct", "image"), ("ribseg", "rib-seg"), ("fracture", "label")):
+        shutil.copyfile(
+            tmp_path / row[f"{field}_path"], raw / f"RibFrac422-{role}.nii.gz"
+        )
+    (raw / "ribfrac-val-info.csv").write_text(
+        "public_id,label_id,label_code\nRibFrac422,0,0\nRibFrac422,3,-1\nRibFrac422,52,2\n",
+        encoding="utf-8",
+    )
+    (raw / "RibFrac501-image.nii.gz").write_bytes(b"untouched test case")
+
+    checked = []
+
+    def validate_candidate(candidate, root, gate):
+        assert candidate.name == "detector_projected.json"
+        assert root == s1.parent and gate is None
+        checked.append(True)
+
+    monkeypatch.setattr(release, "load_drr", validate_candidate)
+    out = tmp_path / "projected"
+    counts = generate_from_raw(
+        raw, s1, ROOT / "configs/splits/ribseg_ct_v1.json", out, camera, split, 0.5
+    )
+    assert checked == [True] and counts["detector_images"] == 1
+    audit = get(out / "ct_manifest.json")
+    assert all(case["official_split"] != "test" for case in audit["cases"])
+    assert get(out / "projection_inputs.json")["verified_by"] == "automatic_sha256"
 
 
 def test_review_round_trip_and_stale_rejection(inputs, tmp_path):

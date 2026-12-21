@@ -31,6 +31,11 @@ def main() -> None:
     parser.add_argument("--real-root", type=Path)
     parser.add_argument("--drr-release", type=Path, help="Reviewed detector.json v2")
     parser.add_argument(
+        "--projected-drr",
+        action="store_true",
+        help="Exploratory F1 with geometric boxes",
+    )
+    parser.add_argument(
         "--drr-root", type=Path, help="S1 folder containing drr_manifest.json"
     )
     actions = parser.add_mutually_exclusive_group()
@@ -57,8 +62,11 @@ def main() -> None:
     )
     args = parser.parse_args()
     try:
+        if args.projected_drr and args.condition != "F1":
+            parser.error("--projected-drr requires --condition F1")
+        approved_condition = "F0" if args.projected_drr else args.condition
         if args.check_gate:
-            approval(args.condition)
+            approval(approved_condition)
             print(
                 "Protocol gate approved. Dataset integrity is checked separately at startup."
             )
@@ -87,12 +95,12 @@ def main() -> None:
                 or not args.drr_release.is_file()
             ):
                 parser.error(
-                    "F1 requires DRR_ROOT with its manifest and a reviewed DRR release"
+                    "F1 requires DRR_ROOT with its manifest and the selected DRR release"
                 )
             load_config()
             source = "kaggle" if args.stage_kaggle else "physionet"
             root = stage_training_data(
-                args.condition, args.bundle, args.real_release, source
+                approved_condition, args.bundle, args.real_release, source
             )
         with root as real_root:
             summary = run_pipeline(
@@ -112,6 +120,7 @@ def main() -> None:
                 real_root=real_root,
                 drr_release=args.drr_release,
                 drr_root=args.drr_root,
+                projected_drr=args.projected_drr,
             )
         print(json.dumps(summary, indent=2))
     except (ValueError, FileExistsError) as exc:
