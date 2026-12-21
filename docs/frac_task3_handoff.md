@@ -43,19 +43,21 @@ MODE=train CONDITION=F0 bash scripts/run_hpc_fracture.sh
 
 Run F0 mặc định là `experiments/runs/XRAYDAR-DET-F0-42-001/`. Job `.err` in tiến độ `X-Raydar staged 747/747 PNGs` khi nạp đủ ảnh. Log train tiếp tục ghi epoch và chỉ số validation.
 
-`MODE=full-f1` nộp **một job**. Nếu có `detector_projected.json`, runner dùng lại. Nếu chưa có bản phát hành mặc định, runner tạo nó từ CT RibFrac đã giải nén, mask gãy 3D, mask RibSeg và ảnh PA S1. Tiếp đó, pipeline pretrain trên DRR, chọn `pretrain/best.pt` theo điểm validation và dùng checkpoint này để khởi tạo fine-tune trên X-Raydar. [Đầu vào tạo nhãn DRR](frac_task2_handoff.md#7-tạo-nhãn-gãy-bằng-phép-chiếu-tự-động-cho-lượt-train-thử).
+`MODE=full-f1` nộp **một job**. Runner dùng lại `detector_projected.json` nếu đã có. Khi chưa có nhãn và không đặt `RIBFRAC_ROOT`, job tải đúng 489 CT RibFrac train/validation cùng nhãn vào scratch của node, ghép với bộ PA S1 đã có rồi chiếu nhãn. Tiếp đó, pipeline pretrain trên DRR, chọn `pretrain/best.pt` theo FROC validation và dùng checkpoint này để khởi tạo fine-tune trên X-Raydar. [Nguồn CT, nhãn và mã băm](frac_task2_handoff.md#8-tải-nguồn-và-tạo-nhãn-tự-động-trên-uit-hpc).
 
 ```bash
 MODE=full-f1 bash scripts/run_hpc_fracture.sh
 ```
 
-Run mặc định là `experiments/runs/XRAYDAR-DET-F1-PROJECTED-42-001/`. Khi cần tạo nhãn, `RIBFRAC_ROOT` mặc định là `data/fracture/frac02_raw` dưới `/datastore/khanhnd/vixray/`. Đặt đường dẫn khác nếu CT và mask đã giải nén ở nơi khác. `DRR_ROOT` mặc định là `data/drr_pa_v1`, có manifest và thư mục `images/`, `masks/` đã giải nén. Khi chạy tiếp trên cùng phiên bản code và cùng môi trường Slurm, đặt `RESUME=1 SEQ=<số cũ> MODE=full-f1`. Pipeline kiểm tra lại nguồn và cấu hình của checkpoint. `MODE=train CONDITION=F1` với release đã duyệt độc lập sẽ dùng `DRR_RELEASE` chuẩn và trạng thái DRR trong `approval.json`.
+Run mặc định là `experiments/runs/XRAYDAR-DET-F1-PROJECTED-42-001/`. `DRR_ROOT` mặc định trỏ tới `/datastore/khanhnd/vixray/data/drr_pa_v1`, có manifest và thư mục `images/`, `masks/` đã giải nén. Chỉ đặt `RIBFRAC_ROOT` khi muốn dùng kho CT và mask đã giải nén. Có thể đặt `RIBSEG_ARCHIVE` để dùng lại ZIP RibSeg hợp lệ. Lượt tải từ xa cần khoảng 58 GiB scratch và HTTPS từ compute node tới Hugging Face, Zenodo và Google Drive nếu phải tải ZIP RibSeg. Giữ manifest nhãn trong `data/fracture/releases/drr_projected`, CT gốc ở scratch. Khi chạy tiếp trên cùng phiên bản code và cùng môi trường Slurm, đặt `RESUME=1 SEQ=<số cũ> MODE=full-f1`. Pipeline kiểm tra lại nguồn và cấu hình của checkpoint. `MODE=train CONDITION=F1` với release đã duyệt độc lập sẽ dùng `DRR_RELEASE` chuẩn và trạng thái DRR trong `approval.json`.
 
 ## 4. Kiểm tra và phân tích
 
 Máy phát triển đã tải 747 PNG từ revision khóa, xác minh kích thước file và SHA-256 từng ảnh, mở PNG, kiểm tra tất cả tọa độ qua loader, phát hành manifest với SHA-256 ở mục 2 và nạp một ảnh dương thật vào dataloader ở 2048 px. Toàn bộ 355 kiểm thử đã qua, cùng Ruff và kiểm tra cú pháp Bash. Lượt này chưa chạy optimizer trên dữ liệu X-Raydar. Tập dành cho test chỉ có metadata ID, SHA PNG và nhóm nhãn trong danh sách, không tải pixel trong bước này.
 
 Sau khi thêm `MODE=full-f1`, toàn suite đạt 359 kiểm thử. Kiểm thử Slurm giả lập xác nhận chỉ một job được nộp và cả hai đường dùng lại hoặc tạo manifest DRR đều chuyển sang lệnh train F1. Ruff và cú pháp Bash đạt. Chưa chạy `MODE=full-f1` với CT RibFrac và GPU thật trên UIT-HPC.
+
+Bản tự tải CT và nhãn đạt 362 kiểm thử. Pilot dữ liệu thật đã đi từ tải nguồn đến tạo và nạp `detector_projected.json` cho 8 CT. [Chi tiết nguồn và kết quả xác minh](frac_task2_handoff.md#8-tải-nguồn-và-tạo-nhãn-tự-động-trên-uit-hpc). F0 X-Raydar job 477771 đã hoàn tất 49 epoch và chọn epoch 28 theo FROC, với FROC trung bình 0,08075 trên validation. Chưa có kết quả F1 UIT-HPC để so với mốc này.
 
 Ở khung đầu vào 2048, tính kích thước box bằng căn bậc hai của diện tích sau resize giữ tỷ lệ. Box nhỏ nhất và trung vị lần lượt là 56,0 và 162,3 px trong train, 95,4 và 149,7 px trong validation. Cả 23 box validation đều ở ngoài các nhóm dưới 32 px. Đây là kích thước vùng đánh dấu. Chiều dài hoặc bề rộng của đường gãy có thể nhỏ hơn vùng đó. Vì mỗi box chiếm khoảng 4,35 điểm phần trăm recall theo ổ gãy, báo cáo kết quả như so sánh thăm dò và giữ giới hạn đánh giá cấp ảnh do thiếu mã bệnh nhân. [CLAIM 2024](https://github.com/RSNA/CLAIM/blob/main/claim_full.md).
 

@@ -212,6 +212,7 @@ holdout result is claimed.** See the handoff before running production.
 - `scripts/generate_fracture_drr.py`: CLI for `ribmapx.drr.generate_fracture_dataset`; `src/ribmapx/drr/fracture_pipeline.py` owns review validation, provenance and detector export.
 - `scripts/generate_fracture_drr.py --raw-root ... --projected-labels --threshold-mm 0`: verifies staged CT sources and writes `detector_projected.json` for the exploratory F1 run. `src/ribmapx/preprocessing/fracture_data.py:audit_ct` can take explicit S1 manifest paths and limit the inventory to train/validation.
 - `src/ribmapx/drr/fracture_inputs.py`, `fracture_projection.py`, `fracture_overlay.py`: verified S1 sources, exact per-instance projection and reviewer visualization.
+- `src/ribmapx/drr/ribfrac_staging.py`: `eligible_records` and `stage_sources` select the locked CT roster, verify remote CTs and annotation assets, and yield temporary inputs for `generate_fracture_drr.py --fetch-ribfrac`.
 - `tests/test_frac02_inputs.py`, `test_fracture_projection.py`, `test_fracture_drr_pipeline.py`, `test_fracture_overlay.py`: intake, geometry, review/export and overlay coverage.
 - [FRAC-02 handoff](frac_task2_handoff.md): portable artifact contract, known pilot hashes and separate clinical review/release gates.
 

@@ -42,7 +42,21 @@ if [[ -n "$REAL_ROOT" && ( "$MODE" == prepare || "$MODE" == train || "$MODE" == 
     real_flags+=(--real-root "$REAL_ROOT")
 fi
 export DRR_ROOT="${DRR_ROOT:-$project/data/drr_pa_v1}"
-export RIBFRAC_ROOT="${RIBFRAC_ROOT:-$FRAC_DATA/frac02_raw}"
+ribfrac_root="${RIBFRAC_ROOT:-$FRAC_DATA/frac02_raw}"
+projection_source=(--raw-root "$ribfrac_root")
+if [[ "$MODE" == full-f1 && -z "${RIBFRAC_ROOT:-}" ]]; then
+    projection_source=(--fetch-ribfrac)
+    if [[ -n "${RIBSEG_ARCHIVE:-}" ]]; then
+        projection_source+=(--ribseg-archive "$RIBSEG_ARCHIVE")
+    else
+        for archive in "$project/data/ribseg_v2.zip" "$project/data/ribseg_v2/ribseg_v2.zip"; do
+            if [[ -r "$archive" ]]; then
+                projection_source+=(--ribseg-archive "$archive")
+                break
+            fi
+        done
+    fi
+fi
 export PROJECTED_RELEASE_DIR="${PROJECTED_RELEASE_DIR:-$FRAC_DATA/releases/drr_projected}"
 export PROJECTED_DRR="${PROJECTED_DRR:-0}"
 drr_flags=()
@@ -72,9 +86,13 @@ check_drr_files() {
 check_projection_inputs() {
     check_drr_files
     if [[ -r "$PROJECTED_RELEASE_DIR/detector_projected.json" ]]; then return; fi
-    [[ -d "$RIBFRAC_ROOT" ]] || { echo "Missing extracted RibFrac root: $RIBFRAC_ROOT" >&2; exit 2; }
-    [[ -n "$(find -H "$RIBFRAC_ROOT" -type f \( -name 'RibFrac*-image.nii.gz' -o -name 'RibFrac*-image.nii' \) -print -quit)" ]] ||
-        { echo "Missing full RibFrac CT volumes (RibFracN-image.nii.gz) in $RIBFRAC_ROOT." >&2; exit 2; }
+    if [[ "${projection_source[0]}" == --raw-root ]]; then
+        [[ -d "$ribfrac_root" ]] || { echo "Missing extracted RibFrac root: $ribfrac_root" >&2; exit 2; }
+        [[ -n "$(find -H "$ribfrac_root" -type f \( -name 'RibFrac*-image.nii.gz' -o -name 'RibFrac*-image.nii' \) -print -quit)" ]] ||
+            { echo "Missing full RibFrac CT volumes (RibFracN-image.nii.gz) in $ribfrac_root." >&2; exit 2; }
+    elif [[ -n "${RIBSEG_ARCHIVE:-}" ]]; then
+        check_files "$RIBSEG_ARCHIVE"
+    fi
     [[ ! -e "$PROJECTED_RELEASE_DIR" || -r "$PROJECTED_RELEASE_DIR/detector_projected.json" ]] ||
         { echo "Projected release directory exists without its manifest: $PROJECTED_RELEASE_DIR" >&2; exit 2; }
 }
@@ -187,7 +205,7 @@ prepare_projected_release() {
             check_projection_inputs
             echo "FRAC-03: preparing projected DRR labels" >&2
             "$python_bin" scripts/generate_fracture_drr.py \
-                --raw-root "$RIBFRAC_ROOT" --s1-manifest "$DRR_ROOT/drr_manifest.json" \
+                "${projection_source[@]}" --s1-manifest "$DRR_ROOT/drr_manifest.json" \
                 --projected-labels --threshold-mm 0 --output "$PROJECTED_RELEASE_DIR"
         fi
         check_files "$output"

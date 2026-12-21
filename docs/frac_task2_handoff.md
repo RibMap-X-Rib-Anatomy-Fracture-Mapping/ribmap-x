@@ -105,3 +105,17 @@ MODE=prepare-drr RIBFRAC_ROOT=/datastore/khanhnd/vixray/data/fracture/frac02_raw
 Kết quả mặc định nằm ở `../data/fracture/releases/drr_projected/`. `PROJECTED_RELEASE_DIR` đổi thư mục ngoài Git nếu cần chạy lại với đầu vào mới. Mã băm và số ảnh của bản chạy thật được xác định sau khi job hoàn tất. 489 ảnh PA khớp cohort là số ứng viên đầu vào. Số ảnh và box xuất ra phụ thuộc kết quả chiếu và điều kiện kiểm tra.
 
 `MODE=full-f1 bash scripts/run_hpc_fracture.sh` nộp một job dùng lại hoặc tạo nhãn DRR rồi chạy cả pretrain và fine-tune X-Raydar. [Lệnh F1 đầy đủ](frac_task3_handoff.md#3-lệnh-uit-hpc).
+
+## 8. Tải nguồn và tạo nhãn tự động trên UIT-HPC
+
+Khi `full-f1` chưa có release và `RIBFRAC_ROOT` để trống, runner gọi `generate_fracture_drr.py --fetch-ribfrac` trên compute node. Chỉ tải ca train/validation có ảnh PA đạt kiểm tra, giới hạn tốc độ ở 6 tác vụ CT đồng thời và thử lại lỗi kết nối tạm thời. Kiểm tra dung lượng scratch trước khi tải. Bộ tạm được dọn khi bước tạo nhãn thoát bình thường hoặc ném lỗi. Khoảng dung lượng staging là 59,72 GB CT nén cộng chỗ cho mask và ZIP. Bản đã có được dùng lại để tránh tải CT lần nữa khi nộp lại job.
+
+| Nguồn | Xác minh |
+|---|---|
+| [Mirror CT RibFrac](https://huggingface.co/datasets/MedOtter/RibFrac2020/tree/263b089c229474f3d89246c9d2cfb062e0fd328a) | Revision `263b089c229474f3d89246c9d2cfb062e0fd328a`. 489/489 SHA-256 LFS khớp manifest S1, tổng 59.722.017.417 byte. Hash lại từng volume tải về. |
+| [Mask gãy và CSV chính thức](https://zenodo.org/records/3893508) | Ba nhóm train 1, train 2, validation. Hash riêng từng CSV và ZIP theo [FRAC-01](frac_task1_handoff.md#3-nguồn-ảnh-và-mask-ngoài-git). |
+| [Mask giải phẫu RibSeg v2](https://drive.google.com/file/d/1ZZGGrhd0y1fLyOZGo_Y-wlVUP4lkHVgm/view) | ZIP chính thức có 607.817.288 byte, SHA-256 `6bf8a327f4a7f540a318caf66885e09d76fd8832a853806de4ad3d3ff4369714`. Đã đối chiếu 489/489 member với S1. Khi dùng lại ZIP có sẵn, kiểm tra từng member theo S1. |
+
+`src/ribmapx/drr/ribfrac_staging.py` lập danh sách CT theo `ct_id`, khóa kích thước và hash trước tải, chỉ giải nén các mask cần dùng và trả thư mục tạm về cho audit. Bước audit phải nhận đủ danh sách 489 CT đã khóa trước khi chiếu. Sau chiếu, loader xác minh chia tập, mã băm ảnh/mask và dữ liệu train/validation trước khi công bố release. `qa.json` ghi các ca không có box đủ điều kiện sau chiếu. Phạm vi kết quả là nhãn hình học `projection_only` cho F1-PROJECTED.
+
+Trên máy phát triển đã tải CT và nhãn thật, audit và chiếu 8 CT đại diện, rồi nạp lại release bằng loader F1. Train có 2 ảnh dương và 3 box. Validation có 6 ảnh, gồm 4 dương với 5 box. SHA-256 manifest pilot là `a870040ac42a19aebcd9519b52872536e30f43075dac65a7ad4005682922c287`. Pilot nằm ngoài Git và chỉ xác minh quy trình. Chưa đo chất lượng detector từ nhãn này và chưa chạy toàn bộ job trên UIT-HPC.

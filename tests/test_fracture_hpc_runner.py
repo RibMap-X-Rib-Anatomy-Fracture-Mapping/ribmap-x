@@ -172,6 +172,7 @@ exec env SLURM_JOB_ID=42 SLURM_SUBMIT_DIR="$PWD" bash "$1"
         assert len(builds) == (0 if projected_exists else 1)
         if builds:
             assert builds[0] < len(events) - 1
+            assert "--fetch-ribfrac --s1-manifest" in events[builds[0]]
     assert sum(
         line.startswith("-m pip --require-virtualenv install") for line in events
     ) == (0 if installed else 2)

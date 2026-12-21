@@ -12,7 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
 from ribmapx.drr import generate_fracture_dataset, load_drr_camera_config
+from ribmapx.drr.dataset import validate_drr_manifest
 from ribmapx.drr.renderer import DRRCameraConfig
+from ribmapx.drr.ribfrac_staging import eligible_records, stage_sources
 from ribmapx.preprocessing.fracture_data import audit_ct
 from scripts.prepare_frac02_inputs import prepare
 
@@ -25,6 +27,8 @@ def generate_from_raw(
     camera: DRRCameraConfig,
     split: dict,
     min_rib_fraction: float,
+    *,
+    expected_cases: set[str] | None = None,
 ) -> dict:
     from ribmapx.detection.release import load_drr
 
@@ -47,6 +51,12 @@ def generate_from_raw(
         verified = prepare(
             audit, raw_root, s1, None, "automatic_sha256", all_eligible=True
         )
+        retained = {row["ct_id"] for row in verified["cases"]}
+        if expected_cases is not None and retained != expected_cases:
+            raise ValueError(
+                f"Automatic RibFrac audit retained {len(retained)}/{len(expected_cases)} "
+                "locked S1 cases; refusing to publish a partial cohort"
+            )
         cases.write_text(json.dumps(verified, indent=2) + "\n", encoding="utf-8")
         print(
             f"Projecting labels for {len(verified['cases'])} verified RibFrac CTs",
@@ -82,6 +92,16 @@ def main() -> None:
         type=Path,
         help="Extracted RibFrac CTs, fracture labels and RibSeg masks",
     )
+    sources.add_argument(
+        "--fetch-ribfrac",
+        action="store_true",
+        help="Stage all locked source CTs and masks on node scratch",
+    )
+    parser.add_argument(
+        "--ribseg-archive",
+        type=Path,
+        help="Reuse a local RibSeg v2 ZIP with --fetch-ribfrac",
+    )
     parser.add_argument(
         "--s1-manifest",
         type=Path,
@@ -115,6 +135,37 @@ def main() -> None:
     camera = load_drr_camera_config(ROOT / "configs/drr/pa_calibrated_v1.yaml")
     split_path = ROOT / "configs/splits/ribseg_ct_v1.json"
     split = json.loads(split_path.read_bytes())
+    if args.ribseg_archive and not args.fetch_ribfrac:
+        parser.error("--ribseg-archive requires --fetch-ribfrac")
+    if args.fetch_ribfrac:
+        from ribmapx.detection.release import S1
+
+        if (
+            not args.projected_labels
+            or args.reviews is not None
+            or args.threshold_mm != 0
+        ):
+            parser.error(
+                "--fetch-ribfrac requires --projected-labels and --threshold-mm 0"
+            )
+        manifest = json.loads(args.s1_manifest.read_bytes())
+        validate_drr_manifest(manifest, split_manifest=split)
+        if manifest["sha256"] != S1:
+            parser.error("Expected the locked S1 PA manifest before staging RibFrac")
+        records = eligible_records(manifest)
+        with stage_sources(records, args.ribseg_archive) as raw:
+            counts = generate_from_raw(
+                raw,
+                args.s1_manifest,
+                split_path,
+                args.output,
+                camera,
+                split,
+                args.min_rib_fraction,
+                expected_cases=set(records),
+            )
+        print(json.dumps(counts, sort_keys=True))
+        return
     if args.raw_root is not None:
         if (
             not args.projected_labels

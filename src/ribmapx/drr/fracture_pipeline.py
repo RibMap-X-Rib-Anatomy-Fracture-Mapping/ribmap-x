@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -288,7 +289,7 @@ def generate_fracture_dataset(
         root = Path(stage) / "result"
         (root / "masks").mkdir(parents=True)
         (root / "overlays").mkdir()
-        for row in rows:
+        for number, row in enumerate(rows, 1):
             cid, sp = row["ct_id"], row["split"]
             official = official_split(cid)
             if row.get("official_split") != official:
@@ -437,6 +438,14 @@ def generate_fracture_dataset(
                     "lesions": lesions,
                 }
             )
+            if projected_labels and (
+                number == 1 or number % 25 == 0 or number == len(rows)
+            ):
+                print(
+                    f"RibFrac projected {number}/{len(rows)} CTs",
+                    file=sys.stderr,
+                    flush=True,
+                )
         if submitted:
             raise ValueError(
                 "Unknown or stale review_key(s); use template from this projection"
