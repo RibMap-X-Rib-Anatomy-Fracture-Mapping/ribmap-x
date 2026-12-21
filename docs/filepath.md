@@ -237,4 +237,14 @@ holdout result is claimed.** See the handoff before running production.
 
 ## FRAC-04 — Anatomical association and integrated evaluation
 
-[Handoff and evaluation contract](frac_task4_handoff.md) identifies both detector candidates and the segmentation interface. Compare detector boxes from `ribmapx.detection.data.restore` with segmentation masks in original image coordinates. Preserve the 20 independently predicted rib channels and support `unassigned` when association is ambiguous. The association implementation belongs to FRAC-04.
+| Path | Role |
+| --- | --- |
+| [Handoff contract](frac_task4_handoff.md), [Implementation handoff](pipeline_handoff.md) | Upstream inputs, locked HF SHAs, API contracts, UIT-HPC `small` execution commands and pending run checklist. |
+| `configs/association/frac04.yaml` | Pinned model/dataset SHAs, matcher weights, abstention thresholds, and evaluation FP budgets. |
+| `src/ribmapx/uncertainty/abstention.py` | Ordered fail-closed abstention checks (`undetermined`) and `summarize_abstentions`. |
+| `src/ribmapx/association/matcher.py` | Overlap-preserving 20-channel geometric matcher (`associate_box`, `associate_detections`, `extract_rib_centerline`) and `evaluate_association_cohort`. |
+| `src/ribmapx/pipeline/inference.py` | SHA-verified `.pt`/`.safetensors` loaders, native-grid probability restoration, and `RibMapXPipeline`. |
+| `src/ribmapx/visualization/overlay.py` | Headless native-resolution PNG overlay renderer (`render_overlay`, `save_overlay`). |
+| `scripts/evaluate_frac04.py` | CLI for `--mode drr` (`val/val` vs `val/train` 2x3 matrix), `--mode xraydar-val` (val-only threshold sweep), and gated `--mode xraydar-test`. |
+| `scripts/run_hpc_frac04.sh` | UIT-HPC Slurm script (`small`, `1g.18gb`, `/datastore` caches, single-job dev workflow). |
+| `tests/test_association.py` | Offline unit and integration tests for geometry, L/R convention, R5-R6 overlap, abstention, cohort eval, pipeline, overlay, and test gate. |
