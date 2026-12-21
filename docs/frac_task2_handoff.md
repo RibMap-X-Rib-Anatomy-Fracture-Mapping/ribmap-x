@@ -102,4 +102,6 @@ MODE=prepare-drr RIBFRAC_ROOT=/datastore/khanhnd/vixray/data/fracture/frac02_raw
   bash scripts/run_hpc_fracture.sh
 ```
 
-Kết quả mặc định nằm ở `../data/fracture/releases/drr_projected/`. `PROJECTED_RELEASE_DIR` đổi thư mục ngoài Git nếu cần chạy lại với đầu vào mới. Mã băm và số ảnh của bản chạy thật được xác định sau khi job hoàn tất. 489 ảnh PA khớp cohort là số ứng viên đầu vào. Số ảnh và box xuất ra phụ thuộc kết quả chiếu và điều kiện kiểm tra. [Lượt huấn luyện từ nhãn chiếu](frac_task3_handoff.md#f1-thử-nghiệm-với-nhãn-gãy-drr-chiếu-tự-động).
+Kết quả mặc định nằm ở `../data/fracture/releases/drr_projected/`. `PROJECTED_RELEASE_DIR` đổi thư mục ngoài Git nếu cần chạy lại với đầu vào mới. Mã băm và số ảnh của bản chạy thật được xác định sau khi job hoàn tất. 489 ảnh PA khớp cohort là số ứng viên đầu vào. Số ảnh và box xuất ra phụ thuộc kết quả chiếu và điều kiện kiểm tra.
+
+`MODE=full-f1 bash scripts/run_hpc_fracture.sh` nộp một job dùng lại hoặc tạo nhãn DRR rồi chạy cả pretrain và fine-tune X-Raydar. [Lệnh F1 đầy đủ](frac_task3_handoff.md#3-lệnh-uit-hpc).

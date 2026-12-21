@@ -29,12 +29,15 @@ export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$project/.cache}"
 export PIP_CACHE_DIR="${PIP_CACHE_DIR:-$project/.cache/pip}"
 export PYTHONPATH="$repo/src${PYTHONPATH:+:$PYTHONPATH}"
 export MODE="${MODE:-smoke}" CONDITION="${CONDITION:-F1}"
+if [[ "$MODE" == full-f1 ]]; then
+    export CONDITION=F1 PROJECTED_DRR=1
+fi
 condition="$CONDITION"
 export FRAC_DATA="${FRAC_DATA:-$project/data/fracture}"
 export REAL_RELEASE="${XRAYDAR_RELEASE:-$FRAC_DATA/releases/xraydar_v1.json}"
 export REAL_ROOT="${XRAYDAR_ROOT:-}"
 real_flags=()
-if [[ -n "$REAL_ROOT" && ( "$MODE" == prepare || "$MODE" == train ) ]]; then
+if [[ -n "$REAL_ROOT" && ( "$MODE" == prepare || "$MODE" == train || "$MODE" == full-f1 ) ]]; then
     [[ -d "$REAL_ROOT/images" ]] || { echo "Missing X-Raydar images directory: $REAL_ROOT/images" >&2; exit 2; }
     real_flags+=(--real-root "$REAL_ROOT")
 fi
@@ -46,8 +49,8 @@ drr_flags=()
 case "$PROJECTED_DRR" in
     0) export DRR_RELEASE="${DRR_RELEASE:-$FRAC_DATA/releases/detector.json}" ;;
     1)
-        [[ "$MODE" == train && "$condition" == F1 ]] ||
-            { echo "PROJECTED_DRR=1 requires MODE=train and CONDITION=F1." >&2; exit 2; }
+        [[ ( "$MODE" == train || "$MODE" == full-f1 ) && "$condition" == F1 ]] ||
+            { echo "Projected DRR labels require an F1 training job." >&2; exit 2; }
         export DRR_RELEASE="${DRR_RELEASE:-$PROJECTED_RELEASE_DIR/detector_projected.json}"
         drr_flags+=(--projected-drr)
         ;;
@@ -60,6 +63,22 @@ check_files() {
     done
 }
 
+check_drr_files() {
+    check_files "$DRR_ROOT/drr_manifest.json"
+    [[ -d "$DRR_ROOT/images" && -d "$DRR_ROOT/masks" ]] ||
+        { echo "Extract the S1 DRR archive so images/ and masks/ exist in $DRR_ROOT." >&2; exit 2; }
+}
+
+check_projection_inputs() {
+    check_drr_files
+    if [[ -r "$PROJECTED_RELEASE_DIR/detector_projected.json" ]]; then return; fi
+    [[ -d "$RIBFRAC_ROOT" ]] || { echo "Missing extracted RibFrac root: $RIBFRAC_ROOT" >&2; exit 2; }
+    [[ -n "$(find -H "$RIBFRAC_ROOT" -type f \( -name 'RibFrac*-image.nii.gz' -o -name 'RibFrac*-image.nii' \) -print -quit)" ]] ||
+        { echo "Missing full RibFrac CT volumes (RibFracN-image.nii.gz) in $RIBFRAC_ROOT." >&2; exit 2; }
+    [[ ! -e "$PROJECTED_RELEASE_DIR" || -r "$PROJECTED_RELEASE_DIR/detector_projected.json" ]] ||
+        { echo "Projected release directory exists without its manifest: $PROJECTED_RELEASE_DIR" >&2; exit 2; }
+}
+
 case "$MODE" in
     smoke) ;;
     prepare)
@@ -67,17 +86,23 @@ case "$MODE" in
             { echo "Release already exists: $REAL_RELEASE" >&2; exit 2; }
         ;;
     prepare-drr)
-        check_files "$DRR_ROOT/drr_manifest.json"
-        [[ -d "$RIBFRAC_ROOT" ]] || { echo "Missing extracted RibFrac root: $RIBFRAC_ROOT" >&2; exit 2; }
-        [[ ! -e "$PROJECTED_RELEASE_DIR" ]] ||
-            { echo "Projected release directory already exists: $PROJECTED_RELEASE_DIR" >&2; exit 2; }
+        check_projection_inputs
         ;;
     train)
         if [[ "$condition" == F1 ]]; then
-            check_files "$DRR_RELEASE" "$DRR_ROOT/drr_manifest.json"
+            check_drr_files
+            check_files "$DRR_RELEASE"
         fi
         ;;
-    *) echo "MODE must be smoke, prepare, prepare-drr or train" >&2; exit 2 ;;
+    full-f1)
+        check_drr_files
+        if [[ ! -e "$DRR_RELEASE" && "$DRR_RELEASE" == "$PROJECTED_RELEASE_DIR/detector_projected.json" ]]; then
+            check_projection_inputs
+        else
+            check_files "$DRR_RELEASE"
+        fi
+        ;;
+    *) echo "MODE must be smoke, prepare, prepare-drr, train or full-f1" >&2; exit 2 ;;
 esac
 [[ "$condition" == F0 || "$condition" == F1 ]] ||
     { echo "CONDITION must be F0 or F1." >&2; exit 2; }
@@ -142,16 +167,32 @@ fi
 export PYTHON_BIN="$python_bin"
 echo "FRAC-03 Python: $PYTHON_BIN" >&2
 
-if [[ "$MODE" == train ]]; then
+if [[ "$MODE" == train || "$MODE" == full-f1 ]]; then
     "$python_bin" scripts/train_fracture.py --condition "$condition" --check-gate "${drr_flags[@]}"
 fi
 if [[ -z "${SLURM_JOB_ID:-}" ]]; then
     mkdir -p logs
-    if [[ "$MODE" == train || "$MODE" == smoke ]]; then
+    if [[ "$MODE" == train || "$MODE" == full-f1 || "$MODE" == smoke ]]; then
         "$python_bin" scripts/train_fracture.py --cache-weights
     fi
     exec sbatch "$@" scripts/run_hpc_fracture.sh
 fi
+
+prepare_projected_release() {
+    local output="$PROJECTED_RELEASE_DIR/detector_projected.json"
+    mkdir -p -- "$(dirname -- "$PROJECTED_RELEASE_DIR")"
+    (
+        flock -x 9
+        if [[ ! -e "$output" ]]; then
+            check_projection_inputs
+            echo "FRAC-03: preparing projected DRR labels" >&2
+            "$python_bin" scripts/generate_fracture_drr.py \
+                --raw-root "$RIBFRAC_ROOT" --s1-manifest "$DRR_ROOT/drr_manifest.json" \
+                --projected-labels --threshold-mm 0 --output "$PROJECTED_RELEASE_DIR"
+        fi
+        check_files "$output"
+    ) 9>"$PROJECTED_RELEASE_DIR.lock"
+}
 
 args=(--device cuda --condition "$condition" --sequence "${SEQ:-1}" --workers "${WORKERS:-2}")
 case "${MODE:-smoke}" in
@@ -161,11 +202,17 @@ case "${MODE:-smoke}" in
             --output "${REAL_RELEASE:?Output release path required}" "${real_flags[@]}"
         ;;
     prepare-drr)
-        exec "$python_bin" scripts/generate_fracture_drr.py \
-            --raw-root "$RIBFRAC_ROOT" --s1-manifest "$DRR_ROOT/drr_manifest.json" \
-            --projected-labels --threshold-mm 0 --output "$PROJECTED_RELEASE_DIR"
+        prepare_projected_release
+        exit
         ;;
-    train)
+    train|full-f1)
+        if [[ "$MODE" == full-f1 ]]; then
+            if [[ ! -e "$DRR_RELEASE" ]]; then
+                prepare_projected_release
+            fi
+            check_files "$DRR_RELEASE"
+            echo "FRAC-03: pretraining on DRR, then fine-tuning on X-Raydar" >&2
+        fi
         args+=(--real-release "${REAL_RELEASE:?X-Raydar release required}")
         if [[ -n "$REAL_ROOT" ]]; then
             args+=("${real_flags[@]}")
@@ -178,7 +225,7 @@ case "${MODE:-smoke}" in
                    "${drr_flags[@]}")
         fi
         ;;
-    *) echo "MODE must be smoke, prepare, prepare-drr or train" >&2; exit 2 ;;
+    *) echo "MODE must be smoke, prepare, prepare-drr, train or full-f1" >&2; exit 2 ;;
 esac
 if [[ "${RESUME:-0}" == 1 ]]; then args+=(--resume); fi
 if [[ -n "${END_EPOCH:-}" ]]; then args+=(--end-epoch "$END_EPOCH"); fi

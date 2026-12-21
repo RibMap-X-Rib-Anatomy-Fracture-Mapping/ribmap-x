@@ -21,9 +21,12 @@ def shell_stub(path: Path, script: str) -> None:
 
 
 @pytest.mark.parametrize("installed", [True, False])
-@pytest.mark.parametrize("mode", ["prepare", "prepare-drr"])
+@pytest.mark.parametrize(
+    "mode,projected_exists",
+    [("prepare", False), ("prepare-drr", False), ("full-f1", False), ("full-f1", True)],
+)
 def test_prepare_runner_selects_complete_environment(
-    tmp_path: Path, installed: bool, mode: str
+    tmp_path: Path, installed: bool, mode: str, projected_exists: bool
 ) -> None:
     git_bash = Path("C:/Program Files/Git/bin/bash.exe")
     bash = (
@@ -45,11 +48,17 @@ def test_prepare_runner_selects_complete_environment(
 
     files = tmp_path / "data" / "fracture"
     for item in (
-        files / "frac02_raw" / "source-stub",
+        files / "frac02_raw" / "RibFrac1-image.nii.gz",
         tmp_path / "data" / "drr_pa_v1" / "drr_manifest.json",
     ):
         item.parent.mkdir(parents=True, exist_ok=True)
         item.touch()
+    (tmp_path / "data" / "drr_pa_v1" / "images").mkdir()
+    (tmp_path / "data" / "drr_pa_v1" / "masks").mkdir()
+    projected = files / "releases" / "drr_projected" / "detector_projected.json"
+    if projected_exists:
+        projected.parent.mkdir(parents=True)
+        projected.touch()
 
     commands = tmp_path / "bin"
     bad_python = commands / "incomplete-python"
@@ -66,6 +75,11 @@ elif [[ "$1" == "-" ]]; then
   test -f "$FRAC_TEST_READY"
 else
   printf 'run %s\n' "$*" >> "$FRAC_TEST_LOG"
+  if [[ "$1" == scripts/generate_fracture_drr.py ]]; then
+    output="${!#}"
+    mkdir -p "$output"
+    touch "$output/detector_projected.json"
+  fi
 fi
 """,
     )
@@ -105,6 +119,7 @@ exec env SLURM_JOB_ID=42 SLURM_SUBMIT_DIR="$PWD" bash "$1"
         "XRAYDAR_RELEASE",
         "XRAYDAR_ROOT",
         "DRR_ROOT",
+        "DRR_RELEASE",
         "PROJECTED_DRR",
         "PROJECTED_RELEASE_DIR",
         "RIBFRAC_ROOT",
@@ -130,14 +145,33 @@ exec env SLURM_JOB_ID=42 SLURM_SUBMIT_DIR="$PWD" bash "$1"
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
     events = log.read_text(encoding="utf-8").splitlines()
-    assert events[-2].endswith("envs/frac03/bin/python")
+    assert sum(line.startswith("submit ") for line in events) == 1
+    assert any(
+        line.startswith("submit ") and line.endswith("envs/frac03/bin/python")
+        for line in events
+    )
     if mode == "prepare":
         assert events[-1].startswith("run scripts/finalize_fracture_release.py ")
         assert events[-1].endswith("releases/xraydar_v1.json")
-    else:
+    elif mode == "prepare-drr":
         assert events[-1].startswith("run scripts/generate_fracture_drr.py --raw-root ")
         assert "--projected-labels --threshold-mm 0" in events[-1]
         assert events[-1].endswith("releases/drr_projected")
+    else:
+        assert projected.is_file()
+        assert events[-1].startswith(
+            "run scripts/train_fracture.py --device cuda --condition F1 "
+        )
+        assert "--stage-xraydar" in events[-1]
+        assert events[-1].endswith("detector_projected.json --projected-drr")
+        builds = [
+            i
+            for i, line in enumerate(events)
+            if line.startswith("run scripts/generate_fracture_drr.py ")
+        ]
+        assert len(builds) == (0 if projected_exists else 1)
+        if builds:
+            assert builds[0] < len(events) - 1
     assert sum(
         line.startswith("-m pip --require-virtualenv install") for line in events
     ) == (0 if installed else 2)
