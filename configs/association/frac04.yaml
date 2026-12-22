@@ -112,6 +112,8 @@ abstention:
   # (where the locked 0.30 floor was mathematically inactive).
   min_seg_confidence: 0.50
   min_association_score: 0.35
+  # Note: min_overlap_ratio (0.05) takes precedence over max_distance_diag_fraction
+  # (0.08) for non-overlapping boxes (matches Job 482608 parity).
   min_overlap_ratio: 0.05
   min_score_margin: 0.08
   # Two ribs are considered significantly overlapping when both cover at least

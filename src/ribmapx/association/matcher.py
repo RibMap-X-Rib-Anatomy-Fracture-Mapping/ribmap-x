@@ -422,8 +422,14 @@ def _associate_with_cache(
         margin_px=abstention_config.allow_outside_box_margin_px,
     )
     if not valid_box:
+        safe_box: Box = (
+            box_tuple[0] if math.isfinite(box_tuple[0]) else 0.0,
+            box_tuple[1] if math.isfinite(box_tuple[1]) else 0.0,
+            box_tuple[2] if math.isfinite(box_tuple[2]) else 0.0,
+            box_tuple[3] if math.isfinite(box_tuple[3]) else 0.0,
+        )
         return AssociationResult(
-            bbox_xyxy=box_tuple,
+            bbox_xyxy=safe_box,
             det_score=float(det_score) if math.isfinite(det_score) else 0.0,
             status=UNDETERMINED_STATUS,
             rib_id=None,

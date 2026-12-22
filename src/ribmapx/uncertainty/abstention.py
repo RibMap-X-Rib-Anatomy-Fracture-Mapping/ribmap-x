@@ -34,7 +34,7 @@ class AbstentionConfig:
     """Thresholds governing when to abstain from assigning a rib ID."""
 
     min_det_score: float = 0.0
-    min_seg_confidence: float = 0.30
+    min_seg_confidence: float = 0.50
     min_association_score: float = 0.35
     min_overlap_ratio: float = 0.05
     min_score_margin: float = 0.08
@@ -77,7 +77,7 @@ class AbstentionConfig:
         """Build an AbstentionConfig from a YAML/JSON mapping."""
         return cls(
             min_det_score=float(data.get("min_det_score", 0.0)),
-            min_seg_confidence=float(data.get("min_seg_confidence", 0.30)),
+            min_seg_confidence=float(data.get("min_seg_confidence", 0.50)),
             min_association_score=float(data.get("min_association_score", 0.35)),
             min_overlap_ratio=float(data.get("min_overlap_ratio", 0.05)),
             min_score_margin=float(data.get("min_score_margin", 0.08)),
@@ -167,7 +167,11 @@ def decide_abstention(
             rib_id=None,
             reason=geom_reason or "geometry_invalid",
             margin=None,
-            details={"bbox_xyxy": [float(v) for v in bbox_xyxy]},
+            details={
+                "bbox_xyxy": [
+                    float(v) if math.isfinite(float(v)) else None for v in bbox_xyxy
+                ]
+            },
         )
 
     if not math.isfinite(det_score) or not 0.0 <= det_score <= 1.0:

@@ -29,6 +29,7 @@ from ribmapx.pipeline.inference import (
     load_frac04_config,
     prepare_seg_image,
     read_radiograph,
+    resolve_repo_path,
     restore_prob_mask_to_original,
     verify_file_sha256,
 )
@@ -399,7 +400,7 @@ def test_context_reuse_and_locked_config_and_annotations_schema(
     assert [a.to_dict() for a in reused] == [a.to_dict() for a in direct]
 
     locked_sha = verify_file_sha256(
-        "configs/association/xraydar_val_locked_v1.json",
+        resolve_repo_path("configs/association/xraydar_val_locked_v1.json"),
         "8d7694adbcf66ec1b39b618370320ecbc110669af6b8aaed0f639812d070f433",
     )
     assert len(locked_sha) == 64
@@ -785,3 +786,54 @@ def test_xraydar_test_mode_negative_guards(
             [{"image_relpath": "images/555.png", "label_group": "confirmed_negative"}],
             ann_path,
         )
+
+
+def test_round2_fail_closed_and_json_safety() -> None:
+    cfg = load_frac04_config("configs/association/frac04.yaml")
+    # P1-2: expected_weight_sha256 fails closed when .safetensors is unpinned (SEG-S1).
+    seg_s1 = cfg["models"]["segmentation"]["SEG-S1"]
+    with pytest.raises(ValueError, match="No pinned safetensors_sha256"):
+        expected_weight_sha256(seg_s1, "model.safetensors")
+
+    # P2: NaN/Inf bbox serializes cleanly with json.dumps(..., allow_nan=False).
+    masks = _empty_masks(64, 64)
+    for bad_box in (
+        (float("nan"), 10.0, 20.0, 30.0),
+        (float("inf"), 10.0, 20.0, 30.0),
+    ):
+        res = associate_box(bad_box, 0.8, masks, use_abstention=True)
+        payload = json.dumps(res.to_dict(), allow_nan=False)
+        assert "undetermined" in payload
+
+    # P2: _select_operating_thresholds does not emit an unattainable score=1.0 sentinel
+    # when a false positive actually achieves score == 1.0.
+    from scripts.evaluate_frac04 import _select_operating_thresholds
+
+    preds = [
+        {
+            "boxes": torch.tensor([[50.0, 50.0, 80.0, 80.0]]),
+            "scores": torch.tensor([1.0]),
+        },
+        {
+            "boxes": torch.empty((0, 4)),
+            "scores": torch.empty((0,)),
+        },
+    ]
+    tgts = [
+        {
+            "boxes": torch.tensor([[5.0, 5.0, 20.0, 20.0]]),
+            "ignore_boxes": torch.empty((0, 4)),
+        },
+        {
+            "boxes": torch.empty((0, 4)),
+            "ignore_boxes": torch.empty((0, 4)),
+        },
+    ]
+    selected = _select_operating_thresholds(preds, tgts, {"match_iou": 0.50}, [0.1])
+    assert selected["0.1"]["note"] == "no_threshold_within_budget"
+
+    # P1-3: duplicate detector names in --det-checkpoint-spec are rejected.
+    from scripts.evaluate_frac04 import _parse_det_specs
+
+    with pytest.raises(ValueError, match="Duplicate detector name"):
+        _parse_det_specs(["F0=a.pt", "F0=b.pt"])

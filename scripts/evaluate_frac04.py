@@ -144,17 +144,19 @@ def _select_operating_thresholds(
     scores = scores[keep]
     matches = matches[keep]
 
-    evaluated_candidates: list[dict[str, Any]] = [
-        {
-            "threshold": 1.0,
-            "tp": 0,
-            "fp": 0,
-            "fn": n_gt,
-            "precision": None,
-            "recall": 0.0,
-            "fp_per_image": 0.0,
-        }
-    ]
+    evaluated_candidates: list[dict[str, Any]] = []
+    if not scores.size or float(scores[0]) < 1.0:
+        evaluated_candidates.append(
+            {
+                "threshold": 1.0,
+                "tp": 0,
+                "fp": 0,
+                "fn": n_gt,
+                "precision": None,
+                "recall": 0.0,
+                "fp_per_image": 0.0,
+            }
+        )
     if scores.size:
         ends = np.flatnonzero(np.diff(scores, append=-1.0) != 0)
         cum_tp = np.cumsum(matches >= 0)[ends]
@@ -715,7 +717,7 @@ def _run_xraydar_val_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> N
         first_det = len(images_meta) == 0
         for row in rows:
             rel = str(row["image_relpath"])
-            img_path = real_root / rel
+            img_path = _safe_child_path(real_root, rel)
             image_hw = read_radiograph(
                 img_path,
                 expected_sha256=(
@@ -953,6 +955,14 @@ def _run_xraydar_test_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> 
         raise ValueError(
             "BLOCKED: --limit is prohibited for official one-shot --mode xraydar-test."
         )
+    if args.skip_checkpoint_sha:
+        raise ValueError(
+            "BLOCKED: --skip-checkpoint-sha is prohibited for official --mode xraydar-test."
+        )
+    if args.allow_custom_manifest:
+        raise ValueError(
+            "BLOCKED: --allow-custom-manifest is prohibited for official --mode xraydar-test."
+        )
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     locked_path = Path(args.locked_config)
@@ -1010,7 +1020,15 @@ def _run_xraydar_test_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> 
             f"BLOCKED: --seg-model {args.seg_model!r} != locked segmentation model {seg_info['model']!r}"
         )
     seg_entry = _resolve_model_entry(cfg, "segmentation", seg_info["model"])
-    if seg_info["checkpoint_sha256"] != seg_entry["checkpoint_sha256"]:
+    allowed_seg_shas = {
+        s
+        for s in (
+            seg_entry.get("checkpoint_sha256"),
+            seg_entry.get("safetensors_sha256"),
+        )
+        if s
+    }
+    if seg_info["checkpoint_sha256"] not in allowed_seg_shas:
         raise ValueError(
             "BLOCKED: locked segmentation checkpoint_sha256 differs from frac04.yaml"
         )
@@ -1033,9 +1051,21 @@ def _run_xraydar_test_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> 
     images_meta: list[dict[str, Any]] = []
     n_total = len(test_rows)
     for det_name, det_ckpt in det_models_spec:
+        if det_name not in locked.get("detectors", {}):
+            raise ValueError(
+                f"BLOCKED: detector {det_name!r} is missing from locked config"
+            )
         det_locked = locked["detectors"][det_name]
         det_entry = _resolve_model_entry(cfg, "detection", det_name)
-        if det_locked["checkpoint_sha256"] != det_entry["checkpoint_sha256"]:
+        allowed_det_shas = {
+            s
+            for s in (
+                det_entry.get("checkpoint_sha256"),
+                det_entry.get("safetensors_sha256"),
+            )
+            if s
+        }
+        if det_locked["checkpoint_sha256"] not in allowed_det_shas:
             raise ValueError(
                 f"BLOCKED: locked detector {det_name} checkpoint_sha256 differs from frac04.yaml"
             )
@@ -1070,7 +1100,7 @@ def _run_xraydar_test_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> 
                     flush=True,
                 )
             rel = str(row["image_relpath"])
-            img_path = real_root / rel
+            img_path = _safe_child_path(real_root, rel)
             image_hw = read_radiograph(
                 img_path, expected_sha256=row["image_sha256"] if first_det else None
             )
@@ -1287,13 +1317,20 @@ def _run_xraydar_test_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> 
 
 def _parse_det_specs(specs: Sequence[str]) -> list[tuple[str, str]]:
     parsed: list[tuple[str, str]] = []
+    seen: set[str] = set()
     for raw in specs:
         if "=" not in raw:
             raise ValueError(
                 f"Expected NAME=CHECKPOINT_PATH for --det-checkpoint-spec, got {raw!r}"
             )
         name, path = raw.split("=", 1)
-        parsed.append((name.strip(), path.strip()))
+        clean_name = name.strip()
+        if clean_name in seen:
+            raise ValueError(
+                f"Duplicate detector name {clean_name!r} in --det-checkpoint-spec"
+            )
+        seen.add(clean_name)
+        parsed.append((clean_name, path.strip()))
     if not parsed:
         raise ValueError("Provide at least one --det-checkpoint-spec NAME=PATH")
     return parsed

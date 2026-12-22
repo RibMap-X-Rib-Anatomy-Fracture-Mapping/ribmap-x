@@ -43,7 +43,7 @@ export PYTHONPATH="$REPO_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 
 # Activate verified conda/venv environment under /datastore (matches run_hpc_fracture.sh).
 python_ready() {
-    "$1" -c "import torch, torchvision, segmentation_models_pytorch, requests, yaml" >/dev/null 2>&1
+    "$1" -c "import cv2, pydicom, requests, segmentation_models_pytorch, torch, torchvision, yaml; from PIL import Image; assert torch.cuda.is_available()" >/dev/null 2>&1
 }
 PYTHON_BIN="${PYTHON_BIN:-}"
 if [[ -z "$PYTHON_BIN" ]]; then
@@ -58,7 +58,10 @@ if [[ -z "$PYTHON_BIN" ]]; then
         fi
     done
 fi
-[[ -n "$PYTHON_BIN" && -x "$PYTHON_BIN" ]] || { echo "ERROR: No ready Python env found with torch/smp/requests/yaml." >&2; exit 2; }
+[[ -n "$PYTHON_BIN" && -x "$PYTHON_BIN" ]] && python_ready "$PYTHON_BIN" || {
+    echo "ERROR: No ready CUDA Python env found (need cv2, PIL, pydicom, requests, smp, torch+cuda, torchvision, yaml)." >&2
+    exit 2
+}
 
 # Locked checkpoints and manifests under /datastore.
 SEG_MODEL="${SEG_MODEL:-SEG-S1}"

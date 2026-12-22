@@ -47,12 +47,16 @@ def resolve_repo_path(path: str | Path) -> Path:
 
 def expected_weight_sha256(
     entry: Mapping[str, Any], checkpoint_path: str | Path
-) -> str | None:
-    """Select the expected SHA-256 matching the checkpoint container format."""
+) -> str:
+    """Select the pinned SHA-256 matching the checkpoint format (fail closed)."""
     suffix = Path(checkpoint_path).suffix.lower()
-    if suffix == ".safetensors":
-        return entry.get("safetensors_sha256")
-    return entry.get("checkpoint_sha256")
+    key = "safetensors_sha256" if suffix == ".safetensors" else "checkpoint_sha256"
+    digest = entry.get(key)
+    if not isinstance(digest, str) or not digest.strip():
+        raise ValueError(
+            f"No pinned {key} for {suffix or 'checkpoint'} weight {checkpoint_path!r}"
+        )
+    return digest.strip()
 
 
 def verify_file_sha256(path: str | Path, expected_sha256: str | None) -> str:

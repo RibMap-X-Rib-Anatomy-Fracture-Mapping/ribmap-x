@@ -81,13 +81,13 @@
 | `detector_projected.json` | HPC `/datastore/khanhnd/vixray/data/fracture/releases/drr_projected/detector_projected.json` | `6ce6d042d36deaca06f69baf565ca5a7a13a60944380b485dd294e5bf31f8eb3` |
 | `qa.json` (`FRAC-02`) | HPC `/datastore/khanhnd/vixray/data/fracture/releases/drr_projected/qa.json` | `beede06df1c4437ee705ba6db376275fa1e4a4ea7fa2702868ea1c72469c8bac` |
 | `drr_pa_v1.tar.gz` | Team Drive `gdrive:1LTO4ELAECco3quqZMWm8-qeJ-uCM2B9m` | `15efa73f2f08dcba7b1b8a7a580aa3f80d19353c89f025e2a3a56bd36801e685` |
-| `frac04_482472/drr_f0/drr_association_metrics.json` | Local `.local/hpc/` & HPC `outputs/` | `490fb1c155baae7e443741078aeba4f1670c905b24fe33fc8252deea31873fad` |
-| `frac04_482472/drr_f1_projected/drr_association_metrics.json` | Local `.local/hpc/` & HPC `outputs/` | `1cddd3f948a5c1d5fd9c0506c4c644caa232163af75085c238332e277e40b3e1` |
+| `frac04_482472/drr_f0/drr_association_metrics.json` *(historical pre-fix, oracle `scope_hints`)* | Local `.local/hpc/` & HPC `outputs/` | `490fb1c155baae7e443741078aeba4f1670c905b24fe33fc8252deea31873fad` |
+| `frac04_482472/drr_f1_projected/drr_association_metrics.json` *(historical pre-fix, oracle `scope_hints`)* | Local `.local/hpc/` & HPC `outputs/` | `1cddd3f948a5c1d5fd9c0506c4c644caa232163af75085c238332e277e40b3e1` |
 | `frac04_482472/xraydar_val/xraydar_val_metrics.json` | Local `.local/hpc/` & HPC `outputs/` | `e7398980edc3de2995e89e8b4c43c0e56250626890deaf2e325bad828d51532c` |
 | `frac04_482472/xraydar_val/xraydar_val_locked_candidate.json` | Tracked copy: `configs/association/xraydar_val_locked_v1.json` | `8d7694adbcf66ec1b39b618370320ecbc110669af6b8aaed0f639812d070f433` |
 | `logs/frac04-482472.out` / `.err` | Local `.local/hpc/` & HPC `logs/` | `794ae88c0381faff85353509c7dec29f2edafc93dee39df25db931e7ec486e8b` / `e3b0c442...b855` (empty) |
-| `frac04_482608/drr_pretrain_diag_f0/drr_association_metrics.json` | Local `.local/hpc/` & HPC `outputs/` | `a0a7ce14a4085eb043c90aa3b250f09c4842f453ea161fc6ea82609fa2d208e1` |
-| `frac04_482608/drr_pretrain_diag_f1_projected/drr_association_metrics.json` | Local `.local/hpc/` & HPC `outputs/` | `1f7c678078fe0ad959e29406f0d6e3847f1e3f213d1baa0d764404a67b7733d6` |
+| `frac04_482608/drr_pretrain_diag_f0/drr_association_metrics.json` *(historical pre-fix, oracle `scope_hints`)* | Local `.local/hpc/` & HPC `outputs/` | `a0a7ce14a4085eb043c90aa3b250f09c4842f453ea161fc6ea82609fa2d208e1` |
+| `frac04_482608/drr_pretrain_diag_f1_projected/drr_association_metrics.json` *(historical pre-fix, oracle `scope_hints`)* | Local `.local/hpc/` & HPC `outputs/` | `1f7c678078fe0ad959e29406f0d6e3847f1e3f213d1baa0d764404a67b7733d6` |
 | `frac04_482608/xraydar_test/xraydar_test_metrics.json` | Local `.local/hpc/` & HPC `outputs/` | `1d2a9512ee70e89810f3e1a61cd6d6ea409eab1ea340816dd1aa16ad087e119a` |
 | `logs/frac04-482608.out` / `.err` | Local `.local/hpc/` & HPC `logs/` | `79b3a04b1136f6481843a1eba577b596944fdf8d0c3c04a32513cd1598ddd677` / `e3b0c442...b855` (empty) |
 
@@ -140,7 +140,7 @@ MODE=final sbatch scripts/run_hpc_frac04.sh
 | `SEG-S1` *(post-100ep VinDr FT)* | **ON** | `all (69)` | `25.38%` | `37.37%` (`37/99`) | `98.99%` | `1 / 61` | `43/45` (`95.56%`) |
 | `SEG-S1` *(post-100ep VinDr FT)* | **ON** | **`val/val (11)`** | `18.18%` | `35.71%` (`5/14`) | `100.0%` | `0 / 9` | `9/9` (`100.0%`) |
 
-  * **Domain-Shift Diagnosis (use unseen `val/val` as primary evidence):** On the `11` unseen `val/val` CTs (`77` eligible GT boxes), switching from Stage-B `SEG-S1` to Stage-A `SEG-S1-PRETRAIN` lifts selective rib-ID accuracy from `35.71%` (`38.46%` in pre-fix Job `482472`) to **`80.77%`** (**`+45.06 pp`** blind / **`+42.31 pp`** vs Job `482472`!), with `0` wrong sides. *(On `val/train` `58` CTs seen during S1 pretraining, `SEG-S1-PRETRAIN` scores `93.69%` vs `80.77%` on `val/val`, a `+12.92 pp` in-sample gap — never cite the pooled `91.24%` without stating that `80.3%` of boxes belong to `val/train`.)*
+  * **Domain-Shift Diagnosis (use unseen `val/val` as primary evidence):** On the `11` unseen `val/val` CTs (`77` eligible GT boxes), switching from Stage-B `SEG-S1` to Stage-A `SEG-S1-PRETRAIN` lifts selective rib-ID accuracy from `35.71%` (`38.46%` in pre-fix Job `482472`) to **`80.77%`** (**`+45.05 pp`** blind / **`+42.31 pp`** vs Job `482472`, exact `42/52 - 5/14 = +45.0549 pp`), with `0` wrong sides. *(On `val/train` `58` CTs seen during S1 pretraining, `SEG-S1-PRETRAIN` scores `93.69%` vs `80.77%` on `val/val`, a `+12.92 pp` in-sample gap — never cite the pooled `91.24%` without stating that `80.3%` of boxes belong to `val/train`.)*
   * **DRR `Pred BBox + Pred Mask`:** `F0@0.50` (`SEG-S1`): `TP=2, FP=9, FN=433` (`AP50=0.0070`); `F0@0.50` (`SEG-S1-PRETRAIN`): `TP=2, FP=9, FN=433` (`cond_tp` ON: `1/1 = 100%`, `cov=50%`); `F1-PROJECTED@0.20162` (`SEG-S1-PRETRAIN`): `TP=1, FP=6, FN=434` (`cond_tp` ON: `0/1 ambiguous_overlap`).
 * **ONE-SHOT Reserved X-Raydar Test (`188` images: `23` GT boxes, `168` negative, `0` ignore, Job `482608`):**
   * **`F0` (real-only baseline):** `AP50=0.00092`, `AP75=0.000007`, `mAP@50-95=0.00013`, `FROC=0.00000`; `@0.50`: `TP=0, FP=46, FN=23 (0.2447 fp/img)`; `@locked 0.40163`: `TP=0, FP=83, FN=23 (0.4415 fp/img)`.
@@ -154,7 +154,8 @@ MODE=final sbatch scripts/run_hpc_frac04.sh
 * **Honest Limitations:**
   * X-Raydar has **no patient IDs** (image-level split only) and **no expert `rib_id` ground truth** (`rib_id_accuracy=null` on real CXR).
   * Small test box count (`n=23`, all `>= 32 px` after resize), single locked seed (`42`), and low absolute detector AP/FROC — `F1-PROJECTED` outperforming `F0` on the one-shot test set is an exploratory positive signal for DRR pretraining, **not** clinical validation.
-  * Local blind re-eval above uses the updated `+0.5` pixel-center offset in `extract_rib_centerline`, explaining the 1-box difference on `SEG-S1` (`98 -> 99` assigned on `all`, `13 -> 14` on `val/val`).
+  * `extract_rib_centerline` intentionally retains integer pixel-index coordinates (matching Jobs `482472`/`482608` bit-for-bit without adding a `+0.5` offset).
+  * `envs/frac03` (from `requirements_frac03.txt`) requires installing `segmentation-models-pytorch`, `pydicom`, and `safetensors` if reproducing `FRAC-04` in that environment.
   * All medical images, overlays, and run artifacts remain outside Git under `.local/hpc/`.
 
 ---

@@ -23,7 +23,7 @@
 | **S1-Task2** | PA cone-beam DRR calibration (`pa_calibrated_v1.yaml`), H200 647-CT render (`646 VALID`, `1 EXCLUDED`), `DRRSegmentationDataset` | `DONE` | [s1_task2_handoff.md](s1_task2_handoff.md), [s1_drr_hpc_run_report.json](s1_drr_hpc_run_report.json) | `S1-Task1`, `S0-Task1/2` | **`S1-Task3`** (`SEG-S1` Pretrain + Fine-tune) |
 | **S1-Task3** | `SEG-S1` two-stage pipeline: DRR 60 ep / `lr=3e-4` -> S0-parity VinDr 100 ep / `lr=1e-4`, seed 42; exact stage resume + UIT-HPC Slurm runner | `DONE` | [s1_task3_handoff.md](s1_task3_handoff.md), [train_s1.py](../scripts/train_s1.py), [run_hpc_s1.sh](../scripts/run_hpc_s1.sh), [s1.yaml](../configs/segmentation/s1.yaml) | `S1-Task2`, `S0-Task1/2/3` | `S0-S1-Ablation` |
 | **S0-S1-Ablation** | Paired bootstrap (`2000` resamples, 95% CI, $\Delta\text{Dice}$) on **49 VinDr official holdout** (ONE final test only) | `DONE` | [eval_ablation_handoff.md](eval_ablation_handoff.md), [RibMap-X_experiment_protocol.md](RibMap-X_experiment_protocol.md) | `S0-Task4`, `S1-Task3`, `S0-Task3` | `FRAC / ASSOC / APP` |
-| **FRAC / ASSOC / APP** | Fracture detection, rib-fracture geometric association, uncertainty & demo pipeline | `DONE (FRAC-01..04 complete; app/demo optional)` | [pipeline_handoff.md](pipeline_handoff.md), [RIBMAP_X_ROADMAP.md](RIBMAP_X_ROADMAP.md) | Segmentation + X-Raydar detector | Final report / optional UI demo. |
+| **FRAC / ASSOC / APP** | Fracture detection, rib-fracture geometric association, uncertainty & demo pipeline | `DONE (FRAC-01/03/04 + FRAC-02 projected pipeline; independent FRAC-02 reader release & app/demo optional)` | [pipeline_handoff.md](pipeline_handoff.md), [RIBMAP_X_ROADMAP.md](RIBMAP_X_ROADMAP.md) | Segmentation + X-Raydar detector | Final report / optional UI demo. |
 
 ---
 
