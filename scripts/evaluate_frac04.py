@@ -23,7 +23,6 @@ import hashlib
 import json
 import math
 import sys
-import urllib.request
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -34,11 +33,14 @@ import torch
 from ribmapx.association.matcher import (
     MatcherConfig,
     associate_detections,
+    associate_with_context,
     evaluate_association_cohort,
+    prepare_rib_context,
 )
 from ribmapx.detection.xraydar import (
     ANNOTATION_SHA,
     FILES,
+    _fetch,
     _localized_ribs,
     validate_plan,
 )
@@ -204,8 +206,7 @@ def _stage_xraydar_partition(
                     return
         url = f"{FILES}/{rel}"
         tmp = dest.with_suffix(".part")
-        with urllib.request.urlopen(url, timeout=60) as resp:
-            blob = resp.read()
+        blob = _fetch(url, 64 * 1024**2)
         if expected_bytes is not None and len(blob) != int(expected_bytes):
             raise ValueError(
                 f"Size mismatch for {rel}: got {len(blob)}, expected {expected_bytes}"
@@ -222,6 +223,24 @@ def _stage_xraydar_partition(
         list(pool.map(_fetch_one, rows))
 
 
+def _stage_xraydar_annotations(dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.is_file():
+        digest = verify_file_sha256(dest, None)
+        if digest == ANNOTATION_SHA:
+            return dest
+    blob = _fetch(f"{FILES}/annotations.jsonl", 8 * 1024**2)
+    digest = hashlib.sha256(blob).hexdigest()
+    if digest != ANNOTATION_SHA:
+        raise ValueError(
+            f"X-Raydar annotations.jsonl SHA-256 mismatch: got {digest}, expected {ANNOTATION_SHA}"
+        )
+    tmp = dest.with_suffix(".part")
+    tmp.write_bytes(blob)
+    tmp.replace(dest)
+    return dest
+
+
 def _load_test_targets_from_annotations(
     test_rows: Sequence[Mapping[str, Any]],
     annotations_path: Path,
@@ -232,7 +251,11 @@ def _load_test_targets_from_annotations(
         if not line.strip():
             continue
         exam = json.loads(line)
-        rel = f"images/{exam['exam_id']}.png"
+        rel = str(exam["image_file"])
+        if rel != f"images/{exam['xray_id']}.png":
+            raise ValueError(f"X-Raydar exam-to-image identity mismatch: {rel!r}")
+        if rel in by_rel:
+            raise ValueError(f"Duplicate X-Raydar annotation entry: {rel!r}")
         status, boxes, ignored = _localized_ribs(exam)
         by_rel[rel] = {"image_status": status, "boxes": boxes, "ignore_boxes": ignored}
     resolved: dict[str, dict[str, Any]] = {}
@@ -724,14 +747,24 @@ def _run_xraydar_val_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> N
             torch.cuda.empty_cache()
 
     # Pass 2: Stream segmentation one radiograph at a time (bounded RAM < 1 GB).
+    # Build centerline cache ONCE per image and reuse across all detectors/thresholds.
+    n_total = len(images_meta)
     with torch.inference_mode():
         for idx, item in enumerate(images_meta):
+            if idx % 25 == 0 or idx + 1 == n_total:
+                print(
+                    f"[xraydar-val] segmentation+association {idx + 1}/{n_total}",
+                    flush=True,
+                )
             image_hw = read_radiograph(item["path"])
             h, w = image_hw.shape
             seg_tensor, seg_meta = prepare_seg_image(image_hw, seg_cfg)
             logits = seg_model(seg_tensor.unsqueeze(0).to(args.device))
             probs_512 = torch.sigmoid(logits)[0].detach().cpu().float().numpy()
             native_probs = restore_prob_mask_to_original(probs_512, seg_meta)
+            rib_cache, hw = prepare_rib_context(
+                native_probs, matcher_config=matcher_cfg, image_shape_hw=(h, w)
+            )
             seg_meta_json = {
                 "original_shape": [int(v) for v in seg_meta["original_shape"]],
                 "resized_shape": [int(v) for v in seg_meta["resized_shape"]],
@@ -745,22 +778,22 @@ def _run_xraydar_val_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> N
                     keep = det_raw["scores"] >= thr
                     boxes_k = det_raw["boxes"][keep]
                     scores_k = det_raw["scores"][keep]
-                    res_off = associate_detections(
+                    res_off = associate_with_context(
                         boxes_k,
                         scores_k,
-                        native_probs,
+                        rib_cache,
+                        hw,
                         matcher_config=matcher_cfg,
                         abstention_config=abstention_cfg,
-                        image_shape_hw=(h, w),
                         use_abstention=False,
                     )
-                    res_on = associate_detections(
+                    res_on = associate_with_context(
                         boxes_k,
                         scores_k,
-                        native_probs,
+                        rib_cache,
+                        hw,
                         matcher_config=matcher_cfg,
                         abstention_config=abstention_cfg,
-                        image_shape_hw=(h, w),
                         use_abstention=True,
                     )
                     bucket["off"].extend(a.to_dict() for a in res_off)
@@ -786,7 +819,7 @@ def _run_xraydar_val_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> N
                             ),
                         )
                         state["overlays_saved"] += 1
-            del native_probs, probs_512, logits, seg_tensor
+            del rib_cache, native_probs, probs_512, logits, seg_tensor
 
     for det_name, state in det_cache.items():
         det_entry = state["entry"]
@@ -865,16 +898,31 @@ def _run_xraydar_test_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> 
     validate_plan(manifest["plan"], cfg["datasets"]["xraydar"]["plan_sha256"])
 
     test_rows: list[dict[str, Any]] = list(manifest["plan"]["partitions"]["test"])
+    if args.limit is not None:
+        test_rows = test_rows[: args.limit]
     real_root = Path(args.real_root)
     if args.stage_xraydar:
         print(
-            f"Staging {len(test_rows)} RESERVED X-Raydar test PNGs into {real_root}..."
+            f"Staging {len(test_rows)} RESERVED X-Raydar test PNGs into {real_root}...",
+            flush=True,
         )
         _stage_xraydar_partition(test_rows, real_root, workers=args.workers)
 
+    annotations_path: Path | None = (
+        Path(args.test_annotations) if args.test_annotations else None
+    )
+    if annotations_path is None and args.stage_test_annotations:
+        print("Staging pinned X-Raydar annotations.jsonl into scratch...", flush=True)
+        annotations_path = _stage_xraydar_annotations(real_root / "annotations.jsonl")
+
     test_targets_map = (
-        _load_test_targets_from_annotations(test_rows, Path(args.test_annotations))
-        if args.test_annotations
+        _load_test_targets_from_annotations(test_rows, annotations_path)
+        if annotations_path is not None
+        else None
+    )
+    annotations_sha = (
+        verify_file_sha256(annotations_path, ANNOTATION_SHA)
+        if annotations_path is not None
         else None
     )
 
@@ -890,7 +938,16 @@ def _run_xraydar_test_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> 
     )
 
     det_models_spec = _parse_det_specs(args.det_checkpoint_spec)
-    results: dict[str, Any] = {}
+    max_overlays = int(
+        args.max_overlays
+        if args.max_overlays is not None
+        else cfg["evaluation"]["max_overlays_per_subset"]
+    )
+
+    # Pass 1: Run each detector exactly once on GPU (tiny boxes/scores cache).
+    det_cache: dict[str, dict[str, Any]] = {}
+    images_meta: list[dict[str, Any]] = []
+    n_total = len(test_rows)
     for det_name, det_ckpt in det_models_spec:
         det_locked = locked["detectors"][det_name]
         det_entry = _resolve_model_entry(cfg, "detection", det_name)
@@ -900,9 +957,10 @@ def _run_xraydar_test_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> 
             device=args.device,
             expected_sha256=det_locked["checkpoint_sha256"],
         )
-        thr = float(det_locked["operating_score_val_fp_0.5"])
+        default_thr = float(det_locked.get("operating_score_default", 0.50))
+        locked_thr = float(det_locked["operating_score_val_fp_0.5"])
         pipeline = RibMapXPipeline(
-            seg_model=seg_model,
+            seg_model=torch.nn.Identity(),
             seg_config=seg_cfg,
             det_model=det_model,
             det_config=det_cfg,
@@ -915,25 +973,25 @@ def _run_xraydar_test_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> 
 
         det_preds: list[dict[str, torch.Tensor]] = []
         det_targets: list[dict[str, torch.Tensor]] = []
-        decisions: list[dict[str, Any]] = []
-        for row in test_rows:
-            rel = str(row["image_relpath"])
-            img_hw = read_radiograph(
-                real_root / rel, expected_sha256=row["image_sha256"]
-            )
-            out = pipeline.predict_image(
-                img_hw,
-                image_id=Path(rel).stem,
-                score_threshold=thr,
-                use_abstention=True,
-            )
-            decisions.extend(out["associations"])
-            if test_targets_map is not None:
-                det_raw, det_meta = pipeline.predict_detection(
-                    img_hw, score_threshold=0.0
+        raw_records: list[dict[str, Any]] = []
+        first_det = len(images_meta) == 0
+        for idx, row in enumerate(test_rows):
+            if idx % 25 == 0 or idx + 1 == n_total:
+                print(
+                    f"[xraydar-test] detector={det_name} {idx + 1}/{n_total}",
+                    flush=True,
                 )
-                det_preds.append(det_raw)
-                tgt = test_targets_map[rel]
+            rel = str(row["image_relpath"])
+            img_path = real_root / rel
+            image_hw = read_radiograph(
+                img_path, expected_sha256=row["image_sha256"] if first_det else None
+            )
+            det_raw, det_meta = pipeline.predict_detection(
+                image_hw, score_threshold=0.0
+            )
+            det_preds.append(det_raw)
+            tgt = test_targets_map[rel] if test_targets_map is not None else None
+            if tgt is not None:
                 gt_boxes = [
                     tuple(float(v) for v in b["bbox_xyxy"]) for b in tgt["boxes"]
                 ]
@@ -962,21 +1020,152 @@ def _run_xraydar_test_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> 
                         ),
                     }
                 )
+            if first_det:
+                images_meta.append(
+                    {
+                        "image_id": Path(rel).stem,
+                        "path": img_path,
+                        "shape_hw": list(image_hw.shape),
+                        "gt_boxes": tgt["boxes"] if tgt is not None else [],
+                    }
+                )
+            raw_records.append(
+                {
+                    "image_id": Path(rel).stem,
+                    "image_relpath": rel,
+                    "original_shape_hw": list(image_hw.shape),
+                    "det_geometry": det_meta,
+                    "pred_boxes_all": det_raw["boxes"].tolist(),
+                    "pred_scores_all": det_raw["scores"].tolist(),
+                }
+            )
 
-        det_metrics = None
-        if test_targets_map is not None:
-            det_eval_cfg = dict(det_cfg["evaluation"])
-            det_eval_cfg["operating_score"] = thr
-            det_metrics = evaluate_detections(det_preds, det_targets, det_eval_cfg)
+        det_metrics_default = None
+        det_metrics_locked = None
+        if test_targets_map is not None and any(
+            len(t["boxes"]) > 0 for t in det_targets
+        ):
+            eval_def = dict(det_cfg["evaluation"])
+            eval_def["operating_score"] = default_thr
+            det_metrics_default = evaluate_detections(det_preds, det_targets, eval_def)
+            eval_loc = dict(det_cfg["evaluation"])
+            eval_loc["operating_score"] = locked_thr
+            det_metrics_locked = evaluate_detections(det_preds, det_targets, eval_loc)
 
-        results[det_name] = {
-            "checkpoint_sha256": det_digest,
-            "locked_operating_score": thr,
-            "detection_metrics": det_metrics,
-            "association_summary": {
-                "rib_id_accuracy": None,
-                **summarize_abstentions(decisions),
+        det_cache[det_name] = {
+            "digest": det_digest,
+            "default_thr": default_thr,
+            "locked_thr": locked_thr,
+            "preds": det_preds,
+            "raw_records": raw_records,
+            "det_metrics_default": det_metrics_default,
+            "det_metrics_locked": det_metrics_locked,
+            "decisions": {
+                "default_0.50": {"thr": default_thr, "off": [], "on": []},
+                "locked_val_fp_0.50": {"thr": locked_thr, "off": [], "on": []},
             },
+            "overlays_saved": 0,
+        }
+        del det_model, pipeline
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    # Pass 2: Stream segmentation once per test image, caching rib centerlines once.
+    with torch.inference_mode():
+        for idx, item in enumerate(images_meta):
+            if idx % 25 == 0 or idx + 1 == n_total:
+                print(
+                    f"[xraydar-test] segmentation+association {idx + 1}/{n_total}",
+                    flush=True,
+                )
+            image_hw = read_radiograph(item["path"])
+            h, w = image_hw.shape
+            seg_tensor, seg_meta = prepare_seg_image(image_hw, seg_cfg)
+            logits = seg_model(seg_tensor.unsqueeze(0).to(args.device))
+            probs_512 = torch.sigmoid(logits)[0].detach().cpu().float().numpy()
+            native_probs = restore_prob_mask_to_original(probs_512, seg_meta)
+            rib_cache, hw = prepare_rib_context(
+                native_probs, matcher_config=matcher_cfg, image_shape_hw=(h, w)
+            )
+            seg_meta_json = {
+                "original_shape": [int(v) for v in seg_meta["original_shape"]],
+                "resized_shape": [int(v) for v in seg_meta["resized_shape"]],
+                "padding": [int(v) for v in seg_meta["padding"]],
+            }
+            for det_name, state in det_cache.items():
+                state["raw_records"][idx]["seg_geometry"] = seg_meta_json
+                det_raw = state["preds"][idx]
+                for tag, bucket in state["decisions"].items():
+                    thr = bucket["thr"]
+                    keep = det_raw["scores"] >= thr
+                    boxes_k = det_raw["boxes"][keep]
+                    scores_k = det_raw["scores"][keep]
+                    res_off = associate_with_context(
+                        boxes_k,
+                        scores_k,
+                        rib_cache,
+                        hw,
+                        matcher_config=matcher_cfg,
+                        abstention_config=abstention_cfg,
+                        use_abstention=False,
+                    )
+                    res_on = associate_with_context(
+                        boxes_k,
+                        scores_k,
+                        rib_cache,
+                        hw,
+                        matcher_config=matcher_cfg,
+                        abstention_config=abstention_cfg,
+                        use_abstention=True,
+                    )
+                    bucket["off"].extend(a.to_dict() for a in res_off)
+                    bucket["on"].extend(a.to_dict() for a in res_on)
+                    if (
+                        tag == "locked_val_fp_0.50"
+                        and state["overlays_saved"] < max_overlays
+                        and (len(res_on) > 0 or len(item["gt_boxes"]) > 0)
+                    ):
+                        save_overlay(
+                            out_dir
+                            / "overlays"
+                            / f"xraydar_test_{det_name}"
+                            / f"{item['image_id']}.png",
+                            image_hw,
+                            rib_masks=native_probs,
+                            associations=res_on,
+                            gt_boxes=item["gt_boxes"],
+                            mask_threshold=matcher_cfg.mask_threshold,
+                            title=(
+                                f"X-Raydar TEST {item['image_id']} | "
+                                f"{seg_info['model']}+{det_name}@{thr:.3f}"
+                            ),
+                        )
+                        state["overlays_saved"] += 1
+            del rib_cache, native_probs, probs_512, logits, seg_tensor
+
+    results: dict[str, Any] = {}
+    for det_name, state in det_cache.items():
+        slug = det_name.lower().replace("-", "_")
+        _write_json(
+            out_dir / f"xraydar_test_predictions_{slug}.json",
+            {"records": state["raw_records"]},
+        )
+        results[det_name] = {
+            "checkpoint_sha256": state["digest"],
+            "default_operating_score": state["default_thr"],
+            "locked_operating_score": state["locked_thr"],
+            "detection_metrics_at_default_0.50": state["det_metrics_default"],
+            "detection_metrics_at_locked_val_threshold": state["det_metrics_locked"],
+            "association_summary": {
+                tag: {
+                    "score_threshold": bucket["thr"],
+                    "rib_id_accuracy": None,
+                    "abstention_off": summarize_abstentions(bucket["off"]),
+                    "abstention_on": summarize_abstentions(bucket["on"]),
+                }
+                for tag, bucket in state["decisions"].items()
+            },
+            "overlays_saved": state["overlays_saved"],
         }
 
     report = {
@@ -985,16 +1174,20 @@ def _run_xraydar_test_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> 
         "one_shot_evaluation": True,
         "images": len(test_rows),
         "xraydar_manifest_sha256": manifest_sha,
+        "annotations_sha256": annotations_sha,
         "locked_config_sha256": locked_sha,
         "seg_checkpoint_sha256": seg_digest,
         "disclaimer": (
-            "Image-level evaluation on reserved X-Raydar test (patient IDs unavailable). "
+            "Image-level ONE-SHOT evaluation on reserved X-Raydar test (patient IDs unavailable). "
             "Expert rib_id labels are unavailable on X-Raydar."
         ),
         "detectors": results,
     }
     _write_json(out_dir / "xraydar_test_metrics.json", report)
-    print(f"X-Raydar ONE-SHOT test complete -> {out_dir / 'xraydar_test_metrics.json'}")
+    print(
+        f"X-Raydar ONE-SHOT test complete -> {out_dir / 'xraydar_test_metrics.json'}",
+        flush=True,
+    )
 
 
 def _parse_det_specs(specs: Sequence[str]) -> list[tuple[str, str]]:
@@ -1059,6 +1252,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--unlock-test", action="store_true")
     parser.add_argument("--locked-config", default=None)
     parser.add_argument("--test-annotations", default=None)
+    parser.add_argument("--stage-test-annotations", action="store_true")
     return parser
 
 

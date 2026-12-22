@@ -510,22 +510,16 @@ def associate_box(
     )
 
 
-def associate_detections(
-    boxes: np.ndarray | torch.Tensor | Sequence[Sequence[float]],
-    scores: np.ndarray | torch.Tensor | Sequence[float],
+def prepare_rib_context(
     rib_masks: np.ndarray,
     *,
     matcher_config: MatcherConfig | None = None,
-    abstention_config: AbstentionConfig | None = None,
     rib_probs: np.ndarray | None = None,
     label_order: Sequence[str] = RIB_LABELS,
     image_shape_hw: tuple[int, int] | None = None,
-    scope_hints: Sequence[str | None] | None = None,
-    use_abstention: bool = True,
-) -> list[AssociationResult]:
-    """Associate multiple detections on the same radiograph, reusing rib geometry cache."""
+) -> tuple[list[dict[str, Any]], tuple[int, int]]:
+    """Validate 20-channel rib masks and cache per-rib centerlines once per image."""
     m_cfg = matcher_config or MatcherConfig()
-    a_cfg = abstention_config or AbstentionConfig()
     binary, probs, hw = _validate_masks_and_probs(
         rib_masks,
         label_order=label_order,
@@ -533,6 +527,23 @@ def associate_detections(
         rib_probs=rib_probs,
         image_shape_hw=image_shape_hw,
     )
+    return _prepare_rib_cache(binary, probs, label_order), hw
+
+
+def associate_with_context(
+    boxes: np.ndarray | torch.Tensor | Sequence[Sequence[float]],
+    scores: np.ndarray | torch.Tensor | Sequence[float],
+    rib_cache: Sequence[Mapping[str, Any]],
+    image_shape_hw: tuple[int, int],
+    *,
+    matcher_config: MatcherConfig | None = None,
+    abstention_config: AbstentionConfig | None = None,
+    scope_hints: Sequence[str | None] | None = None,
+    use_abstention: bool = True,
+) -> list[AssociationResult]:
+    """Associate detections using a precomputed ``prepare_rib_context`` cache."""
+    m_cfg = matcher_config or MatcherConfig()
+    a_cfg = abstention_config or AbstentionConfig()
     boxes_arr = np.asarray(
         boxes.detach().cpu().numpy() if isinstance(boxes, torch.Tensor) else boxes,
         dtype=np.float32,
@@ -548,7 +559,6 @@ def associate_detections(
     if scope_hints is not None and len(scope_hints) != len(boxes_arr):
         raise ValueError("scope_hints length must match boxes length")
 
-    rib_cache = _prepare_rib_cache(binary, probs, label_order)
     results: list[AssociationResult] = []
     for i in range(len(boxes_arr)):
         hint = scope_hints[i] if scope_hints is not None else None
@@ -557,7 +567,7 @@ def associate_detections(
                 boxes_arr[i],
                 float(scores_arr[i]),
                 rib_cache,
-                hw,
+                image_shape_hw,
                 matcher_config=m_cfg,
                 abstention_config=a_cfg,
                 scope_hint=hint,
@@ -565,6 +575,40 @@ def associate_detections(
             )
         )
     return results
+
+
+def associate_detections(
+    boxes: np.ndarray | torch.Tensor | Sequence[Sequence[float]],
+    scores: np.ndarray | torch.Tensor | Sequence[float],
+    rib_masks: np.ndarray,
+    *,
+    matcher_config: MatcherConfig | None = None,
+    abstention_config: AbstentionConfig | None = None,
+    rib_probs: np.ndarray | None = None,
+    label_order: Sequence[str] = RIB_LABELS,
+    image_shape_hw: tuple[int, int] | None = None,
+    scope_hints: Sequence[str | None] | None = None,
+    use_abstention: bool = True,
+) -> list[AssociationResult]:
+    """Associate multiple detections on the same radiograph, reusing rib geometry cache."""
+    m_cfg = matcher_config or MatcherConfig()
+    rib_cache, hw = prepare_rib_context(
+        rib_masks,
+        matcher_config=m_cfg,
+        rib_probs=rib_probs,
+        label_order=label_order,
+        image_shape_hw=image_shape_hw,
+    )
+    return associate_with_context(
+        boxes,
+        scores,
+        rib_cache,
+        hw,
+        matcher_config=m_cfg,
+        abstention_config=abstention_config,
+        scope_hints=scope_hints,
+        use_abstention=use_abstention,
+    )
 
 
 def _match_boxes_greedy(

@@ -113,8 +113,20 @@ def render_overlay(
 
     img = Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8), mode="RGB")
     draw = ImageDraw.Draw(img)
-    font = ImageFont.load_default()
-    line_w = max(2, min(5, round(max(h, w) / 512)))
+    font_size = max(12, min(42, round(max(h, w) / 90)))
+    try:
+        font: ImageFont.ImageFont | ImageFont.FreeTypeFont = ImageFont.load_default(
+            size=font_size
+        )
+    except TypeError:
+        font = ImageFont.load_default()
+    line_w = max(2, min(6, round(max(h, w) / 512)))
+    label_h = font_size + 6
+    header_h = font_size + 10
+
+    def _text_width(text: str) -> int:
+        bbox = draw.textbbox((0, 0), text, font=font)
+        return int(bbox[2] - bbox[0])
 
     # Draw optional GT reference boxes first (thin cyan dashed).
     for gt in gt_boxes:
@@ -124,7 +136,9 @@ def render_overlay(
         )
         gt_rib = gt.get("rib_id")
         gt_tag = f"GT:{gt_rib}" if gt_rib else "GT:unassigned"
-        draw.text((x0 + 2, min(h - 14, y1 + 2)), gt_tag, fill=(0, 255, 255), font=font)
+        draw.text(
+            (x0 + 2, min(h - label_h, y1 + 2)), gt_tag, fill=(0, 255, 255), font=font
+        )
 
     # Draw predicted/associated boxes.
     n_assigned = 0
@@ -144,17 +158,18 @@ def render_overlay(
             color = (255, 80, 190)
             _draw_dashed_rect(draw, (x0, y0, x1, y1), color=color, width=line_w)
             label = f"undetermined:{assoc.get('reason', '?')} ({score:.2f})"
-        ty = max(2.0, y0 - 14.0)
+        tw = _text_width(label)
+        ty = max(header_h + 2.0, y0 - label_h - 2.0)
         draw.rectangle(
-            [(x0, ty), (min(w, x0 + len(label) * 6.5 + 4), ty + 13)], fill=(15, 15, 20)
+            [(x0, ty), (min(w, x0 + tw + 8), min(h, ty + label_h))], fill=(15, 15, 20)
         )
-        draw.text((x0 + 2, ty + 1), label, fill=color, font=font)
+        draw.text((x0 + 4, ty + 2), label, fill=color, font=font)
 
     header = (
         title or f"RibMap-X ({w}x{h}) | assigned={n_assigned} undetermined={n_undet}"
     )
-    draw.rectangle([(0, 0), (w, 18)], fill=(12, 16, 24))
-    draw.text((6, 3), header, fill=(240, 245, 255), font=font)
+    draw.rectangle([(0, 0), (w, header_h)], fill=(12, 16, 24))
+    draw.text((8, 4), header, fill=(240, 245, 255), font=font)
     return img
 
 

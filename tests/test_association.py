@@ -15,8 +15,10 @@ from ribmapx.association.matcher import (
     MatcherConfig,
     associate_box,
     associate_detections,
+    associate_with_context,
     evaluate_association_cohort,
     extract_rib_centerline,
+    prepare_rib_context,
 )
 from ribmapx.detection.data import prepare as prepare_det_image
 from ribmapx.detection.data import restore as restore_det_prediction
@@ -377,4 +379,69 @@ def test_verify_file_sha256_and_test_mode_gate(tmp_path: Path) -> None:
                 "--seg-checkpoint",
                 str(sample),
             ]
+        )
+
+
+def test_context_reuse_and_locked_config_and_annotations_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    masks = _empty_masks(100, 120)
+    _paint_rib(masks, "R6", 30, 50, 15, 55, value=0.9)
+    boxes = [[20, 32, 42, 46]]
+    scores = [0.75]
+    direct = associate_detections(boxes, scores, masks)
+    cache, hw = prepare_rib_context(masks)
+    reused = associate_with_context(boxes, scores, cache, hw)
+    assert [a.to_dict() for a in reused] == [a.to_dict() for a in direct]
+
+    locked_sha = verify_file_sha256(
+        "configs/association/xraydar_val_locked_v1.json",
+        "8d7694adbcf66ec1b39b618370320ecbc110669af6b8aaed0f639812d070f433",
+    )
+    assert len(locked_sha) == 64
+
+    cfg = load_frac04_config("configs/association/frac04.yaml")
+    assert (
+        cfg["models"]["segmentation"]["SEG-S1-PRETRAIN"]["checkpoint_sha256"]
+        == "a976b812748129a11447beee237846c71b53aa9c1f9c888345a4aac59ca9e3bc"
+    )
+
+    from scripts import evaluate_frac04
+
+    ann_path = tmp_path / "annotations.jsonl"
+    record = {
+        "xray_id": "12345",
+        "image_file": "images/12345.png",
+        "consensus_labels": ["rib fracture"],
+        "bounding_boxes": [
+            {
+                "label": "rib fracture",
+                "annotator": "r1",
+                "x_min": 10.0,
+                "y_min": 20.0,
+                "x_max": 30.0,
+                "y_max": 40.0,
+            }
+        ],
+    }
+    ann_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    fake_sha = verify_file_sha256(ann_path, None)
+    monkeypatch.setattr(evaluate_frac04, "ANNOTATION_SHA", fake_sha)
+    resolved = evaluate_frac04._load_test_targets_from_annotations(
+        [{"image_relpath": "images/12345.png"}], ann_path
+    )
+    assert resolved["images/12345.png"]["image_status"] == "single_reader"
+    assert resolved["images/12345.png"]["boxes"] == [
+        {"bbox_xyxy": [10.0, 20.0, 30.0, 40.0], "reader_count": 1}
+    ]
+
+    bad_path = tmp_path / "bad_annotations.jsonl"
+    bad_record = {**record, "image_file": "images/99999.png"}
+    bad_path.write_text(json.dumps(bad_record) + "\n", encoding="utf-8")
+    monkeypatch.setattr(
+        evaluate_frac04, "ANNOTATION_SHA", verify_file_sha256(bad_path, None)
+    )
+    with pytest.raises(ValueError, match="identity mismatch"):
+        evaluate_frac04._load_test_targets_from_annotations(
+            [{"image_relpath": "images/12345.png"}], bad_path
         )

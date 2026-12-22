@@ -6,8 +6,10 @@ from ribmapx.association.matcher import (
     RibCandidate,
     associate_box,
     associate_detections,
+    associate_with_context,
     evaluate_association_cohort,
     extract_rib_centerline,
+    prepare_rib_context,
 )
 
 __all__ = [
@@ -16,6 +18,8 @@ __all__ = [
     "RibCandidate",
     "associate_box",
     "associate_detections",
+    "associate_with_context",
     "evaluate_association_cohort",
     "extract_rib_centerline",
+    "prepare_rib_context",
 ]

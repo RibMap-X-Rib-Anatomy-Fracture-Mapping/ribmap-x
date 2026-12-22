@@ -25,6 +25,13 @@ models:
       config_path: configs/segmentation/s1_finetune.yaml
       checkpoint_sha256: 14c1bbe553091b0199f046e359e28425a0b84e3d9eedcb88c901bb9f396a6af8
       mask_threshold: 0.50
+    SEG-S1-PRETRAIN:
+      hf_repo: null
+      hf_revision: null
+      config_path: configs/segmentation/s1_pretrain.yaml
+      checkpoint_sha256: a976b812748129a11447beee237846c71b53aa9c1f9c888345a4aac59ca9e3bc
+      mask_threshold: 0.50
+      diagnostic_only: true
   detection:
     default: F0
     F0:

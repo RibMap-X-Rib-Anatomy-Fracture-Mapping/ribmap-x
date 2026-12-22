@@ -5,7 +5,7 @@
 * **Author / AI Agent:** Nguyễn Quốc Nguyên (`Ncyntrq`) & Antigravity Agent
 * **Protocol Version:** `docs/RibMap-X_experiment_protocol.md` **v1.1** + **FRAC-XRAYDAR-v1**
 * **Git Branch & Commit SHA:** `feat/frac-04-association` (branched from `main @ e987a37`)
-* **Status:** `IN_PROGRESS` *(Implementation + offline tests complete; empirical UIT-HPC `small` GPU runs for DRR association, X-Raydar `val`, and one-shot `test` pending execution)*
+* **Status:** `IN_PROGRESS` *(Development HPC Job `482472` completed & verified; `MODE=final` combining `SEG-S1-PRETRAIN` DRR diagnostic + reserved ONE-SHOT X-Raydar test pending submission)*
 * **Upstream Handoffs Read:** [task1_handoff.md](task1_handoff.md), [s1_task1_handoff.md](s1_task1_handoff.md), [s1_task2_handoff.md](s1_task2_handoff.md), [s1_task3_handoff.md](s1_task3_handoff.md), [eval_ablation_handoff.md](eval_ablation_handoff.md), [frac_task1_handoff.md](frac_task1_handoff.md), [frac_task2_handoff.md](frac_task2_handoff.md), [frac_task3_handoff.md](frac_task3_handoff.md), [frac_task4_handoff.md](frac_task4_handoff.md)
 * **Downstream Consumer(s):** Final project report, demo/app integration, and reserved one-shot X-Raydar test evaluation
 
@@ -81,31 +81,39 @@ cd /datastore/khanhnd/vixray/ribmap-x-frac
 git fetch origin && git switch feat/frac-04-association && git pull --ff-only
 mkdir -p /datastore/khanhnd/vixray/logs
 
-# 1. Submit ONE small job for BOTH DRR association AND X-Raydar val (149 images)
-sbatch scripts/run_hpc_frac04.sh
+# Step 1 (COMPLETED — Job 482472): DRR association + X-Raydar val (149 images)
+# sbatch scripts/run_hpc_frac04.sh
 
-# 2. After downloading outputs, reviewing overlays, and locking thresholds JSON
-#    (respect >= 1 hour cooldown between sbatch submissions):
-MODE=test LOCKED_CONFIG=/datastore/khanhnd/vixray/outputs/frac04_<DEV_JOB_ID>/xraydar_val/xraydar_val_locked_candidate.json \
-  sbatch scripts/run_hpc_frac04.sh
+# Step 2 (FINAL — ONE single small job):
+#   [1/2] SEG-S1-PRETRAIN DRR domain-shift diagnostic
+#   [2/2] ONE-SHOT reserved X-Raydar test (188 images, locked val config + verified annotations.jsonl)
+MODE=final sbatch scripts/run_hpc_frac04.sh
 ```
 
-*(Note: verify `SEG_CKPT`, `DET_F0_CKPT`, `DET_F1_CKPT`, `DRR_ROOT`, `DRR_PROJECTED_MANIFEST`, and `XRAYDAR_MANIFEST` paths on the cluster before submitting; override any path via environment variables passed to `sbatch`.)*
+*(Note: verify `SEG_CKPT`, `SEG_PRETRAIN_CKPT`, `DET_F0_CKPT`, `DET_F1_CKPT`, `DRR_ROOT`, `DRR_PROJECTED_MANIFEST`, and `XRAYDAR_MANIFEST` paths on the cluster before submitting; override any path via environment variables passed to `sbatch`.)*
 
 ---
 
 ## 5. Verification Evidence & Known Limitations
 
-* **Automated Tests:** `pytest -q tests/test_association.py` → **`11 passed in 29.54s`** (Python / `.venv`, CPU).
-* **Lint, Format, LF & Bash Syntax:**
-  * `ruff check src/ribmapx/association src/ribmapx/uncertainty src/ribmapx/pipeline src/ribmapx/visualization scripts/evaluate_frac04.py tests/test_association.py` → **`All checks passed!`**
-  * `ruff format --check ...` → **`10 files already formatted`**
-  * LF line endings check across all 15 created/updated files → **`0 CRLF files`**
-  * `bash -n scripts/run_hpc_frac04.sh` → **`exit 0`**
+* **Development HPC Run — Job `482472` (`MODE=dev`, `COMPLETED`):**
+  * Hardware & Slurm `sacct`: `partition=small`, `gres=gpu:1g.18gb:1`, `cpus=4`, `ReqMem=16G`, `Elapsed=01:34:13`, `TotalCPU=01:26:58`, `MaxRSS=3,838,676K` (`~3.66 GiB`), zero stderr errors.
+  * **Locked val config:** [xraydar_val_locked_v1.json](../configs/association/xraydar_val_locked_v1.json) (`SHA-256: 8d7694adbcf66ec1b39b618370320ecbc110669af6b8aaed0f639812d070f433`).
+  * **X-Raydar Validation (`149` images, `23` GT boxes) — exact match with FRAC-03:**
+    * `F0`: `AP50=0.02574`, `AP75=0.000004`, `mAP=0.00393`, `FROC=0.08075`, `@0.50: TP=3, FP=28, FN=20 (0.1879 fp/img)`; val `FP<=0.5` budget: `thr=0.40163 (TP=4, FP=49, FN=19, rec=17.39%, 0.3289 fp/img)`.
+    * `F1-PROJECTED`: `AP50=0.05387`, `AP75=0.000000`, `mAP=0.01613`, `FROC=0.06211`, `@0.50: TP=0, FP=0, FN=23 (0.0000 fp/img)`; val `FP<=0.5` budget: `thr=0.20162 (TP=2, FP=18, FN=21, rec=8.70%, 0.1208 fp/img)`.
+    * Real-CXR abstention (`rib_id_accuracy=null`, no expert rib IDs): `F0@0.50` assigns `6/31 (19.4%)`, `F0@0.4016` assigns `12/53 (22.6%)`, `F1@0.2016` assigns `7/20 (35.0%)`; dominant reason `ambiguous_overlap`.
+  * **DRR Association Matrix (`69` CTs: `390` target-20 GT boxes + `45` non-target):**
+    * `GT BBox + GT Mask` (OFF): `all=90.51% (353/390)`, `val/val=90.91%`, `wrong_side=0`, `wrong_idx=37`, `non_target_rej=0.0%`.
+    * `GT BBox + GT Mask` (**ON**): **`all=99.28% (277/279)`** at `cov=71.54%`, **`val/val=100.0% (48/48)`** at `cov=62.34%`, `wrong_side=0`, `wrong_idx=2`, **`non_target_rej=100.0% (45/45)`**.
+    * `GT BBox + Pred Mask (SEG-S1)` (OFF): `all=24.93% (cov=96.67%)`, `wrong_side=18`, `wrong_idx=265`.
+    * `GT BBox + Pred Mask (SEG-S1)` (**ON**): `all=37.76% (cov=25.13%)`, `val/val=38.46% (cov=16.88%)`, `laterality_ans=98.98% (100% on val/val)`, `wrong_side=1`, `non_target_rej=100.0% (45/45)`.
+    * `Pred BBox (F0@0.50) + Pred Mask (SEG-S1)`: DRR `TP=2, FP=9, FN=433` (`AP50=0.0070`); `F1-PROJECTED@0.50`: `TP=0, FP=0, FN=435`.
+  * **Visual QA Finding (Overlays Inspected):** On real X-Raydar (`1499491.png`), `SEG-S1` aligns pixel-accurately to all 20 ribs (`R1-R10` image-left, `L1-L10` image-right). On synthetic DRR (`RIBSEG-0421`, `RIBSEG-0424`), `SEG-S1` (fine-tuned 100 epochs on real VinDr-RibCXR) outputs sparse fragmented blobs — indicating **domain shift / catastrophic forgetting back to DRR**, NOT a coordinate or matcher defect. `MODE=final` Step 1/2 quantifies this directly using `SEG-S1-PRETRAIN` (`SEG-S1-42-001_pretrain_best.pt`, SHA `a976b812...`).
+* **Automated Tests:** `pytest -q tests/test_association.py` → **`12 passed in 86.51s`**; `ruff check` → `All checks passed!`; `ruff format --check` → `10 files already formatted`; `CRLF files: []`; `bash -n scripts/run_hpc_frac04.sh` → `exit 0`.
 * **Not Yet Verified:**
-  * Empirical CUDA execution of `scripts/run_hpc_frac04.sh` on UIT-HPC (`small` `1g.18gb`).
-  * Real-image qualitative overlay inspection and validation-selected threshold locking for `F1-PROJECTED`.
-  * Single final evaluation on reserved X-Raydar test (`188` images).
+  * `MODE=final` (`SEG-S1-PRETRAIN` DRR diagnostic + reserved ONE-SHOT X-Raydar test on `188` images).
+  * `MODE=final` execution on UIT-HPC (`small`, `1g.18gb`).
 
 ---
 
