@@ -5,7 +5,7 @@
 * **Author / AI Agent:** Nguyễn Quốc Nguyên (`Ncyntrq`) & Antigravity Agent
 * **Protocol Version:** `docs/RibMap-X_experiment_protocol.md` **v1.1** + **FRAC-XRAYDAR-v1**
 * **Git Branch & Commit SHA:** `feat/frac-04-association` (branched from `main @ e987a37`)
-* **Status:** `IN_PROGRESS` *(Development HPC Job `482472` completed & verified; `MODE=final` combining `SEG-S1-PRETRAIN` DRR diagnostic + reserved ONE-SHOT X-Raydar test pending submission)*
+* **Status:** `DONE` *(Both `MODE=dev` Job `482472` and `MODE=final` Job `482608` completed cleanly on UIT-HPC `small` `1g.18gb`; all offline tests, lint, format, LF, and final empirical tables verified)*
 * **Upstream Handoffs Read:** [task1_handoff.md](task1_handoff.md), [s1_task1_handoff.md](s1_task1_handoff.md), [s1_task2_handoff.md](s1_task2_handoff.md), [s1_task3_handoff.md](s1_task3_handoff.md), [eval_ablation_handoff.md](eval_ablation_handoff.md), [frac_task1_handoff.md](frac_task1_handoff.md), [frac_task2_handoff.md](frac_task2_handoff.md), [frac_task3_handoff.md](frac_task3_handoff.md), [frac_task4_handoff.md](frac_task4_handoff.md)
 * **Downstream Consumer(s):** Final project report, demo/app integration, and reserved one-shot X-Raydar test evaluation
 
@@ -111,16 +111,30 @@ MODE=final sbatch scripts/run_hpc_frac04.sh
     * `Pred BBox (F0@0.50) + Pred Mask (SEG-S1)`: DRR `TP=2, FP=9, FN=433` (`AP50=0.0070`); `F1-PROJECTED@0.50`: `TP=0, FP=0, FN=435`.
   * **Visual QA Finding (Overlays Inspected):** On real X-Raydar (`1499491.png`), `SEG-S1` aligns pixel-accurately to all 20 ribs (`R1-R10` image-left, `L1-L10` image-right). On synthetic DRR (`RIBSEG-0421`, `RIBSEG-0424`), `SEG-S1` (fine-tuned 100 epochs on real VinDr-RibCXR) outputs sparse fragmented blobs — indicating **domain shift / catastrophic forgetting back to DRR**, NOT a coordinate or matcher defect. `MODE=final` Step 1/2 quantifies this directly using `SEG-S1-PRETRAIN` (`SEG-S1-42-001_pretrain_best.pt`, SHA `a976b812...`).
 * **Automated Tests:** `pytest -q tests/test_association.py` → **`12 passed in 86.51s`**; `ruff check` → `All checks passed!`; `ruff format --check` → `10 files already formatted`; `CRLF files: []`; `bash -n scripts/run_hpc_frac04.sh` → `exit 0`.
-* **Not Yet Verified:**
-  * `MODE=final` (`SEG-S1-PRETRAIN` DRR diagnostic + reserved ONE-SHOT X-Raydar test on `188` images).
-  * `MODE=final` execution on UIT-HPC (`small`, `1g.18gb`).
+* **Final HPC Run — Job `482608` (`MODE=final`, `COMPLETED`):**
+  * Hardware & Slurm `sacct`: `partition=small`, `gres=gpu:1g.18gb:1`, `cpus=4`, `ReqMem=16G`, **`Elapsed=00:10:19`**, `TotalCPU=08:08.424`, **`MaxRSS=3,027,096K` (`~2.89 GiB`)**, zero stderr errors *(~9.1× faster than Job `482472` thanks to `prepare_rib_context` caching and single-pass detection)*.
+  * **Step 1/2 — DRR Domain-Shift Diagnostic (`SEG-S1-PRETRAIN`, SHA `a976b812...`, `69` CTs: `390` eligible target-20 GT boxes + `45` non-target):**
+    * `GT BBox + Pred Mask (SEG-S1-PRETRAIN)` (OFF): **`all=83.33% (325/390)`**, `val/train=84.98%`, `val/val=76.62%`, `laterality=100.0%`, `wrong_side=0`, `wrong_idx=65`, `non_target_rej=0.0%`.
+    * `GT BBox + Pred Mask (SEG-S1-PRETRAIN)` (**ON**): **`all=91.24% (250/274)`** at `cov=70.26%`, `val/train=93.69%`, **`val/val=80.77% (42/52)`** at `cov=67.53%`, **`laterality=100.0%`**, **`wrong_side=0`**, `wrong_idx=24`, **`non_target_rej=100.0% (45/45)`**.
+    * **Key Proof (+53.48 pp jump with abstention ON):** Switching from Stage-B `SEG-S1` (`37.76%` / `24.93%` OFF) back to Stage-A `SEG-S1-PRETRAIN` (`91.24%` / `83.33%` OFF) directly confirms that the DRR degradation was caused by **catastrophic forgetting / domain shift back to synthetic DRRs after 100 epochs of real VinDr-RibCXR fine-tuning**, NOT a bug in `matcher.py`, `abstention.py`, or coordinate restoration.
+    * `Pred BBox + Pred Mask (SEG-S1-PRETRAIN)`: `F0@0.50` DRR `TP=2, FP=9, FN=433` (`cond_tp` ON: `1/1 = 100%`, `cov=50%`, `e2e=1/390`); `F1-PROJECTED@0.20162` DRR `TP=1, FP=6, FN=434` (`cond_tp` OFF: `1/1`, ON: `0/1 ambiguous_overlap`).
+  * **Step 2/2 — ONE-SHOT Reserved X-Raydar Test (`188` images: `23` GT boxes, `168` negative, `0` ignore):**
+    * Provenance: `annotations_sha256=2b7e09d306320b63c9b8cb43d22e49343b8a1a6520addef5a6ddba84e0f071fd`, `locked_config_sha256=8d7694adbcf66ec1b39b618370320ecbc110669af6b8aaed0f639812d070f433`, `seg_checkpoint_sha256=14c1bbe553091b0199f046e359e28425a0b84e3d9eedcb88c901bb9f396a6af8`.
+    * **`F0` (real-only baseline):** `AP50=0.00092`, `AP75=0.000007`, `mAP@50-95=0.00013`, `FROC=0.00000`; `@0.50`: `TP=0, FP=46, FN=23 (0.2447 fp/img)`; `@locked 0.40163`: `TP=0, FP=83, FN=23 (0.4415 fp/img)`.
+    * **`F1-PROJECTED` (DRR pretrain → real):** **`AP50=0.01477`**, **`AP75=0.013887`**, **`mAP@50-95=0.00984`**, **`FROC=0.04969`** (`rec@0.025..0.5=4.35%`, `rec@1.0=13.04%`); `@0.50`: `TP=0, FP=0, FN=23`; `@locked 0.20162`: **`TP=1, FP=12, FN=22`** (`prec=7.69%`, `rec=4.35%`, `0.0638 fp/img`).
+    * Real-CXR abstention (`rib_id_accuracy=null`, no expert rib IDs): `F0@0.50` assigns `6/46 (13.0%)`, `F0@0.40163` assigns `13/83 (15.7%)`, `F1@0.20162` assigns `4/13 (30.8%)`; dominant reason `ambiguous_overlap`.
+    * **Visual QA (Test Overlays Inspected):** Scaled font is sharp and legible; portable/AP radiographs with heavy parenchymal opacity degrade erect-PA-trained `SEG-S1` masks — an important real-world limitation to document alongside overlapping ribs.
+* **Honest Limitations:**
+  * X-Raydar has **no patient IDs** (image-level split only) and **no expert `rib_id` ground truth** (`rib_id_accuracy=null` on real CXR).
+  * Small test box count (`n=23`, all `>= 32 px` after resize), single locked seed (`42`), and low absolute detector AP/FROC — `F1-PROJECTED` outperforming `F0` on the one-shot test set is an exploratory positive signal for DRR pretraining, NOT clinical validation.
+  * Local artifacts (`frac04_482472/`, `frac04_482608/`) stay outside Git under `.local/hpc/`.
 
 ---
 
-## 6. Downstream Next Steps Checklist
+## 6. Final Status & PR Checklist
 
-- [ ] Push `feat/frac-04-association` and run `sbatch scripts/run_hpc_frac04.sh` (`MODE=dev`) on UIT-HPC (`small`, `1g.18gb`).
-- [ ] Download `drr_association_metrics.json`, `xraydar_val_metrics.json`, `xraydar_val_locked_candidate.json`, and sample overlays to local storage outside Git.
-- [ ] Review DRR matrix (`val/val` vs `val/train`, `GT+GT`, `GT+Pred`, `Pred+Pred`, abstention OFF vs ON) and tune/lock `matcher`/`abstention`/detector operating thresholds **on validation only** if needed.
-- [ ] Run `MODE=test` **once** with `--locked-config` (plus verified `annotations.jsonl` if reporting quantitative test detection metrics).
-- [ ] Record final empirical tables, failure analysis, and limitations into this `docs/pipeline_handoff.md`, then open PR into `main`.
+- [x] Implement `matcher.py`, `abstention.py`, `inference.py`, `overlay.py`, `evaluate_frac04.py`, `run_hpc_frac04.sh`, and `tests/test_association.py`.
+- [x] Run `MODE=dev` (`Job 482472`) on UIT-HPC `small` (`1g.18gb`), verify exact parity with `FRAC-03` validation, and freeze [xraydar_val_locked_v1.json](../configs/association/xraydar_val_locked_v1.json).
+- [x] Optimize `prepare_rib_context` caching, fix `annotations.jsonl` `image_file`/`xray_id` schema, and run `MODE=final` (`Job 482608`: `SEG-S1-PRETRAIN` DRR diagnostic + ONE-SHOT reserved X-Raydar test).
+- [x] Record final metrics, domain-shift diagnosis, visual QA findings, and limitations in this `docs/pipeline_handoff.md`.
+- [ ] Commit docs update, push `feat/frac-04-association`, and open Pull Request into `main`.
