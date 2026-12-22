@@ -239,12 +239,12 @@ holdout result is claimed.** See the handoff before running production.
 
 | Path | Role |
 | --- | --- |
-| [Handoff contract](frac_task4_handoff.md), [Implementation handoff](pipeline_handoff.md) | Upstream inputs, locked HF SHAs, API contracts, UIT-HPC `small` execution commands and pending run checklist. |
-| `configs/association/frac04.yaml` | Pinned model/dataset SHAs, matcher weights, abstention thresholds, and evaluation FP budgets. |
+| [Handoff contract](frac_task4_handoff.md), [Implementation handoff](pipeline_handoff.md) | Upstream inputs, locked `.pt` & HF `.safetensors` SHAs, API contracts, UIT-HPC `small` results (Jobs `482472` & `482608`), and blind DRR re-evaluation. |
+| `configs/association/frac04.yaml`, `configs/association/xraydar_val_locked_v1.json` | Pinned model/dataset SHAs, matcher weights, abstention thresholds, evaluation FP budgets, and immutable validation-locked threshold snapshot. |
 | `src/ribmapx/uncertainty/abstention.py` | Ordered fail-closed abstention checks (`undetermined`) and `summarize_abstentions`. |
-| `src/ribmapx/association/matcher.py` | Overlap-preserving 20-channel geometric matcher (`associate_box`, `associate_detections`, `extract_rib_centerline`) and `evaluate_association_cohort`. |
-| `src/ribmapx/pipeline/inference.py` | SHA-verified `.pt`/`.safetensors` loaders, native-grid probability restoration, and `RibMapXPipeline`. |
-| `src/ribmapx/visualization/overlay.py` | Headless native-resolution PNG overlay renderer (`render_overlay`, `save_overlay`). |
-| `scripts/evaluate_frac04.py` | CLI for `--mode drr` (`val/val` vs `val/train` 2x3 matrix), `--mode xraydar-val` (val-only threshold sweep), and gated `--mode xraydar-test`. |
-| `scripts/run_hpc_frac04.sh` | UIT-HPC Slurm script (`small`, `1g.18gb`, `/datastore` caches, single-job dev workflow). |
-| `tests/test_association.py` | Offline unit and integration tests for geometry, L/R convention, R5-R6 overlap, abstention, cohort eval, pipeline, overlay, and test gate. |
+| `src/ribmapx/association/matcher.py` | Overlap-preserving 20-channel geometric matcher (`prepare_rib_context`, `associate_with_context`, `associate_box`, `associate_detections`, `extract_rib_centerline`) and `evaluate_association_cohort`. |
+| `src/ribmapx/pipeline/inference.py` | `resolve_repo_path`, `expected_weight_sha256`, SHA-verified `.pt`/`.safetensors` loaders, symlink-safe `read_radiograph`, shape-checked `restore_prob_mask_to_original`, and `RibMapXPipeline`. |
+| `src/ribmapx/visualization/overlay.py` | Headless native-resolution PNG overlay renderer (`render_overlay`, `save_overlay`) with safe box clamping and X-Raydar GT labeling. |
+| `scripts/evaluate_frac04.py` | CLI for blind `--mode drr` (`val/val` vs `val/train` 2x3 matrix), `--mode xraydar-val` (`O(N log N)` val-only threshold sweep), and fail-closed `--mode xraydar-test`. |
+| `scripts/run_hpc_frac04.sh` | UIT-HPC Slurm script (`small`, `1g.18gb`, `envs/frac03` + `python_ready`, `/datastore` caches, `MODE=dev`/`test`/`final` workflows). |
+| `tests/test_association.py` | **13** offline unit and integration tests covering geometry, L/R convention, R5–R6 overlap, blind non-target rejection, FRAC-03 ignore parity, `pred_boxes` denominator, edge cases, HF safetensors SHA selector, pipeline, overlay, and test gates. |

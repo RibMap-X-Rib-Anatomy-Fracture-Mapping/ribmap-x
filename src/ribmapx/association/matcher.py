@@ -395,6 +395,21 @@ def _associate_with_cache(
     scope_hint: str | None = None,
     use_abstention: bool = True,
 ) -> AssociationResult:
+    if len(bbox_xyxy) != 4:
+        return AssociationResult(
+            bbox_xyxy=(0.0, 0.0, 0.0, 0.0),
+            det_score=float(det_score) if math.isfinite(det_score) else 0.0,
+            status=UNDETERMINED_STATUS,
+            rib_id=None,
+            side=None,
+            reason="geometry_invalid",
+            margin=None,
+            rib_candidates=(),
+            details={
+                "image_shape_hw": list(image_shape_hw),
+                "bbox_len": len(bbox_xyxy),
+            },
+        )
     box_tuple: Box = (
         float(bbox_xyxy[0]),
         float(bbox_xyxy[1]),
@@ -417,6 +432,21 @@ def _associate_with_cache(
             margin=None,
             rib_candidates=(),
             details={"image_shape_hw": list(image_shape_hw)},
+        )
+
+    if not math.isfinite(det_score) or not 0.0 <= float(det_score) <= 1.0:
+        return AssociationResult(
+            bbox_xyxy=box_tuple,
+            det_score=0.0,
+            status=UNDETERMINED_STATUS,
+            rib_id=None,
+            side=None,
+            reason="invalid_detection_score",
+            margin=None,
+            rib_candidates=(),
+            details={
+                "det_score": float(det_score) if math.isfinite(det_score) else None
+            },
         )
 
     candidates = _score_candidates_for_box(
@@ -654,14 +684,18 @@ def _match_boxes_greedy(
     ious = box_iou(p_tensor, g_tensor).numpy()
     used = np.zeros(len(g_tensor), dtype=bool)
     for rank_idx, orig_idx in enumerate(order):
-        if amb_by_orig[orig_idx]:
+        # Match FRAC-03 fracture._matches semantics: positives take priority over
+        # ignore regions, and duplicate hits on an already-matched GT remain FP (-1).
+        if ious[rank_idx].max() >= match_iou:
+            row = np.where(used, -1.0, ious[rank_idx])
+            best_gt = int(row.argmax())
+            if row[best_gt] >= match_iou:
+                matches_by_orig[orig_idx] = best_gt
+                used[best_gt] = True
+            else:
+                matches_by_orig[orig_idx] = -1
+        elif amb_by_orig[orig_idx]:
             matches_by_orig[orig_idx] = -2
-            continue
-        row = np.where(used, -1.0, ious[rank_idx])
-        best_gt = int(row.argmax())
-        if row[best_gt] >= match_iou:
-            matches_by_orig[orig_idx] = best_gt
-            used[best_gt] = True
     return matches_by_orig, amb_by_orig
 
 
@@ -807,15 +841,21 @@ def evaluate_association_cohort(
     def _safe_div(num: int, den: int) -> float | None:
         return (num / den) if den > 0 else None
 
+    non_target_denom = (
+        non_target_gt
+        if mode == "gt_boxes"
+        else (non_target_abstained + non_target_assigned_wrong)
+    )
     result: dict[str, Any] = {
         "mode": mode,
         "images": n_images,
         "total_gt_boxes": total_gt,
         "eligible_rib_gt_boxes": eligible_gt,
         "non_target_gt_boxes": non_target_gt,
+        "non_target_rejection_denominator": non_target_denom,
         "non_target_abstained": non_target_abstained,
         "non_target_forced_assignments": non_target_assigned_wrong,
-        "non_target_rejection_rate": _safe_div(non_target_abstained, non_target_gt),
+        "non_target_rejection_rate": _safe_div(non_target_abstained, non_target_denom),
         "all_predictions_abstention": summarize_abstentions(all_decisions),
     }
 

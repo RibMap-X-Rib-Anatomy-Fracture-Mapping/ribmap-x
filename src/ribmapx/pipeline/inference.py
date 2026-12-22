@@ -33,6 +33,27 @@ from ribmapx.preprocessing.vindr import Source, geometry, read_image
 from ribmapx.segmentation.model import RIB_LABELS, build_model
 from ribmapx.uncertainty.abstention import AbstentionConfig
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def resolve_repo_path(path: str | Path) -> Path:
+    """Resolve a path relative to CWD first, then relative to the repository root."""
+    candidate = Path(path)
+    if candidate.is_absolute() or candidate.exists():
+        return candidate
+    repo_candidate = REPO_ROOT / candidate
+    return repo_candidate if repo_candidate.exists() else candidate
+
+
+def expected_weight_sha256(
+    entry: Mapping[str, Any], checkpoint_path: str | Path
+) -> str | None:
+    """Select the expected SHA-256 matching the checkpoint container format."""
+    suffix = Path(checkpoint_path).suffix.lower()
+    if suffix == ".safetensors":
+        return entry.get("safetensors_sha256")
+    return entry.get("checkpoint_sha256")
+
 
 def verify_file_sha256(path: str | Path, expected_sha256: str | None) -> str:
     """Compute SHA-256 of ``path`` and fail closed when ``expected_sha256`` mismatches."""
@@ -49,7 +70,7 @@ def verify_file_sha256(path: str | Path, expected_sha256: str | None) -> str:
 
 
 def _load_yaml_or_json(path: str | Path) -> dict[str, Any]:
-    target = Path(path)
+    target = resolve_repo_path(path)
     text = target.read_text(encoding="utf-8")
     if target.suffix.lower() == ".json":
         data = json.loads(text)
@@ -168,7 +189,12 @@ def restore_prob_mask_to_original(
         raise ValueError(f"Expected 3D probability array (C, H, W), got {arr.shape}")
     orig_h, orig_w = (int(v) for v in meta["original_shape"])
     nh, nw = (int(v) for v in meta["resized_shape"])
-    top, _, left, _ = (int(v) for v in meta["padding"])
+    top, bottom, left, right = (int(v) for v in meta["padding"])
+    expected_hw = (top + nh + bottom, left + nw + right)
+    if arr.shape[1:] != expected_hw:
+        raise ValueError(
+            f"Probability grid {arr.shape[1:]} does not match geometry target {expected_hw}"
+        )
     cropped = arr[:, top : top + nh, left : left + nw]
     if (nh, nw) == (orig_h, orig_w):
         return np.clip(cropped, 0.0, 1.0).astype(np.float32, copy=True)
@@ -184,7 +210,7 @@ def read_radiograph(
     path: str | Path, *, expected_sha256: str | None = None
 ) -> np.ndarray:
     """Read a PNG or single-frame monochrome DICOM radiograph with optional SHA check."""
-    target = Path(path)
+    target = Path(path).resolve()
     verify_file_sha256(target, expected_sha256)
     return read_image(Source(target.parent), target.name)
 

@@ -37,12 +37,16 @@ models:
     F0:
       hf_repo: ribmap-x-team/rib-frac-det-f0
       hf_revision: 46e75daf519bb6fa961cedcd99d2c1aac9d176a9
+      hf_filename: model.safetensors
+      safetensors_sha256: 2986375d9424b4d662a2eed8dc66e3c32bdbb6c9b92c7dee1b3627d1d40328ca
       config_path: configs/detection/frac03.yaml
       checkpoint_sha256: 6b926e25acc2839742a79c4d65d4c687c5d0b1dad3bff905589d3823e41e60ed
       default_operating_score: 0.50
     F1-PROJECTED:
       hf_repo: ribmap-x-team/rib-frac-det-f1-projected
       hf_revision: 7e85030abf6555418ede050cd6d0e0616dfa74f2
+      hf_filename: model.safetensors
+      safetensors_sha256: ded4bf9d446efca0fe33c680a5d81d0f1e32bb2e4271f51fcf938e70ab728f52
       config_path: configs/detection/frac03.yaml
       checkpoint_sha256: a7df69e44f5a380b90ea70d0507e63c225716a073b594ce841bcdcc8cde9af99
       default_operating_score: 0.50
@@ -102,7 +106,11 @@ association:
 
 abstention:
   min_det_score: 0.0
-  min_seg_confidence: 0.30
+  # Active rib-mask pixels already satisfy prob >= mask_threshold (0.50), so
+  # seg_confidence >= 0.50 for every binary-active candidate; set > 0.50 to gate
+  # low-confidence masks. Kept at 0.50 for exact parity with Jobs 482472/482608
+  # (where the locked 0.30 floor was mathematically inactive).
+  min_seg_confidence: 0.50
   min_association_score: 0.35
   min_overlap_ratio: 0.05
   min_score_margin: 0.08

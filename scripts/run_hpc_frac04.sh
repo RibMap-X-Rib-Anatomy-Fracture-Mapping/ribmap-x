@@ -41,20 +41,24 @@ export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$PROJECT_ROOT/.cache}"
 export PIP_CACHE_DIR="${PIP_CACHE_DIR:-$PROJECT_ROOT/.cache/pip}"
 export PYTHONPATH="$REPO_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 
-# Activate verified conda/venv environment under /datastore.
+# Activate verified conda/venv environment under /datastore (matches run_hpc_fracture.sh).
+python_ready() {
+    "$1" -c "import torch, torchvision, segmentation_models_pytorch, requests, yaml" >/dev/null 2>&1
+}
 PYTHON_BIN="${PYTHON_BIN:-}"
 if [[ -z "$PYTHON_BIN" ]]; then
     for cand in \
+        "$PROJECT_ROOT/envs/frac03/bin/python" \
         "$PROJECT_ROOT/.venvs/frac03/bin/python" \
         "$PROJECT_ROOT/venv/bin/python" \
         "$(command -v python3 || true)"; do
-        if [[ -n "$cand" && -x "$cand" ]]; then
+        if [[ -n "$cand" && -x "$cand" ]] && python_ready "$cand"; then
             PYTHON_BIN="$cand"
             break
         fi
     done
 fi
-[[ -x "$PYTHON_BIN" ]] || { echo "ERROR: Python binary not found." >&2; exit 2; }
+[[ -n "$PYTHON_BIN" && -x "$PYTHON_BIN" ]] || { echo "ERROR: No ready Python env found with torch/smp/requests/yaml." >&2; exit 2; }
 
 # Locked checkpoints and manifests under /datastore.
 SEG_MODEL="${SEG_MODEL:-SEG-S1}"
@@ -138,6 +142,8 @@ elif [[ "$MODE" == "final" ]]; then
     fi
 
     echo "=== [1/2] DRR Domain-Shift Diagnostic (SEG-S1-PRETRAIN, pre-VinDr fine-tune) ==="
+    F0_LOCKED_THR="$("$PYTHON_BIN" -c 'import json, sys; print(json.load(open(sys.argv[1]))["detectors"]["F0"]["operating_score_val_fp_0.5"])' "$LOCKED_CONFIG")"
+    F1_LOCKED_THR="$("$PYTHON_BIN" -c 'import json, sys; print(json.load(open(sys.argv[1]))["detectors"]["F1-PROJECTED"]["operating_score_val_fp_0.5"])' "$LOCKED_CONFIG")"
     "$PYTHON_BIN" "$REPO_DIR/scripts/evaluate_frac04.py" \
         --mode drr \
         --config "$REPO_DIR/configs/association/frac04.yaml" \
@@ -147,6 +153,7 @@ elif [[ "$MODE" == "final" ]]; then
         --seg-checkpoint "$SEG_PRETRAIN_CKPT" \
         --det-model F0 \
         --det-checkpoint "$DET_F0_CKPT" \
+        --det-score-threshold "$F0_LOCKED_THR" \
         --drr-root "$DRR_ROOT" \
         --drr-projected-manifest "$DRR_PROJECTED_MANIFEST" \
         --partition val
@@ -160,7 +167,7 @@ elif [[ "$MODE" == "final" ]]; then
         --seg-checkpoint "$SEG_PRETRAIN_CKPT" \
         --det-model F1-PROJECTED \
         --det-checkpoint "$DET_F1_CKPT" \
-        --det-score-threshold 0.20162290334701538 \
+        --det-score-threshold "$F1_LOCKED_THR" \
         --drr-root "$DRR_ROOT" \
         --drr-projected-manifest "$DRR_PROJECTED_MANIFEST" \
         --partition val

@@ -13,6 +13,7 @@ from torch import nn
 
 from ribmapx.association.matcher import (
     MatcherConfig,
+    _match_boxes_greedy,
     associate_box,
     associate_detections,
     associate_with_context,
@@ -24,8 +25,10 @@ from ribmapx.detection.data import prepare as prepare_det_image
 from ribmapx.detection.data import restore as restore_det_prediction
 from ribmapx.pipeline.inference import (
     RibMapXPipeline,
+    expected_weight_sha256,
     load_frac04_config,
     prepare_seg_image,
+    read_radiograph,
     restore_prob_mask_to_original,
     verify_file_sha256,
 )
@@ -231,13 +234,12 @@ def test_evaluate_association_cohort_gt_and_e2e_abstention_comparison() -> None:
         {"bbox_xyxy": [30, 95, 55, 112], "rib_id": None, "rib_scope": "floating_11_12"},
     ]
     gt_xyxy = [g["bbox_xyxy"] for g in gt_boxes]
-    gt_hints = [g["rib_scope"] for g in gt_boxes]
 
     res_no = associate_detections(
-        gt_xyxy, [1.0] * 3, masks, scope_hints=gt_hints, use_abstention=False
+        gt_xyxy, [1.0] * 3, masks, scope_hints=None, use_abstention=False
     )
     res_yes = associate_detections(
-        gt_xyxy, [1.0] * 3, masks, scope_hints=gt_hints, use_abstention=True
+        gt_xyxy, [1.0] * 3, masks, scope_hints=None, use_abstention=True
     )
     eval_no = evaluate_association_cohort(
         [{"image_id": "img1", "gt_boxes": gt_boxes, "associations": res_no}],
@@ -248,12 +250,14 @@ def test_evaluate_association_cohort_gt_and_e2e_abstention_comparison() -> None:
         mode="gt_boxes",
     )
 
-    # Abstention catches R5/R6 ambiguity -> raises selective accuracy from 50% to 100%,
-    # and rejects the floating rib instead of forcing an assignment.
+    # Blind evaluation (no GT scope_hints leakage!): abstention catches R5/R6
+    # ambiguity (raising selective accuracy 50% -> 100%) AND rejects the floating
+    # rib geometrically because no target-20 rib mask reaches it.
     assert eval_no["association"]["rib_id_accuracy_answered"] == pytest.approx(0.5)
     assert eval_yes["association"]["rib_id_accuracy_answered"] == pytest.approx(1.0)
     assert eval_yes["association"]["coverage"] == pytest.approx(0.5)
     assert eval_yes["non_target_rejection_rate"] == pytest.approx(1.0)
+    assert res_yes[2].reason == "no_candidate_within_reach"
 
     # Pred-box end-to-end mode with one TP (R3), one FP, and one ignored box.
     pred_boxes = [[31, 18, 56, 32], [110, 80, 140, 100], [10, 10, 20, 20]]
@@ -445,3 +449,134 @@ def test_context_reuse_and_locked_config_and_annotations_schema(
         evaluate_frac04._load_test_targets_from_annotations(
             [{"image_relpath": "images/12345.png"}], bad_path
         )
+
+
+def test_review_regressions_ignore_denom_sha_edges_and_fast_sweep(
+    tmp_path: Path,
+) -> None:
+    # P1-1: FRAC-03 ignore semantics — positive priority & duplicate remains FP (-1).
+    gt = [(10.0, 10.0, 50.0, 50.0)]
+    ign = [(10.0, 10.0, 50.0, 50.0)]
+    matches, _ = _match_boxes_greedy(
+        [
+            (10.0, 10.0, 50.0, 50.0),
+            (10.0, 10.0, 50.0, 50.0),
+            (90.0, 90.0, 100.0, 100.0),
+        ],
+        [0.9, 0.8, 0.7],
+        gt,
+        ign + [(88.0, 88.0, 102.0, 102.0)],
+        match_iou=0.50,
+    )
+    assert matches == [0, -1, -2]
+
+    # P1-2: pred_boxes non-target denominator uses matched non-target TPs (not missed GTs).
+    cohort = evaluate_association_cohort(
+        [
+            {
+                "image_id": "nt1",
+                "gt_boxes": [
+                    {
+                        "bbox_xyxy": [10, 10, 30, 30],
+                        "rib_id": None,
+                        "rib_scope": "floating_11_12",
+                    }
+                ],
+                "associations": [],
+            }
+        ],
+        mode="pred_boxes",
+    )
+    assert cohort["non_target_gt_boxes"] == 1
+    assert cohort["non_target_rejection_denominator"] == 0
+    assert cohort["non_target_rejection_rate"] is None
+
+    # P1-3: expected_weight_sha256 distinguishes .pt vs .safetensors.
+    cfg = load_frac04_config("configs/association/frac04.yaml")
+    f0 = cfg["models"]["detection"]["F0"]
+    assert expected_weight_sha256(f0, "best.pt") == f0["checkpoint_sha256"]
+    assert expected_weight_sha256(f0, "model.safetensors") == f0["safetensors_sha256"]
+
+    # P2: len != 4 box and NaN det_score (even with use_abstention=False) fail closed.
+    masks = _empty_masks(100, 120)
+    _paint_rib(masks, "R4", 20, 40, 20, 80, value=0.9)
+    assert associate_box((10, 20, 30), 0.8, masks).reason == "geometry_invalid"
+    assert associate_box((10, 20, 30, 40, 50), 0.8, masks).reason == "geometry_invalid"
+    nan_res = associate_box((25, 22, 45, 38), float("nan"), masks, use_abstention=False)
+    assert nan_res.status == UNDETERMINED_STATUS
+    assert nan_res.reason == "invalid_detection_score"
+
+    # P2: restore_prob_mask_to_original rejects mismatched probability grids.
+    meta = geometry((160, 240), [512, 512])
+    with pytest.raises(ValueError, match="does not match geometry target"):
+        restore_prob_mask_to_original(np.zeros((20, 256, 256), dtype=np.float32), meta)
+
+    # P2: read_radiograph resolves symlinks pointing outside parent dir.
+    real_dir = tmp_path / "blobs"
+    link_dir = tmp_path / "snapshots"
+    real_dir.mkdir()
+    link_dir.mkdir()
+    real_png = real_dir / "img.png"
+    Image.fromarray(np.full((32, 32), 120, dtype=np.uint8)).save(real_png)
+    link_png = link_dir / "img.png"
+    try:
+        link_png.symlink_to(real_png)
+    except OSError:
+        pass
+    else:
+        arr = read_radiograph(link_png)
+        assert arr.shape == (32, 32)
+
+    # P2: overlay handles out_of_bounds, NaN boxes, and X-Raydar GT boxes without rib_id.
+    img = np.linspace(0, 1, 100 * 120, dtype=np.float32).reshape(100, 120)
+    rendered = render_overlay(
+        img,
+        associations=[
+            {
+                "bbox_xyxy": [140.0, 20.0, 160.0, 40.0],
+                "det_score": 0.7,
+                "status": "undetermined",
+                "rib_id": None,
+                "reason": "out_of_bounds",
+            },
+            {
+                "bbox_xyxy": [float("nan"), 10.0, 20.0, 30.0],
+                "det_score": float("nan"),
+                "status": "undetermined",
+                "rib_id": None,
+                "reason": "geometry_invalid",
+            },
+        ],
+        gt_boxes=[{"bbox_xyxy": [10.0, 10.0, 30.0, 30.0]}],
+    )
+    assert rendered.size == (120, 100)
+
+    # P2: O(N log N) threshold sweep selects the highest-recall feasible threshold.
+    from scripts.evaluate_frac04 import _select_operating_thresholds
+
+    preds = [
+        {
+            "boxes": torch.tensor(
+                [[10.0, 10.0, 40.0, 40.0], [80.0, 80.0, 100.0, 100.0]]
+            ),
+            "scores": torch.tensor([0.8, 0.4]),
+        },
+        {
+            "boxes": torch.tensor([[60.0, 60.0, 90.0, 90.0]]),
+            "scores": torch.tensor([0.6]),
+        },
+    ]
+    tgts = [
+        {
+            "boxes": torch.tensor([[10.0, 10.0, 40.0, 40.0]]),
+            "ignore_boxes": torch.empty((0, 4)),
+        },
+        {
+            "boxes": torch.empty((0, 4)),
+            "ignore_boxes": torch.empty((0, 4)),
+        },
+    ]
+    selected = _select_operating_thresholds(preds, tgts, {"match_iou": 0.50}, [0.5])
+    assert selected["0.5"]["tp"] == 1
+    assert selected["0.5"]["fp"] <= 1
+    assert selected["0.5"]["threshold"] == pytest.approx(0.8)

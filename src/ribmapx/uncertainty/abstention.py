@@ -250,21 +250,6 @@ def decide_abstention(
             },
         )
 
-    if top1.overlap_ratio < config.min_overlap_ratio and (
-        top1.normalized_distance > config.max_distance_diag_fraction
-    ):
-        return AbstentionDecision(
-            status=UNDETERMINED_STATUS,
-            rib_id=None,
-            reason="insufficient_overlap",
-            margin=margin,
-            details={
-                "top1_rib": top1.rib_id,
-                "overlap_ratio": float(top1.overlap_ratio),
-                "min_overlap_ratio": config.min_overlap_ratio,
-            },
-        )
-
     if top1.score < config.min_association_score:
         return AbstentionDecision(
             status=UNDETERMINED_STATUS,

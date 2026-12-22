@@ -5,6 +5,7 @@ All saved overlays remain local/restricted artifacts outside Git.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -130,40 +131,75 @@ def render_overlay(
 
     # Draw optional GT reference boxes first (thin cyan dashed).
     for gt in gt_boxes:
-        x0, y0, x1, y1 = (float(v) for v in gt["bbox_xyxy"])
-        _draw_dashed_rect(
-            draw, (x0, y0, x1, y1), color=(0, 255, 255), width=max(1, line_w - 1)
-        )
-        gt_rib = gt.get("rib_id")
-        gt_tag = f"GT:{gt_rib}" if gt_rib else "GT:unassigned"
-        draw.text(
-            (x0 + 2, min(h - label_h, y1 + 2)), gt_tag, fill=(0, 255, 255), font=font
-        )
+        coords = gt.get("bbox_xyxy", ())
+        if len(coords) != 4:
+            continue
+        x0, y0, x1, y1 = (float(v) for v in coords)
+        if not all(math.isfinite(v) for v in (x0, y0, x1, y1)) or x1 <= x0 or y1 <= y0:
+            continue
+        cx0, cy0 = max(0.0, min(w - 1.0, x0)), max(0.0, min(h - 1.0, y0))
+        cx1, cy1 = max(cx0, min(float(w), x1)), max(cy0, min(float(h), y1))
+        if cx1 > cx0 and cy1 > cy0:
+            _draw_dashed_rect(
+                draw,
+                (cx0, cy0, cx1, cy1),
+                color=(0, 255, 255),
+                width=max(1, line_w - 1),
+            )
+        if "rib_id" in gt:
+            gt_rib = gt.get("rib_id")
+            if gt_rib:
+                gt_tag = f"GT:{gt_rib}"
+            else:
+                scope = gt.get("rib_scope")
+                gt_tag = f"GT:{scope}" if scope else "GT:unassigned"
+        else:
+            gt_tag = "GT"
+        tw_gt = _text_width(gt_tag)
+        tx_gt = max(0.0, min(cx0 + 2.0, max(0.0, w - tw_gt - 4.0)))
+        ty_gt = max(0.0, min(h - label_h, cy1 + 2.0))
+        draw.text((tx_gt, ty_gt), gt_tag, fill=(0, 255, 255), font=font)
 
     # Draw predicted/associated boxes.
     n_assigned = 0
     n_undet = 0
     for item in associations:
         assoc = _unpack_assoc(item)
-        x0, y0, x1, y1 = (float(v) for v in assoc["bbox_xyxy"])
+        coords = assoc.get("bbox_xyxy", ())
+        if len(coords) != 4:
+            n_undet += 1
+            continue
+        x0, y0, x1, y1 = (float(v) for v in coords)
         score = float(assoc.get("det_score", 0.0))
+        score_txt = f"{score:.2f}" if math.isfinite(score) else "nan"
         is_assigned = assoc.get("status") == ASSIGNED_STATUS and assoc.get("rib_id")
         if is_assigned:
             n_assigned += 1
             color = (40, 235, 110)
-            draw.rectangle([(x0, y0), (x1, y1)], outline=color, width=line_w)
-            label = f"{assoc['rib_id']} ({score:.2f})"
+            label = f"{assoc['rib_id']} ({score_txt})"
         else:
             n_undet += 1
             color = (255, 80, 190)
-            _draw_dashed_rect(draw, (x0, y0, x1, y1), color=color, width=line_w)
-            label = f"undetermined:{assoc.get('reason', '?')} ({score:.2f})"
+            label = f"undetermined:{assoc.get('reason', '?')} ({score_txt})"
+        if not all(math.isfinite(v) for v in (x0, y0, x1, y1)) or x1 <= x0 or y1 <= y0:
+            continue
+        cx0, cy0 = max(0.0, min(w - 1.0, x0)), max(0.0, min(h - 1.0, y0))
+        cx1, cy1 = max(cx0, min(float(w), x1)), max(cy0, min(float(h), y1))
+        if cx1 > cx0 and cy1 > cy0:
+            if is_assigned:
+                draw.rectangle([(cx0, cy0), (cx1, cy1)], outline=color, width=line_w)
+            else:
+                _draw_dashed_rect(draw, (cx0, cy0, cx1, cy1), color=color, width=line_w)
         tw = _text_width(label)
-        ty = max(header_h + 2.0, y0 - label_h - 2.0)
-        draw.rectangle(
-            [(x0, ty), (min(w, x0 + tw + 8), min(h, ty + label_h))], fill=(15, 15, 20)
+        tx = max(0.0, min(cx0, max(0.0, w - tw - 8.0)))
+        ty = max(
+            header_h + 2.0,
+            min(max(header_h + 2.0, h - label_h), cy0 - label_h - 2.0),
         )
-        draw.text((x0 + 4, ty + 2), label, fill=color, font=font)
+        rect_x1 = max(tx, min(float(w), tx + tw + 8.0))
+        rect_y1 = max(ty, min(float(h), ty + label_h))
+        draw.rectangle([(tx, ty), (rect_x1, rect_y1)], fill=(15, 15, 20))
+        draw.text((tx + 4.0, ty + 2.0), label, fill=color, font=font)
 
     header = (
         title or f"RibMap-X ({w}x{h}) | assigned={n_assigned} undetermined={n_undet}"

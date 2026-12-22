@@ -29,14 +29,15 @@ from typing import Any
 
 import numpy as np
 import torch
+from torchvision.ops import box_iou
 
 from ribmapx.association.matcher import (
     MatcherConfig,
-    associate_detections,
     associate_with_context,
     evaluate_association_cohort,
     prepare_rib_context,
 )
+from ribmapx.detection.model import ignored_candidates
 from ribmapx.detection.xraydar import (
     ANNOTATION_SHA,
     FILES,
@@ -44,9 +45,10 @@ from ribmapx.detection.xraydar import (
     _localized_ribs,
     validate_plan,
 )
-from ribmapx.evaluation.fracture import evaluate_detections
+from ribmapx.evaluation.fracture import _matches, evaluate_detections
 from ribmapx.pipeline.inference import (
     RibMapXPipeline,
+    expected_weight_sha256,
     load_detection_model,
     load_frac04_config,
     load_segmentation_model,
@@ -62,10 +64,25 @@ from ribmapx.visualization.overlay import save_overlay
 def _write_json(path: Path, payload: Mapping[str, Any]) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     raw = (
-        json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=False) + "\n"
+        json.dumps(
+            payload,
+            indent=2,
+            ensure_ascii=False,
+            sort_keys=False,
+            allow_nan=False,
+        )
+        + "\n"
     ).encode("utf-8")
     path.write_bytes(raw)
     return hashlib.sha256(raw).hexdigest()
+
+
+def _safe_child_path(root: Path, rel: str) -> Path:
+    root_resolved = root.resolve()
+    target = (root_resolved / rel).resolve()
+    if not target.is_relative_to(root_resolved):
+        raise ValueError(f"Unsafe relative path escapes root {root}: {rel!r}")
+    return target
 
 
 def _box_size_px(box_xyxy: Sequence[float], det_meta: Mapping[str, Any]) -> float:
@@ -91,56 +108,74 @@ def _select_operating_thresholds(
     det_eval_cfg: Mapping[str, Any],
     fp_budgets: Sequence[float],
 ) -> dict[str, dict[str, Any]]:
-    """Select attainable score thresholds on VALIDATION ONLY under FP/image budgets."""
-    baseline = evaluate_detections(predictions, targets, dict(det_eval_cfg))
-    n_images = int(baseline["images"])
-    n_gt = int(baseline["gt"])
+    """Select attainable score thresholds on VALIDATION ONLY in O(N log N) time.
 
-    all_scores: list[np.ndarray] = []
-    # Recompute greedy matches at match_iou=0.50 via evaluate_detections per candidate.
-    for pred in predictions:
-        s = pred["scores"].detach().cpu().numpy()
-        if s.size:
-            all_scores.append(s)
-    unique_scores = (
-        sorted({float(v) for v in np.concatenate(all_scores)}, reverse=True)
-        if all_scores
-        else []
+    Computes greedy IoU=0.50 matching once (identical to ``fracture.py:_matches``)
+    and sweeps every unique descending score boundary using cumulative counts.
+    """
+    if not predictions or len(predictions) != len(targets):
+        raise ValueError("Expected paired predictions and references")
+    n_images = len(predictions)
+    n_gt = 0
+    score_chunks: list[np.ndarray] = []
+    match_chunks: list[np.ndarray] = []
+    for pred, target in zip(predictions, targets, strict=True):
+        boxes, gt, ignored = pred["boxes"], target["boxes"], target["ignore_boxes"]
+        s = pred["scores"]
+        order = torch.argsort(s, descending=True, stable=True)
+        score_chunks.append(s[order].detach().cpu().numpy())
+        overlap = box_iou(boxes[order], gt).numpy()
+        ambiguous = ignored_candidates(boxes[order], ignored).numpy()
+        primary = _matches(overlap, ambiguous)[:, 0]
+        match_chunks.append(primary)
+        n_gt += len(gt)
+    if not n_gt:
+        raise ValueError("Validation threshold selection requires positive GT boxes")
+
+    all_scores = np.concatenate(score_chunks) if score_chunks else np.empty((0,))
+    all_matches = (
+        np.concatenate(match_chunks) if match_chunks else np.empty((0,), dtype=np.int32)
     )
-    # Include the curve's own attainable transition points and standard 0.50 / 0.25 / 0.10
-    candidates = sorted(
+    rank = np.argsort(-all_scores, kind="stable")
+    scores = all_scores[rank]
+    matches = all_matches[rank]
+
+    keep = matches != -2
+    scores = scores[keep]
+    matches = matches[keep]
+
+    evaluated_candidates: list[dict[str, Any]] = [
         {
-            s
-            for s in (
-                unique_scores
-                + [0.50, 0.25, 0.10, 0.05]
-                + [
-                    float(pt["threshold"])
-                    for pt in baseline["froc_curve"]
-                    if pt["threshold"] is not None
-                ]
+            "threshold": 1.0,
+            "tp": 0,
+            "fp": 0,
+            "fn": n_gt,
+            "precision": None,
+            "recall": 0.0,
+            "fp_per_image": 0.0,
+        }
+    ]
+    if scores.size:
+        ends = np.flatnonzero(np.diff(scores, append=-1.0) != 0)
+        cum_tp = np.cumsum(matches >= 0)[ends]
+        cum_fp = np.cumsum(matches == -1)[ends]
+        for idx, tp_v, fp_v in zip(ends, cum_tp, cum_fp, strict=True):
+            tp_i = int(tp_v)
+            fp_i = int(fp_v)
+            evaluated_candidates.append(
+                {
+                    "threshold": float(scores[idx]),
+                    "tp": tp_i,
+                    "fp": fp_i,
+                    "fn": n_gt - tp_i,
+                    "precision": (tp_i / (tp_i + fp_i)) if (tp_i + fp_i) > 0 else None,
+                    "recall": tp_i / n_gt,
+                    "fp_per_image": fp_i / n_images,
+                }
             )
-            if 0.0 <= s <= 1.0
-        },
-        reverse=True,
-    )
-
-    evaluated_candidates: list[dict[str, Any]] = []
-    for thr in candidates:
-        cfg_copy = dict(det_eval_cfg)
-        cfg_copy["operating_score"] = thr
-        res = evaluate_detections(predictions, targets, cfg_copy)
-        evaluated_candidates.append(
-            {
-                "threshold": thr,
-                "tp": int(res["tp"]),
-                "fp": int(res["fp"]),
-                "fn": int(res["fn"]),
-                "precision": res["precision"],
-                "recall": float(res["recall"]),
-                "fp_per_image": float(res["fp_per_image"]),
-            }
-        )
+    # Note: match_iou from det_eval_cfg is always 0.50 per FRAC-03 lock.
+    if float(det_eval_cfg.get("match_iou", 0.50)) != 0.50:
+        raise ValueError("Expected IoU 0.50 for lesion matching")
 
     selected: dict[str, dict[str, Any]] = {}
     for budget in fp_budgets:
@@ -158,7 +193,6 @@ def _select_operating_thresholds(
                 "note": "no_threshold_within_budget",
             }
             continue
-        # Maximize recall; break ties by fewer FPs then higher score threshold.
         best = max(
             feasible,
             key=lambda c: (c["recall"], -c["fp_per_image"], c["threshold"]),
@@ -193,7 +227,7 @@ def _stage_xraydar_partition(
         rel = str(row["image_relpath"])
         expected_sha = str(row["image_sha256"])
         expected_bytes = row.get("image_bytes")
-        dest = root / rel
+        dest = _safe_child_path(root, rel)
         dest.parent.mkdir(parents=True, exist_ok=True)
         if dest.is_file():
             if expected_bytes is not None and dest.stat().st_size != int(
@@ -265,6 +299,12 @@ def _load_test_targets_from_annotations(
             raise ValueError(f"Missing annotation entry for test image {rel}")
         if by_rel[rel]["image_status"] == "withheld":
             raise ValueError(f"Test image {rel} resolved as withheld")
+        expected_group = row.get("label_group")
+        if expected_group is not None and by_rel[rel]["image_status"] != expected_group:
+            raise ValueError(
+                f"Test image {rel} label_group mismatch: "
+                f"annotation={by_rel[rel]['image_status']!r}, manifest={expected_group!r}"
+            )
         resolved[rel] = by_rel[rel]
     return resolved
 
@@ -291,8 +331,16 @@ def _run_drr_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> None:
 
     seg_entry = _resolve_model_entry(cfg, "segmentation", args.seg_model)
     det_entry = _resolve_model_entry(cfg, "detection", args.det_model)
-    seg_sha = None if args.skip_checkpoint_sha else seg_entry["checkpoint_sha256"]
-    det_sha = None if args.skip_checkpoint_sha else det_entry["checkpoint_sha256"]
+    seg_sha = (
+        None
+        if args.skip_checkpoint_sha
+        else expected_weight_sha256(seg_entry, args.seg_checkpoint)
+    )
+    det_sha = (
+        None
+        if args.skip_checkpoint_sha
+        else expected_weight_sha256(det_entry, args.det_checkpoint)
+    )
 
     seg_model, seg_cfg, seg_digest = load_segmentation_model(
         args.seg_checkpoint,
@@ -352,8 +400,8 @@ def _run_drr_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> None:
         for bucket in matrix_records.values():
             bucket.setdefault(subsplit, [])
 
-        image_path = drr_root / row["image_relpath"]
-        mask_path = drr_root / row["mask_relpath"]
+        image_path = _safe_child_path(drr_root, str(row["image_relpath"]))
+        mask_path = _safe_child_path(drr_root, str(row["mask_relpath"]))
         image_hw = read_radiograph(
             image_path,
             expected_sha256=(
@@ -399,49 +447,56 @@ def _run_drr_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> None:
             }
         )
 
-        # Level 1: GT BBox + GT rib masks (algorithm upper bound)
+        # Blind inference-realistic evaluation: NEVER leak GT rib_scope hints
+        # into associate_with_context. Reuse centerline caches across all levels.
         gt_scores = [1.0] * len(gt_boxes_xyxy)
-        gt_hints = [str(b.get("rib_scope", "unassigned")) for b in gt_boxes_meta]
-        l1_no = associate_detections(
+        gt_ctx, gt_hw = prepare_rib_context(
+            gt_masks, matcher_config=matcher_cfg, image_shape_hw=(h, w)
+        )
+        pred_ctx, pred_hw = prepare_rib_context(
+            pred_probs, matcher_config=matcher_cfg, image_shape_hw=(h, w)
+        )
+        # Level 1: GT BBox + GT rib masks (algorithm upper bound, blind)
+        l1_no = associate_with_context(
             gt_boxes_xyxy,
             gt_scores,
-            gt_masks,
+            gt_ctx,
+            gt_hw,
             matcher_config=matcher_cfg,
             abstention_config=abstention_cfg,
-            image_shape_hw=(h, w),
-            scope_hints=gt_hints,
+            scope_hints=None,
             use_abstention=False,
         )
-        l1_yes = associate_detections(
+        l1_yes = associate_with_context(
             gt_boxes_xyxy,
             gt_scores,
-            gt_masks,
+            gt_ctx,
+            gt_hw,
             matcher_config=matcher_cfg,
             abstention_config=abstention_cfg,
-            image_shape_hw=(h, w),
-            scope_hints=gt_hints,
+            scope_hints=None,
             use_abstention=True,
         )
 
-        # Level 2: GT BBox + Predicted rib masks (segmentation error impact)
-        l2_no = associate_detections(
+        # Level 2: GT BBox + Predicted rib masks (segmentation error impact, blind)
+        l2_no = associate_with_context(
             gt_boxes_xyxy,
             gt_scores,
-            pred_probs,
+            pred_ctx,
+            pred_hw,
             matcher_config=matcher_cfg,
             abstention_config=abstention_cfg,
-            image_shape_hw=(h, w),
-            scope_hints=gt_hints,
+            scope_hints=None,
             use_abstention=False,
         )
-        l2_yes = associate_detections(
+        l2_yes = associate_with_context(
             gt_boxes_xyxy,
             gt_scores,
-            pred_probs,
+            pred_ctx,
+            pred_hw,
             matcher_config=matcher_cfg,
             abstention_config=abstention_cfg,
-            image_shape_hw=(h, w),
-            scope_hints=gt_hints,
+            scope_hints=None,
             use_abstention=True,
         )
 
@@ -449,22 +504,24 @@ def _run_drr_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> None:
         keep = det_raw["scores"] >= op_score
         op_boxes = det_raw["boxes"][keep]
         op_scores = det_raw["scores"][keep]
-        l3_no = associate_detections(
+        l3_no = associate_with_context(
             op_boxes,
             op_scores,
-            pred_probs,
+            pred_ctx,
+            pred_hw,
             matcher_config=matcher_cfg,
             abstention_config=abstention_cfg,
-            image_shape_hw=(h, w),
+            scope_hints=None,
             use_abstention=False,
         )
-        l3_yes = associate_detections(
+        l3_yes = associate_with_context(
             op_boxes,
             op_scores,
-            pred_probs,
+            pred_ctx,
+            pred_hw,
             matcher_config=matcher_cfg,
             abstention_config=abstention_cfg,
-            image_shape_hw=(h, w),
+            scope_hints=None,
             use_abstention=True,
         )
 
@@ -589,7 +646,11 @@ def _run_xraydar_val_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> N
     fp_budgets = [float(b) for b in cfg["evaluation"]["operating_fp_budgets"]]
 
     seg_entry = _resolve_model_entry(cfg, "segmentation", args.seg_model)
-    seg_sha = None if args.skip_checkpoint_sha else seg_entry["checkpoint_sha256"]
+    seg_sha = (
+        None
+        if args.skip_checkpoint_sha
+        else expected_weight_sha256(seg_entry, args.seg_checkpoint)
+    )
     seg_model, seg_cfg, seg_digest = load_segmentation_model(
         args.seg_checkpoint,
         seg_entry["config_path"],
@@ -625,7 +686,11 @@ def _run_xraydar_val_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> N
     images_meta: list[dict[str, Any]] = []
     for det_name, det_ckpt in det_models_spec:
         det_entry = _resolve_model_entry(cfg, "detection", det_name)
-        det_sha = None if args.skip_checkpoint_sha else det_entry["checkpoint_sha256"]
+        det_sha = (
+            None
+            if args.skip_checkpoint_sha
+            else expected_weight_sha256(det_entry, det_ckpt)
+        )
         det_model, det_cfg, det_digest = load_detection_model(
             det_ckpt,
             det_entry["config_path"],
@@ -884,6 +949,10 @@ def _run_xraydar_test_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> 
             "BLOCKED: xraydar-test is a reserved ONE-SHOT evaluation. "
             "Pass BOTH --unlock-test and --locked-config <path>."
         )
+    if args.limit is not None:
+        raise ValueError(
+            "BLOCKED: --limit is prohibited for official one-shot --mode xraydar-test."
+        )
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     locked_path = Path(args.locked_config)
@@ -897,9 +966,16 @@ def _run_xraydar_test_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     validate_plan(manifest["plan"], cfg["datasets"]["xraydar"]["plan_sha256"])
 
+    if locked.get("selected_on") != "xraydar_val_only":
+        raise ValueError(
+            f"BLOCKED: locked config selected_on={locked.get('selected_on')!r} != 'xraydar_val_only'"
+        )
+    if locked.get("xraydar_manifest_sha256") != manifest_sha:
+        raise ValueError(
+            "BLOCKED: locked config xraydar_manifest_sha256 does not match manifest"
+        )
+
     test_rows: list[dict[str, Any]] = list(manifest["plan"]["partitions"]["test"])
-    if args.limit is not None:
-        test_rows = test_rows[: args.limit]
     real_root = Path(args.real_root)
     if args.stage_xraydar:
         print(
@@ -929,12 +1005,20 @@ def _run_xraydar_test_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> 
     matcher_cfg = MatcherConfig.from_mapping(locked["matcher_config"])
     abstention_cfg = AbstentionConfig.from_mapping(locked["abstention_config"])
     seg_info = locked["segmentation"]
+    if args.seg_model != seg_info["model"]:
+        raise ValueError(
+            f"BLOCKED: --seg-model {args.seg_model!r} != locked segmentation model {seg_info['model']!r}"
+        )
     seg_entry = _resolve_model_entry(cfg, "segmentation", seg_info["model"])
+    if seg_info["checkpoint_sha256"] != seg_entry["checkpoint_sha256"]:
+        raise ValueError(
+            "BLOCKED: locked segmentation checkpoint_sha256 differs from frac04.yaml"
+        )
     seg_model, seg_cfg, seg_digest = load_segmentation_model(
         args.seg_checkpoint,
         seg_entry["config_path"],
         device=args.device,
-        expected_sha256=seg_info["checkpoint_sha256"],
+        expected_sha256=expected_weight_sha256(seg_entry, args.seg_checkpoint),
     )
 
     det_models_spec = _parse_det_specs(args.det_checkpoint_spec)
@@ -951,11 +1035,15 @@ def _run_xraydar_test_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> 
     for det_name, det_ckpt in det_models_spec:
         det_locked = locked["detectors"][det_name]
         det_entry = _resolve_model_entry(cfg, "detection", det_name)
+        if det_locked["checkpoint_sha256"] != det_entry["checkpoint_sha256"]:
+            raise ValueError(
+                f"BLOCKED: locked detector {det_name} checkpoint_sha256 differs from frac04.yaml"
+            )
         det_model, det_cfg, det_digest = load_detection_model(
             det_ckpt,
             det_entry["config_path"],
             device=args.device,
-            expected_sha256=det_locked["checkpoint_sha256"],
+            expected_sha256=expected_weight_sha256(det_entry, det_ckpt),
         )
         default_thr = float(det_locked.get("operating_score_default", 0.50))
         locked_thr = float(det_locked["operating_score_val_fp_0.5"])
@@ -992,12 +1080,19 @@ def _run_xraydar_test_mode(args: argparse.Namespace, cfg: Mapping[str, Any]) -> 
             det_preds.append(det_raw)
             tgt = test_targets_map[rel] if test_targets_map is not None else None
             if tgt is not None:
+                img_h, img_w = image_hw.shape
                 gt_boxes = [
                     tuple(float(v) for v in b["bbox_xyxy"]) for b in tgt["boxes"]
                 ]
                 ign_boxes = [
                     tuple(float(v) for v in b["bbox_xyxy"]) for b in tgt["ignore_boxes"]
                 ]
+                for x0, y0, x1, y1 in gt_boxes + ign_boxes:
+                    if not (0.0 <= x0 < x1 <= img_w and 0.0 <= y0 < y1 <= img_h):
+                        raise ValueError(
+                            f"Test annotation box {(x0, y0, x1, y1)} outside image "
+                            f"{rel} shape {(img_h, img_w)}"
+                        )
                 det_targets.append(
                     {
                         "boxes": (
