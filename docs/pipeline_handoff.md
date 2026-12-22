@@ -23,7 +23,7 @@
   * `src/ribmapx/visualization/overlay.py`: headless PNG overlay renderer preserving overlapping rib channels, clamping out-of-bounds/non-finite boxes safely, scaling fonts dynamically, and distinguishing X-Raydar GT (`"GT"`) from FRAC-02 `rib_id`-annotated GT.
   * `scripts/evaluate_frac04.py`: `--mode drr` (blind `scope_hints=None`, `prepare_rib_context` reuse, `val/val` vs `val/train` separated), `--mode xraydar-val` (`O(N log N)` FP-budget sweep, streaming segmentation `< 1 GB` RAM), and fail-closed `--mode xraydar-test` (`--unlock-test`, `--locked-config`, manifest/model/hash/strata/`--limit`/bounds checks).
   * `scripts/run_hpc_frac04.sh`: UIT-HPC Slurm runner (`small` / `1g.18gb`, `envs/frac03` + `python_ready` check, dynamic thresholds read from `$LOCKED_CONFIG`, `/datastore` caches, scratch cleanup trap).
-  * `tests/test_association.py`: **13** offline unit and integration tests.
+  * `tests/test_association.py`: **15** offline unit and integration tests.
 * **Out of Scope / Explicit Limitations:**
   * X-Raydar contains **no expert `rib_id` labels** and **no patient IDs**; real-image `rib_id_accuracy` is explicitly reported as `null` and evaluation is image-level only.
   * Final clinical validation, calibration of detector scores, or deployment claims are out of scope.
@@ -56,7 +56,7 @@
 | `src/ribmapx/visualization/overlay.py` | Created | `render_overlay`, `save_overlay` |
 | `scripts/evaluate_frac04.py` | Created | CLI entrypoint supporting `--mode drr`, `--mode xraydar-val`, `--mode xraydar-test` |
 | `scripts/run_hpc_frac04.sh` | Created | UIT-HPC Slurm script (`small` / `1g.18gb`, `envs/frac03`, `MODE=dev`/`test`/`final`, `LF` endings, `/datastore` caches) |
-| `tests/test_association.py` | Created | **13** offline unit & integration tests (geometry, L/R, R5–R6 overlap, blind non-target rejection, ignore matching, `pred_boxes` denominator, `NaN`/length guards, HF safetensors SHA selector, `xraydar-test` gates, overlay edge cases, `annotations.jsonl` schema) |
+| `tests/test_association.py` | Created | **15** offline unit & integration tests (geometry, L/R, R5–R6 overlap, blind non-target rejection, ignore matching, `pred_boxes` denominator, `NaN`/length guards, `.pt`/`.safetensors` loaders & SHA verification, `xraydar-test` negative guards, overlay edge cases, `annotations.jsonl` schema) |
 
 ---
 
@@ -110,7 +110,7 @@ MODE=final sbatch scripts/run_hpc_frac04.sh
 ## 5. Verification Evidence & Known Limitations
 
 * **Automated Checks (post-PR #20 fixes):**
-  * `pytest -q tests/test_association.py` → **`13 passed in 102.72s`**
+  * `pytest -q tests/test_association.py` → **`15 passed in 163.81s`**
   * `ruff check src/ribmapx/association src/ribmapx/uncertainty src/ribmapx/pipeline src/ribmapx/visualization scripts/evaluate_frac04.py tests/test_association.py` → **`All checks passed!`**
   * `ruff format --check ...` → **`10 files already formatted`**
   * `bash -n scripts/run_hpc_frac04.sh` → **`exit 0`**

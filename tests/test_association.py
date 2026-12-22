@@ -580,3 +580,208 @@ def test_review_regressions_ignore_denom_sha_edges_and_fast_sweep(
     assert selected["0.5"]["tp"] == 1
     assert selected["0.5"]["fp"] <= 1
     assert selected["0.5"]["threshold"] == pytest.approx(0.8)
+
+
+def test_model_loaders_pt_and_safetensors_sha(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    import types
+
+    from ribmapx.pipeline import inference
+
+    class _TinyModel(nn.Module):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__()
+            self.layer = nn.Linear(2, 2)
+
+    monkeypatch.setattr(inference, "build_model", _TinyModel)
+    monkeypatch.setattr(inference, "FractureDetector", _TinyModel)
+
+    cfg_path = tmp_path / "model.yaml"
+    cfg_path.write_text("experiment:\n  id: TINY\n", encoding="utf-8")
+
+    # .pt path: valid SHA succeeds, mismatched SHA fails closed.
+    ref = _TinyModel()
+    pt_path = tmp_path / "weights.pt"
+    torch.save({"model": ref.state_dict()}, pt_path)
+    pt_sha = verify_file_sha256(pt_path, None)
+    seg_m, _, seg_dig = inference.load_segmentation_model(
+        pt_path, cfg_path, device="cpu", expected_sha256=pt_sha
+    )
+    det_m, _, det_dig = inference.load_detection_model(
+        pt_path, cfg_path, device="cpu", expected_sha256=pt_sha
+    )
+    assert seg_dig == pt_sha and det_dig == pt_sha
+    torch.testing.assert_close(seg_m.layer.weight, ref.layer.weight)
+    torch.testing.assert_close(det_m.layer.weight, ref.layer.weight)
+
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        inference.load_segmentation_model(
+            pt_path, cfg_path, device="cpu", expected_sha256="0" * 64
+        )
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        inference.load_detection_model(
+            pt_path, cfg_path, device="cpu", expected_sha256="0" * 64
+        )
+
+    # .safetensors path (uses real safetensors if available, else in-process shim).
+    st_path = tmp_path / "model.safetensors"
+    try:
+        from safetensors.torch import save_file
+
+        save_file(dict(ref.state_dict()), str(st_path))
+    except ImportError:
+        torch.save(dict(ref.state_dict()), st_path)
+        fake_st = types.ModuleType("safetensors.torch")
+        fake_st.load_file = lambda p, device="cpu": torch.load(
+            p, map_location=device, weights_only=True
+        )
+        parent = types.ModuleType("safetensors")
+        parent.torch = fake_st
+        monkeypatch.setitem(sys.modules, "safetensors", parent)
+        monkeypatch.setitem(sys.modules, "safetensors.torch", fake_st)
+
+    st_sha = verify_file_sha256(st_path, None)
+    seg_st, _, seg_st_dig = inference.load_segmentation_model(
+        st_path, cfg_path, device="cpu", expected_sha256=st_sha
+    )
+    det_st, _, det_st_dig = inference.load_detection_model(
+        st_path, cfg_path, device="cpu", expected_sha256=st_sha
+    )
+    assert seg_st_dig == st_sha and det_st_dig == st_sha
+    torch.testing.assert_close(seg_st.layer.weight, ref.layer.weight)
+    torch.testing.assert_close(det_st.layer.weight, ref.layer.weight)
+
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        inference.load_detection_model(
+            st_path, cfg_path, device="cpu", expected_sha256="f" * 64
+        )
+
+
+def test_xraydar_test_mode_negative_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import evaluate_frac04
+
+    cfg = load_frac04_config("configs/association/frac04.yaml")
+    valid_manifest_sha = cfg["datasets"]["xraydar"]["manifest_sha256"]
+    manifest_path = tmp_path / "xraydar_v1.json"
+    manifest_path.write_text(
+        json.dumps({"plan": {"partitions": {"test": []}}}), encoding="utf-8"
+    )
+    manifest_actual_sha = verify_file_sha256(manifest_path, None)
+
+    monkeypatch.setattr(evaluate_frac04, "validate_plan", lambda plan, exp: "ok")
+    orig_verify = evaluate_frac04.verify_file_sha256
+
+    def _patched_verify(path, expected=None):
+        if Path(path) == manifest_path and expected == valid_manifest_sha:
+            return manifest_actual_sha
+        return orig_verify(path, expected)
+
+    monkeypatch.setattr(evaluate_frac04, "verify_file_sha256", _patched_verify)
+
+    base_locked = {
+        "selected_on": "xraydar_val_only",
+        "xraydar_manifest_sha256": manifest_actual_sha,
+        "segmentation": {
+            "model": "SEG-S1",
+            "checkpoint_sha256": cfg["models"]["segmentation"]["SEG-S1"][
+                "checkpoint_sha256"
+            ],
+        },
+        "matcher_config": cfg["association"],
+        "abstention_config": cfg["abstention"],
+        "detectors": {},
+    }
+    locked_path = tmp_path / "locked.json"
+    dummy_ckpt = tmp_path / "seg.pt"
+    dummy_ckpt.write_bytes(b"dummy")
+
+    def _call_test(extra: list[str] | None = None) -> None:
+        argv = [
+            "--mode",
+            "xraydar-test",
+            "--unlock-test",
+            "--locked-config",
+            str(locked_path),
+            "--xraydar-manifest",
+            str(manifest_path),
+            "--output-dir",
+            str(tmp_path / "out"),
+            "--seg-checkpoint",
+            str(dummy_ckpt),
+            "--seg-model",
+            "SEG-S1",
+            *(extra or []),
+        ]
+        evaluate_frac04.main(argv)
+
+    # 1. --limit is rejected on official one-shot test.
+    locked_path.write_text(json.dumps(base_locked), encoding="utf-8")
+    with pytest.raises(ValueError, match="BLOCKED: --limit"):
+        _call_test(["--limit", "1"])
+
+    # 2. Wrong xraydar_manifest_sha256 is rejected.
+    bad_manifest = {**base_locked, "xraydar_manifest_sha256": "0" * 64}
+    locked_path.write_text(json.dumps(bad_manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="xraydar_manifest_sha256"):
+        _call_test()
+
+    # 3. Wrong selected_on is rejected.
+    bad_sel = {**base_locked, "selected_on": "xraydar_test"}
+    locked_path.write_text(json.dumps(bad_sel), encoding="utf-8")
+    with pytest.raises(ValueError, match="selected_on"):
+        _call_test()
+
+    # 4. Mismatched --seg-model is rejected instead of silently ignored.
+    locked_path.write_text(json.dumps(base_locked), encoding="utf-8")
+    with pytest.raises(ValueError, match="BLOCKED: --seg-model"):
+        evaluate_frac04.main(
+            [
+                "--mode",
+                "xraydar-test",
+                "--unlock-test",
+                "--locked-config",
+                str(locked_path),
+                "--xraydar-manifest",
+                str(manifest_path),
+                "--output-dir",
+                str(tmp_path / "out"),
+                "--seg-checkpoint",
+                str(dummy_ckpt),
+                "--seg-model",
+                "SEG-S0",
+            ]
+        )
+
+    # 5. label_group mismatch in _load_test_targets_from_annotations is rejected.
+    ann_path = tmp_path / "ann.jsonl"
+    ann_path.write_text(
+        json.dumps(
+            {
+                "xray_id": "555",
+                "image_file": "images/555.png",
+                "consensus_labels": ["rib fracture"],
+                "bounding_boxes": [
+                    {
+                        "label": "rib fracture",
+                        "annotator": "r1",
+                        "x_min": 1.0,
+                        "y_min": 2.0,
+                        "x_max": 10.0,
+                        "y_max": 12.0,
+                    }
+                ],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(evaluate_frac04, "ANNOTATION_SHA", orig_verify(ann_path, None))
+    with pytest.raises(ValueError, match="label_group mismatch"):
+        evaluate_frac04._load_test_targets_from_annotations(
+            [{"image_relpath": "images/555.png", "label_group": "confirmed_negative"}],
+            ann_path,
+        )
