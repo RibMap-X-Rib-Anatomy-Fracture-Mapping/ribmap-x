@@ -804,6 +804,16 @@ def test_round2_fail_closed_and_json_safety() -> None:
         res = associate_box(bad_box, 0.8, masks, use_abstention=True)
         payload = json.dumps(res.to_dict(), allow_nan=False)
         assert "undetermined" in payload
+        from ribmapx.uncertainty.abstention import decide_abstention
+
+        dec = decide_abstention(
+            [],
+            det_score=0.8,
+            bbox_xyxy=bad_box,
+            image_shape_hw=(64, 64),
+            config=AbstentionConfig(),
+        )
+        assert "undetermined" in json.dumps(dec.to_dict(), allow_nan=False)
 
     # P2: _select_operating_thresholds does not emit an unattainable score=1.0 sentinel
     # when a false positive actually achieves score == 1.0.

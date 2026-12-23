@@ -184,7 +184,7 @@ def _select_operating_thresholds(
         feasible = [c for c in evaluated_candidates if c["fp_per_image"] <= budget]
         if not feasible:
             selected[str(budget)] = {
-                "threshold": 1.0,
+                "threshold": 1.0001,
                 "tp": 0,
                 "fp": 0,
                 "fn": n_gt,

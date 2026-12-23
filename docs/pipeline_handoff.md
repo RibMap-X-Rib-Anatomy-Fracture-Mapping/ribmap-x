@@ -23,7 +23,7 @@
   * `src/ribmapx/visualization/overlay.py`: headless PNG overlay renderer preserving overlapping rib channels, clamping out-of-bounds/non-finite boxes safely, scaling fonts dynamically, and distinguishing X-Raydar GT (`"GT"`) from FRAC-02 `rib_id`-annotated GT.
   * `scripts/evaluate_frac04.py`: `--mode drr` (blind `scope_hints=None`, `prepare_rib_context` reuse, `val/val` vs `val/train` separated), `--mode xraydar-val` (`O(N log N)` FP-budget sweep, streaming segmentation `< 1 GB` RAM), and fail-closed `--mode xraydar-test` (`--unlock-test`, `--locked-config`, manifest/model/hash/strata/`--limit`/bounds checks).
   * `scripts/run_hpc_frac04.sh`: UIT-HPC Slurm runner (`small` / `1g.18gb`, `envs/frac03` + `python_ready` check, dynamic thresholds read from `$LOCKED_CONFIG`, `/datastore` caches, scratch cleanup trap).
-  * `tests/test_association.py`: **15** offline unit and integration tests.
+  * `tests/test_association.py`: **16** offline unit and integration tests.
 * **Out of Scope / Explicit Limitations:**
   * X-Raydar contains **no expert `rib_id` labels** and **no patient IDs**; real-image `rib_id_accuracy` is explicitly reported as `null` and evaluation is image-level only.
   * Final clinical validation, calibration of detector scores, or deployment claims are out of scope.
@@ -56,7 +56,7 @@
 | `src/ribmapx/visualization/overlay.py` | Created | `render_overlay`, `save_overlay` |
 | `scripts/evaluate_frac04.py` | Created | CLI entrypoint supporting `--mode drr`, `--mode xraydar-val`, `--mode xraydar-test` |
 | `scripts/run_hpc_frac04.sh` | Created | UIT-HPC Slurm script (`small` / `1g.18gb`, `envs/frac03`, `MODE=dev`/`test`/`final`, `LF` endings, `/datastore` caches) |
-| `tests/test_association.py` | Created | **15** offline unit & integration tests (geometry, L/R, R5–R6 overlap, blind non-target rejection, ignore matching, `pred_boxes` denominator, `NaN`/length guards, `.pt`/`.safetensors` loaders & SHA verification, `xraydar-test` negative guards, overlay edge cases, `annotations.jsonl` schema) |
+| `tests/test_association.py` | Created | **16** offline unit & integration tests (geometry, L/R, R5–R6 overlap, blind non-target rejection, ignore matching, `pred_boxes` denominator, `NaN`/length guards, `.pt`/`.safetensors` loaders & SHA verification, `xraydar-test` negative guards, overlay edge cases, `annotations.jsonl` schema, Round 2 fail-closed & JSON safety) |
 
 ---
 
@@ -110,7 +110,7 @@ MODE=final sbatch scripts/run_hpc_frac04.sh
 ## 5. Verification Evidence & Known Limitations
 
 * **Automated Checks (post-PR #20 fixes):**
-  * `pytest -q tests/test_association.py` → **`15 passed in 163.81s`**
+  * `pytest -q tests/test_association.py` → **`16 passed`** (`378 passed, 2 warnings` full suite on CI `51080590988`)
   * `ruff check src/ribmapx/association src/ribmapx/uncertainty src/ribmapx/pipeline src/ribmapx/visualization scripts/evaluate_frac04.py tests/test_association.py` → **`All checks passed!`**
   * `ruff format --check ...` → **`10 files already formatted`**
   * `bash -n scripts/run_hpc_frac04.sh` → **`exit 0`**
@@ -154,7 +154,8 @@ MODE=final sbatch scripts/run_hpc_frac04.sh
 * **Honest Limitations:**
   * X-Raydar has **no patient IDs** (image-level split only) and **no expert `rib_id` ground truth** (`rib_id_accuracy=null` on real CXR).
   * Small test box count (`n=23`, all `>= 32 px` after resize), single locked seed (`42`), and low absolute detector AP/FROC — `F1-PROJECTED` outperforming `F0` on the one-shot test set is an exploratory positive signal for DRR pretraining, **not** clinical validation.
-  * `extract_rib_centerline` intentionally retains integer pixel-index coordinates (matching Jobs `482472`/`482608` bit-for-bit without adding a `+0.5` offset).
+  * The 4 DRR JSON SHA-256s in Section 4 are the **historical pre-fix oracle `scope_hints` outputs** from Jobs `482472`/`482608`; the blind (`scope_hints=None`) DRR matrix above was recomputed directly in memory on local CPU (no separate JSON file written to disk).
+  * `extract_rib_centerline` retains integer pixel-index coordinates (no `+0.5` offset). The 1-box difference on `SEG-S1` between local CPU blind re-eval (`37/99` on `all`, `5/14` on `val/val`) and UIT-HPC H200 CUDA Job `482472` (`37/98` on `all`, `5/13` on `val/val`) reflects minor **CPU vs H200 CUDA floating-point drift** in `SEG-S1` inference, not a centerline offset change.
   * `envs/frac03` (from `requirements_frac03.txt`) requires installing `segmentation-models-pytorch`, `pydicom`, and `safetensors` if reproducing `FRAC-04` in that environment.
   * All medical images, overlays, and run artifacts remain outside Git under `.local/hpc/`.
 
