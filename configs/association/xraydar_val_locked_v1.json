@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "selected_on": "xraydar_val_only",
+  "xraydar_manifest_sha256": "7233fa34abf6ae384c9ef2759fb5874318432f8da87e8101207e3bf3665a0635",
+  "segmentation": {
+    "model": "SEG-S1",
+    "hf_repo": "ribmap-x-team/rib-seg-drr-ft",
+    "hf_revision": "28a3dd4c6cb47fb5022f6031c2227f8e145c3029",
+    "checkpoint_sha256": "14c1bbe553091b0199f046e359e28425a0b84e3d9eedcb88c901bb9f396a6af8"
+  },
+  "matcher_config": {
+    "mask_threshold": 0.5,
+    "weight_overlap": 0.5,
+    "weight_distance": 0.3,
+    "weight_seg_confidence": 0.15,
+    "weight_det_confidence": 0.05,
+    "distance_scale_diag_fraction": 0.05,
+    "max_candidate_distance_diag_fraction": 0.12,
+    "top_k": 5
+  },
+  "abstention_config": {
+    "min_det_score": 0.0,
+    "min_seg_confidence": 0.3,
+    "min_association_score": 0.35,
+    "min_overlap_ratio": 0.05,
+    "min_score_margin": 0.08,
+    "significant_overlap_ratio": 0.15,
+    "max_distance_diag_fraction": 0.08,
+    "allow_outside_box_margin_px": 0.0
+  },
+  "detectors": {
+    "F0": {
+      "hf_repo": "ribmap-x-team/rib-frac-det-f0",
+      "hf_revision": "46e75daf519bb6fa961cedcd99d2c1aac9d176a9",
+      "checkpoint_sha256": "6b926e25acc2839742a79c4d65d4c687c5d0b1dad3bff905589d3823e41e60ed",
+      "operating_score_default": 0.5,
+      "operating_score_val_fp_0.5": 0.40163135528564453
+    },
+    "F1-PROJECTED": {
+      "hf_repo": "ribmap-x-team/rib-frac-det-f1-projected",
+      "hf_revision": "7e85030abf6555418ede050cd6d0e0616dfa74f2",
+      "checkpoint_sha256": "a7df69e44f5a380b90ea70d0507e63c225716a073b594ce841bcdcc8cde9af99",
+      "operating_score_default": 0.5,
+      "operating_score_val_fp_0.5": 0.20162290334701538
+    }
+  }
+}

@@ -1,0 +1,129 @@
+# FRAC-04 — Anatomical Association & Integrated Evaluation configuration.
+# Follows docs/RibMap-X_experiment_protocol.md (v1.1 + FRAC-XRAYDAR-v1)
+# and docs/frac_task4_handoff.md.
+#
+# All model checkpoints and datasets are stored outside Git and verified by SHA-256.
+experiment:
+  id: FRAC-04
+  protocol_version: '1.1'
+  detector_protocol: FRAC-XRAYDAR-v1
+  seed: 42
+  status: development_locked
+
+models:
+  segmentation:
+    default: SEG-S1
+    SEG-S0:
+      hf_repo: ribmap-x-team/rib-seg-no-drr
+      hf_revision: 7f1ae11a2f54e14c52eb5da8765a95bc916a16e6
+      config_path: configs/segmentation/s0.yaml
+      checkpoint_sha256: 5194474bae21cb75775ad7980c8291fe11edbf6f9c6f86328063410527712eb6
+      mask_threshold: 0.50
+    SEG-S1:
+      hf_repo: ribmap-x-team/rib-seg-drr-ft
+      hf_revision: 28a3dd4c6cb47fb5022f6031c2227f8e145c3029
+      config_path: configs/segmentation/s1_finetune.yaml
+      checkpoint_sha256: 14c1bbe553091b0199f046e359e28425a0b84e3d9eedcb88c901bb9f396a6af8
+      mask_threshold: 0.50
+    SEG-S1-PRETRAIN:
+      hf_repo: null
+      hf_revision: null
+      config_path: configs/segmentation/s1_pretrain.yaml
+      checkpoint_sha256: a976b812748129a11447beee237846c71b53aa9c1f9c888345a4aac59ca9e3bc
+      mask_threshold: 0.50
+      diagnostic_only: true
+  detection:
+    default: F0
+    F0:
+      hf_repo: ribmap-x-team/rib-frac-det-f0
+      hf_revision: 46e75daf519bb6fa961cedcd99d2c1aac9d176a9
+      hf_filename: model.safetensors
+      safetensors_sha256: 2986375d9424b4d662a2eed8dc66e3c32bdbb6c9b92c7dee1b3627d1d40328ca
+      config_path: configs/detection/frac03.yaml
+      checkpoint_sha256: 6b926e25acc2839742a79c4d65d4c687c5d0b1dad3bff905589d3823e41e60ed
+      default_operating_score: 0.50
+    F1-PROJECTED:
+      hf_repo: ribmap-x-team/rib-frac-det-f1-projected
+      hf_revision: 7e85030abf6555418ede050cd6d0e0616dfa74f2
+      hf_filename: model.safetensors
+      safetensors_sha256: ded4bf9d446efca0fe33c680a5d81d0f1e32bb2e4271f51fcf938e70ab728f52
+      config_path: configs/detection/frac03.yaml
+      checkpoint_sha256: a7df69e44f5a380b90ea70d0507e63c225716a073b594ce841bcdcc8cde9af99
+      default_operating_score: 0.50
+
+datasets:
+  xraydar:
+    hf_dataset: dnamodel/xraydar-multimodal
+    hf_revision: ef4ba6ff8cbaca02d835b51a10380e31ba3250fa
+    manifest_sha256: 7233fa34abf6ae384c9ef2759fb5874318432f8da87e8101207e3bf3665a0635
+    plan_sha256: 73c0feb4fa41814a2c53f15febec480029dd024b2e02ca917b75676c0abe1ac4
+    split_membership_sha256: e99dc2522bfbbb1ca5db799eec77578d115d61e22bdd142ad3084b9d90193823
+    has_expert_rib_id_labels: false
+  drr_projected:
+    detector_projected_sha256: 6ce6d042d36deaca06f69baf565ca5a7a13a60944380b485dd294e5bf31f8eb3
+    s1_drr_manifest_file_sha256: a9edd6fcdf9e8d485982cec2148727e0f98d922e28038ee5e08064e44feaa69d
+    s1_drr_archive_sha256: 15efa73f2f08dcba7b1b8a7a580aa3f80d19353c89f025e2a3a56bd36801e685
+    has_geometric_rib_id_labels: true
+
+labels:
+  order:
+    - R1
+    - R2
+    - R3
+    - R4
+    - R5
+    - R6
+    - R7
+    - R8
+    - R9
+    - R10
+    - L1
+    - L2
+    - L3
+    - L4
+    - L5
+    - L6
+    - L7
+    - L8
+    - L9
+    - L10
+  # Patient-centric PA convention: patient right (R1-R10) on image left;
+  # patient left (L1-L10) on image right.
+  preserve_anatomical_overlap: true
+
+association:
+  mask_threshold: 0.50
+  weight_overlap: 0.50
+  weight_distance: 0.30
+  weight_seg_confidence: 0.15
+  weight_det_confidence: 0.05
+  # Distance decay scale as a fraction of native image diagonal.
+  distance_scale_diag_fraction: 0.05
+  # Candidate ribs farther than this fraction of native image diagonal are ignored
+  # unless they directly overlap the fracture bounding box.
+  max_candidate_distance_diag_fraction: 0.12
+  top_k: 5
+
+abstention:
+  min_det_score: 0.0
+  # Active rib-mask pixels already satisfy prob >= mask_threshold (0.50), so
+  # seg_confidence >= 0.50 for every binary-active candidate; set > 0.50 to gate
+  # low-confidence masks. Kept at 0.50 for exact parity with Jobs 482472/482608
+  # (where the locked 0.30 floor was mathematically inactive).
+  min_seg_confidence: 0.50
+  min_association_score: 0.35
+  # Note: min_overlap_ratio (0.05) takes precedence over max_distance_diag_fraction
+  # (0.08) for non-overlapping boxes (matches Job 482608 parity).
+  min_overlap_ratio: 0.05
+  min_score_margin: 0.08
+  # Two ribs are considered significantly overlapping when both cover at least
+  # this fraction of the fracture bounding box.
+  significant_overlap_ratio: 0.15
+  max_distance_diag_fraction: 0.08
+  allow_outside_box_margin_px: 0.0
+
+evaluation:
+  match_iou: 0.50
+  froc_fp_per_image: [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0]
+  operating_fp_budgets: [0.1, 0.25, 0.5, 1.0]
+  max_overlays_per_subset: 12
