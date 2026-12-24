@@ -255,6 +255,9 @@ holdout result is claimed.** See the handoff before running production.
 | --- | --- |
 | [docs/viewer.md](viewer.md) | Vietnamese startup, controls, formats, model integration and export instructions. |
 | [docs/viewer_handoff.md](viewer_handoff.md) | Release hashes, data boundaries, verification and next steps. |
+| [docs/app_task2_handoff.md](app_task2_handoff.md) | APP-02 viewer API expectations, local checks and APP-01 integration boundary. |
+| `src/ribmapx/app/static/layers.js`, `findings.js` | Per-film independent layer filters; FRAC-04 association and detector display, including abstention. |
+| `tests/browser/check_associations.py` | Synthetic PNG/JPEG, FRAC-04 matcher, overlapping channels, review, exports and invalid responses in Chrome. |
 | `scripts/viewer.py` | CLI for localhost with optional `--fetch-sample`, `--release`, `--no-seg`, `--device`, `--detector` and `--port`. |
 | `src/ribmapx/preprocessing/vindr.py` | Shared `dicom_pixels`, `prepare_grayscale` and `image_tensor`. The existing training API is unchanged. |
 | `src/ribmapx/app/imaging.py`, `display.py` | `decode`, `Film`, `sample_bytes`, `png`, `preview`, `presentation`, `dicom_display` and `spacing` for bounded decoding, pinned example, modality and VOI tables and calibration metadata. |

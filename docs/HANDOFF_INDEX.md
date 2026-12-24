@@ -25,6 +25,7 @@
 | **S0-S1-Ablation** | Paired bootstrap (`2000` resamples, 95% CI, $\Delta\text{Dice}$) on **49 VinDr official holdout** (ONE final test only) | `DONE` | [eval_ablation_handoff.md](eval_ablation_handoff.md), [RibMap-X_experiment_protocol.md](RibMap-X_experiment_protocol.md) | `S0-Task4`, `S1-Task3`, `S0-Task3` | `FRAC / ASSOC / APP` |
 | **FRAC / ASSOC / APP** | Fracture detection, rib-fracture geometric association, uncertainty & demo pipeline | `DONE (FRAC-01/03/04 + FRAC-02 projected pipeline; independent FRAC-02 reader release & app/demo optional)` | [pipeline_handoff.md](pipeline_handoff.md), [RIBMAP_X_ROADMAP.md](RIBMAP_X_ROADMAP.md) | Segmentation + X-Raydar detector | Final report / optional UI demo. |
 | **APP / PIPELINE** | Desktop CXR viewer, S0/S1 inference, ONNX interface, DICOM Window/Level, scale calibration, editable annotations, per-box review, prior comparison, draft reports and read-only DICOMweb | `IMPLEMENTED · research only` | [viewer_handoff.md](viewer_handoff.md), [viewer.md](viewer.md) | Task 1 preprocessing, local segmentation releases, optional CC0 film and operator-configured archive | Validate with readers, target PACS and approved detector. Test calibration and mapping independently |
+| **APP-02** | Interactive CXR viewer: rib visibility, native FRAC-04 findings, abstention, review and exports | `Frontend ready · APP-01 integration pending` | [app_task2_handoff.md](app_task2_handoff.md) | Viewer API, FRAC-04, APP-01 | APP-01: confirm payload; APP-04: exercise release models |
 
 ---
 
