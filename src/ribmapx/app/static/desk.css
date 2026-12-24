@@ -325,6 +325,14 @@ main {
   color: #dadbdf;
   letter-spacing: 0.45px;
 }
+#inference-info {
+  font-size: 11px;
+  color: #cedbe3;
+  font-weight: 650;
+}
+#inference-info:empty {
+  display: none;
+}
 #sides {
   top: 48%;
   right: var(--gutter);
@@ -845,10 +853,20 @@ h2 {
   padding: clamp(18px, 2.8vh, 34px) 0 15px;
 }
 #count {
-  color: var(--peach);
-  margin-left: 10px;
-  font-size: 0.8em;
-  font-weight: 640;
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+  color: var(--muted);
+}
+#count b {
+  color: var(--paper);
+  font-weight: 750;
+}
+@media (max-width: 380px) {
+  #count span {
+    display: none;
+  }
 }
 .notice {
   margin-top: 7px;
@@ -946,7 +964,7 @@ h2 {
   color: #171512;
   font-size: 10px;
   font-weight: 800;
-  background: var(--peach);
+  background: var(--frame-color);
   padding: 1px 5px;
 }
 .hit > span:nth-child(2) {

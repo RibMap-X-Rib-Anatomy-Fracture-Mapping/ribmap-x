@@ -7,6 +7,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 import numpy as np
@@ -221,9 +222,13 @@ class Pipeline:
         masks = None
         segmentation_status = detection_status = "unavailable"
         boxes = []
+        # Time successful model calls only, not upload, PNG encoding or review.
+        inference_seconds = 0.0
         if self.model is not None:
             try:
+                start = perf_counter()
                 masks = self.segment(gray, geometry)
+                inference_seconds += perf_counter() - start
                 segmentation_status = "ok"
             except (RuntimeError, ValueError, TypeError, AttributeError):
                 segmentation_status = "failed"
@@ -240,13 +245,17 @@ class Pipeline:
             detection_status = "illustration"
         elif self.detector is not None:
             try:
-                boxes = decode_boxes(self.detector(gray), geometry)
+                start = perf_counter()
+                rows = self.detector(gray)
+                elapsed = perf_counter() - start
+                boxes = decode_boxes(rows, geometry)
                 for box in boxes:
                     box["rib"] = (
                         associate(box["xyxy"], masks, lookup)
                         if masks is not None
                         else None
                     )
+                inference_seconds += elapsed
                 detection_status = "ok"
             except Exception:  # noqa: BLE001 - isolate third-party detector failures
                 # Native runtime errors may include local paths. Never forward them.
@@ -262,6 +271,12 @@ class Pipeline:
             "segmentation": segmentation_status,
             "detection": detection_status,
             "segmenter": self.segmentation,
+            "inference_ms": round(inference_seconds * 1000, 2)
+            if "ok" in (segmentation_status, detection_status)
+            else None,
+            "device": self.device,
+            "detection_model": "ONNX" if detection_status == "ok" else None,
+            "detector_device": "cpu" if detection_status == "ok" else None,
             "detector_sha256": None if sample else self.detector_sha,
             "labels": LABELS,
             "threshold": self.config["model"]["threshold"],

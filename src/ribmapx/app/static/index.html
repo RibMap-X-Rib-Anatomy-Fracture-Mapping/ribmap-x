@@ -71,6 +71,7 @@
             <div id="metadata">
               <b id="pair-current" hidden>Hiện tại</b><b id="film-title">X-quang ngực</b
               ><span id="film-info"></span><span id="window-info"></span>
+              <span id="inference-info"></span>
             </div>
             <div id="sides" hidden aria-label="Bên phải và trái theo người bệnh">
               <span>R</span><span>L</span>
@@ -330,7 +331,8 @@
         </section>
         <section id="regions">
           <div class="section-head">
-            <h2><label for="show-box">Vùng nghi gãy</label><span id="count"></span></h2>
+            <h2><label for="show-box">Vùng nghi gãy</label></h2>
+            <span id="count" role="status" hidden><b id="ratio"></b><span> đã duyệt</span></span>
             <input id="show-box" name="boxes" class="switch" type="checkbox" role="switch" checked />
           </div>
           <p class="notice" id="det-note"></p>

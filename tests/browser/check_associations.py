@@ -32,6 +32,10 @@ class Intersections(Pipeline):
         response = {
             **presentation(film),
             "sample": False,
+            "segmentation_model": "SEG-S1",
+            "detection_model": "F1-PROJECTED" if film.format == "PNG" else "F0",
+            "device": "cuda:0",
+            "inference_ms": 1250,
             "segmentation": "ok",
             "detection": "ok",
             "labels": LABELS,
@@ -75,6 +79,11 @@ def check(page: Page, root: str, pipeline: Intersections) -> None:
     assert first["rib_id"] == "R6" and second["reason"] == "ambiguous_overlap"
     rows = loc(".hit")
     expect(rows.first).to_contain_text("Phát hiện 0,83")
+    expect(loc("#inference-info")).to_have_text("S1 · F1 · GPU · 1,25 s")
+    expect(loc("#ratio")).to_have_text("0/2")
+    expect(rows.first.locator("small")).to_have_css(
+        "background-color", "rgb(255, 162, 116)"
+    )
     value = f"{first['rib_candidates'][0]['score']:.5f}".rstrip("0").replace(".", ",")
     expect(rows.first).to_contain_text("Liên kết " + value)
     expect(rows.last).to_contain_text("Chưa xác định xương")
@@ -82,9 +91,15 @@ def check(page: Page, root: str, pipeline: Intersections) -> None:
     rows.last.click()
     expect(loc(".rib-side [aria-pressed=true]")).to_have_count(0)
     loc("#reject").click()
+    expect(loc("#ratio")).to_have_text("1/2")
     rows.first.click()
     expect(loc("#right-ribs button").nth(5)).to_have_attribute("aria-pressed", "true")
     loc("#accept").click()
+    expect(loc("#ratio")).to_have_text("2/2")
+    page.keyboard.press("Control+z")
+    expect(loc("#ratio")).to_have_text("1/2")
+    page.keyboard.press("Control+Shift+z")
+    expect(loc("#ratio")).to_have_text("2/2")
     loc("#reset").click()
     loc("#layers summary").click()
     expect(loc("#layer-count")).to_have_text("3/20")
@@ -126,6 +141,8 @@ def check(page: Page, root: str, pipeline: Intersections) -> None:
     expect(loc("#film-info")).to_contain_text("JPEG")
     expect(loc("#layer-count")).to_have_text("3/20")
     expect(rows.last).to_contain_text("Chưa duyệt")
+    expect(loc("#ratio")).to_have_text("0/2")
+    expect(loc("#inference-info")).to_have_text("S1 · F0 · GPU · 1,25 s")
     for scenario, message in (
         ("misaligned", "lớp phủ"),
         ("contradictory", "phân tích"),
@@ -138,6 +155,8 @@ def check(page: Page, root: str, pipeline: Intersections) -> None:
     pipeline.scenario = "failed"
     upload("png")
     expect(loc("#det-note")).to_contain_text("Không chạy được")
+    expect(loc("#inference-info")).to_have_text("S1 · GPU · 1,25 s")
+    expect(loc("#count")).to_be_hidden()
     expect(rows).to_have_count(0)
     expect(loc("#show-mask")).to_be_enabled()
     assert not errors, errors

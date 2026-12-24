@@ -262,7 +262,7 @@ holdout result is claimed.** See the handoff before running production.
 | `src/ribmapx/preprocessing/vindr.py` | Shared `dicom_pixels`, `prepare_grayscale` and `image_tensor`. The existing training API is unchanged. |
 | `src/ribmapx/app/imaging.py`, `display.py` | `decode`, `Film`, `sample_bytes`, `png`, `preview`, `presentation`, `dicom_display` and `spacing` for bounded decoding, pinned example, modality and VOI tables and calibration metadata. |
 | `src/ribmapx/app/pacs.py` | Optional `Archive.configured()`, `search(query)` and `retrieve(handle)` for a fixed read-only DICOMweb endpoint. No live server is needed for tests. |
-| `src/ribmapx/app/inference.py` | `Pipeline.local`, `Pipeline.analyze`, `load_release`, `load_detector`, `decode_boxes`, `restore_indices` and `associate`. Segmentation and detection remain separate. |
+| `src/ribmapx/app/inference.py` | `Pipeline.local`, `Pipeline.analyze`, `load_release`, `load_detector`, `decode_boxes`, `restore_indices` and `associate`. Separate segmentation and detection with model/device metadata and successful-call timing. |
 | `src/ribmapx/app/server.py` | `create_app(pipeline, sample_path, *, archive=None)` serves local assets, status, sample, analysis, prior-only decoding and PACS search/retrieve. |
 | `src/ribmapx/app/static/` | `index.html`, `desk.css`, `mark.svg`, local Manrope files and OFL. `app.js` handles interactions, `film.js` renders and exports, `atlas.js` draws an illustrative rib selector, `motion.js` controls the sample tour. |
 | `src/ribmapx/app/static/annotations.js`, `measurement.js` | `BoxHistory` keeps one history for geometry, lines, calibration and review decisions. `handleAt`, `adjustBox`, `distance`, `calibrated` and `paintLines` operate in original coordinates. |

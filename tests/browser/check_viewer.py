@@ -154,6 +154,10 @@ def check(page: Page, port: int) -> None:
     loc = page.locator
     expect(loc(".hit")).to_have_count(2)
     expect(loc("#play")).to_be_visible()
+    run_info = loc("#inference-info").inner_text().split(" · ")
+    assert run_info[0] in {"S0", "S1"} and run_info[1] in {"CPU", "GPU"}
+    assert len(run_info) == 3 and run_info[2].endswith((" ms", " s"))
+    expect(loc("#ratio")).to_have_text("0/2")
     for w, h in (
         (320, 568),
         (390, 844),
@@ -257,6 +261,10 @@ def check_touch(page: Page, port: int) -> None:
     page.touchscreen.tap(140, 382)
     page.touchscreen.tap(202, 430)
     expect(loc(".hit")).to_have_count(3)
+    expect(loc("#ratio")).to_have_text("0/2")
+    badges = loc(".hit small")
+    expect(badges.first).to_have_css("background-color", "rgb(192, 172, 255)")
+    expect(badges.last).to_have_css("background-color", "rgb(101, 228, 191)")
     controls = loc("#selection").bounding_box()
     assert controls and controls["y"] + controls["height"] < 382
     loc("#remove-box").tap()

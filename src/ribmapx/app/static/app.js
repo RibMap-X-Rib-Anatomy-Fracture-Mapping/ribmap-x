@@ -10,6 +10,7 @@ import {
   binaryMask,
   ribAt,
   thumbnail,
+  frameColor,
 } from './film.js'
 import { makeTour } from './motion.js'
 import { BoxHistory, handleAt, adjustBox } from './annotations.js'
@@ -186,7 +187,7 @@ sheet.onclose = () => {
 $('guide').onclick = () => dialog('help', 'Hướng dẫn đọc phim')
 $('source').onclick = $('detail').onclick = () => {
   $('description').textContent = study?.data.sample
-    ? 'Phim mẫu công khai. Hai khung màu cam do nhóm đặt để minh họa, không phải kết quả phát hiện gãy xương.'
+    ? 'Phim mẫu công khai. Hai khung màu tím do nhóm đặt để minh họa, không phải kết quả phát hiện gãy xương.'
     : 'Chỉ mở phim ngực thẳng đã được phép sử dụng. Phiên làm việc sẽ kết thúc khi đóng trang.'
   const list = $('technical')
   list.replaceChildren()
@@ -213,12 +214,57 @@ $('source').onclick = $('detail').onclick = () => {
   dialog('about', 'Thông tin phiên đọc')
 }
 
+function inferenceInfo(d) {
+  const parts = []
+  const devices = new Set()
+  const device = d.device || status?.device
+  if (d.segmentation === 'ok') {
+    const name = d.segmentation_model || d.segmenter?.name || status?.segmentation?.name
+    if (name) parts.push(name.replace(/^SEG-/, ''))
+    devices.add(device)
+  }
+  if (d.detection === 'ok') {
+    const name = d.detection_model
+    if (name) parts.push(name.replace(/^DET-/, '').replace(/^F1-PROJECTED$/, 'F1'))
+    devices.add(d.detector_device || device)
+  }
+  for (const key of devices) {
+    if (key) parts.push(key.startsWith('cuda') ? 'GPU' : key.toUpperCase())
+  }
+  if (Number.isFinite(d.inference_ms) && d.inference_ms >= 0) {
+    const ms = d.inference_ms
+    parts.push(
+      ms >= 1000
+        ? (ms / 1000).toLocaleString('vi-VN', { maximumFractionDigits: 2 }) + ' s'
+        : ms < 1
+          ? '<1 ms'
+          : Math.round(ms) + ' ms',
+    )
+  }
+  return parts.join(' · ')
+}
+
+function reviewProgress() {
+  let total = 0,
+    done = 0
+  for (const { decision } of study.reviews) {
+    if (!decision) continue
+    total++
+    if (decision !== 'pending') done++
+  }
+  $('count').hidden = !total
+  if (total) {
+    $('ratio').textContent = done + '/' + total
+    $('count').setAttribute('aria-label', `Đã duyệt ${done} trên ${total} vùng`)
+  }
+}
+
 function refreshResults() {
   const d = study.data
   renderNotes(study)
   const boxes = d.boxes
   $('results').replaceChildren()
-  $('count').textContent = boxes.length ? String(boxes.length).padStart(2, '0') : ''
+  reviewProgress()
   $('det-note').textContent = {
     illustration: 'Khung minh họa trên phim mẫu.',
     ok: boxes.some((b) => b.source === 'detector')
@@ -255,6 +301,7 @@ function refreshResults() {
     b.className = 'hit'
     b.innerHTML =
       '<span class="thumb"><small></small></span><span><b></b><em></em></span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 16 16 4 M5 4H16V15"/></svg>'
+    b.style.setProperty('--frame-color', frameColor[box.source])
     b.querySelector('.thumb').prepend(thumbnail(study, box))
     b.querySelector('small').textContent = number(i)
     b.querySelector('b').textContent = label(box.rib)
@@ -1203,6 +1250,7 @@ async function load(file, previous = false) {
     $('film-title').textContent = 'X-quang ngực' + (d.view ? ' · ' + d.view : '')
     $('film-info').textContent =
       (d.sample ? '' : d.format + ' · ') + d.width + ' × ' + d.height + ' px'
+    $('inference-info').textContent = inferenceInfo(d)
     $('sides').hidden = !d.sample
     refreshResults()
     sync()

@@ -7,7 +7,7 @@ export const $ = (id) => document.getElementById(id)
 export const number = (i) => String(i + 1).padStart(2, '0')
 export const clamp = (x, min, max) => Math.min(max, Math.max(x, min))
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2)
-const peach = '#ffa274'
+export const frameColor = { detector: '#ffa274', manual: '#65e4bf', illustration: '#c0acff' }
 const loadPng = async (data) => {
   const img = new Image()
   img.src = 'data:image/png;base64,' + data
@@ -114,26 +114,27 @@ export function thumbnail(study, box) {
   ctx.scale(s, s)
   ctx.translate(-(x + r) / 2, -(y + b) / 2)
   ctx.drawImage(study.image, 0, 0)
-  ctx.strokeStyle = peach
+  ctx.strokeStyle = frameColor[box.source]
   ctx.lineWidth = 2.7 / s
   ctx.strokeRect(x, y, r - x, b - y)
   return thumb
 }
 
 const prefix = { detector: 'AI', manual: 'T', illustration: 'M' }
-function frame(ctx, [x, y, r, b], s, label, bright) {
+function frame(ctx, [x, y, r, b], s, source, index, bright) {
   const w = (r - x) * s,
     h = (b - y) * s
   ctx.save()
   ctx.translate(x * s, y * s)
-  ctx.strokeStyle = peach
+  ctx.strokeStyle = frameColor[source]
   ctx.shadowColor = '#0009'
   ctx.shadowBlur = 2
   ctx.lineWidth = bright ? 2.8 : 1.8
   ctx.strokeRect(0, 0, w, h)
   ctx.shadowBlur = 0
-  ctx.fillStyle = peach
-  if (label) {
+  ctx.fillStyle = frameColor[source]
+  if (index != null) {
+    const label = prefix[source] + number(index)
     const ty = y * s < 23 ? 0 : -21
     ctx.font = '800 12px Manrope, sans-serif'
     const width = Math.ceil(ctx.measureText(label).width) + 10
@@ -231,18 +232,18 @@ export function paint(ctx, study, v, transform, kind = 'screen') {
       if (rejected && (exporting || active !== i)) return
       ctx.globalAlpha = active != null && active !== i ? 0.52 : 1
       if (rejected) ctx.setLineDash([5, 4])
-      frame(ctx, box.xyxy, s / factor, prefix[box.source] + number(i), active === i)
+      frame(ctx, box.xyxy, s / factor, box.source, i, active === i)
       if (rejected) ctx.setLineDash([])
     })
     if (editing) {
       ctx.globalAlpha = 1
       const rect = v.draft ?? data.boxes[v.selectedBox].xyxy
-      frame(ctx, rect, s, prefix.manual + number(v.selectedBox), true)
+      frame(ctx, rect, s, 'manual', v.selectedBox, true)
       handles(ctx, rect, s)
     }
   }
   ctx.globalAlpha = 1
-  if (!exporting && v.draw && v.draft) frame(ctx, v.draft, s, null, true)
+  if (!exporting && v.draw && v.draft) frame(ctx, v.draft, s, 'manual', null, true)
   if (photo && !v.touring) paintLines(ctx, study, v, s / factor, exporting)
   ctx.restore()
 }
