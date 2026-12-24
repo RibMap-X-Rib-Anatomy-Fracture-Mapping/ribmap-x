@@ -1,0 +1,504 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#101113" />
+    <title>RibMap-X · Đọc phim X-quang ngực</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="preload" href="/manrope-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/manrope-vietnamese.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/desk.css" />
+    <link rel="stylesheet" href="/workbench.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#film">Đến phim</a>
+    <header>
+      <div class="identity">
+        <h1 translate="no"><img src="/mark.svg" alt="" width="39" height="38" />RibMap-X</h1>
+        <button id="source" aria-haspopup="dialog">Phim mẫu</button>
+      </div>
+      <nav aria-label="Chế độ xem" id="modes">
+        <button data-mode="original" aria-pressed="false" aria-keyshortcuts="1">Ảnh gốc</button>
+        <button data-mode="overlay" aria-pressed="true" aria-keyshortcuts="2">Lớp phủ</button>
+        <button data-mode="compare" aria-pressed="false" aria-keyshortcuts="3">So sánh</button>
+        <i aria-hidden="true"></i>
+      </nav>
+      <div class="actions">
+        <button id="guide" aria-haspopup="dialog">Hướng dẫn</button>
+        <button id="open" class="primary"><span aria-hidden="true">+</span>Mở phim</button>
+        <input
+          type="file"
+          id="file"
+          accept=".dcm,.dicom,.jpg,.jpeg,.png,application/dicom,image/jpeg,image/png"
+          hidden
+        />
+      </div>
+    </header>
+
+    <main>
+      <section class="reader" aria-label="Bàn đọc phim">
+        <div id="slot">
+          <div id="comparebar" hidden role="group" aria-label="Kiểu so sánh">
+            <button id="compare-overlay" aria-pressed="true">Trượt lớp phủ</button>
+            <button id="prior-toggle" aria-pressed="false" title="So sánh với phim trước (P)">
+              Mở phim trước
+            </button>
+            <div id="paired-options" hidden>
+              <button id="linked" aria-pressed="true" title="Đồng bộ mức zoom và vị trí tương đối">
+                Đồng bộ
+              </button>
+              <button id="swap-prior">Đổi phim trước</button>
+              <button id="drop-prior" aria-label="Đóng phim trước" title="Đóng phim trước">×</button>
+            </div>
+          </div>
+          <div id="stage">
+            <div id="prior-wrap" hidden>
+              <canvas id="prior" role="img" aria-label="Phim trước"></canvas>
+              <div class="prior-heading">
+                <b>Phim trước</b><span id="prior-info"></span><span id="prior-window"></span>
+              </div>
+            </div>
+            <canvas
+              id="film"
+              tabindex="0"
+              role="img"
+              aria-label="X-quang ngực. Dùng các phím mũi tên để di chuyển."
+              aria-describedby="film-info"
+            ></canvas>
+            <span class="keyboard-cross" id="cross" aria-hidden="true" hidden>+</span>
+            <div id="metadata">
+              <b id="pair-current" hidden>Hiện tại</b><b id="film-title">X-quang ngực</b
+              ><span id="film-info"></span><span id="window-info"></span>
+            </div>
+            <div id="sides" hidden aria-label="Bên phải và trái theo người bệnh">
+              <span>R</span><span>L</span>
+            </div>
+            <div id="split" hidden>
+              <span>Ảnh gốc</span><span>Lớp phủ</span><i></i>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                value="50"
+                aria-label="Vị trí vạch so sánh"
+                name="split"
+              />
+            </div>
+            <div id="selection" role="group" aria-label="Vùng đang xem" hidden>
+              <span id="selection-label" aria-live="polite"></span>
+              <span id="edit-hint" hidden>Kéo khung hoặc góc để chỉnh</span>
+              <div id="verdict" role="group" aria-label="Đánh giá vùng" hidden>
+                <button
+                  id="accept"
+                  aria-pressed="false"
+                  title="Xác nhận (A) · Giữ Shift để chuyển tới vùng chưa duyệt"
+                  aria-keyshortcuts="A"
+                >
+                  Xác nhận
+                </button>
+                <button
+                  id="reject"
+                  aria-pressed="false"
+                  title="Bác bỏ (X) · Giữ Shift để chuyển tới vùng chưa duyệt"
+                  aria-keyshortcuts="X"
+                >
+                  Bác bỏ
+                </button>
+              </div>
+              <button id="calibrate" hidden>Hiệu chuẩn</button>
+              <button id="remove-line" title="Xóa phép đo (Delete)" hidden>Xóa</button>
+              <button
+                id="remove-box"
+                aria-keyshortcuts="Delete Backspace"
+                title="Xóa vùng đang chọn (Delete)"
+                hidden
+              >
+                Xóa
+              </button>
+              <button id="clear-selection" aria-keyshortcuts="Escape" title="Bỏ chọn (Esc)">
+                Xong
+              </button>
+            </div>
+            <div id="empty" hidden>
+              <img src="/mark.svg" alt="" width="62" height="62" />
+              <h2>Mở X-quang ngực thẳng</h2>
+              <p>Kéo phim vào đây hoặc chọn tệp trên máy.</p>
+              <button class="primary" id="pick">Chọn tệp</button>
+              <small>DICOM đơn sắc không nén, PNG, JPEG · Tối đa 32 MB</small>
+            </div>
+            <div id="loader" role="status"><i></i><span>Đang mở phim…</span></div>
+            <div id="hint" hidden>
+              <span id="draw-hint"></span>
+              <button id="cancel-draw" title="Hủy khoanh vùng (Esc)" aria-keyshortcuts="Escape">
+                Hủy<span> · Esc</span>
+              </button>
+            </div>
+            <div id="adjust" popover>
+              <div class="section-head">
+                <b>Hiển thị ảnh</b><button id="clear-adjust">Mặc định</button>
+              </div>
+              <label id="tone-pane" hidden
+                >Phim
+                <select id="tone-target">
+                  <option value="current">Hiện tại</option>
+                  <option value="prior">Phim trước</option>
+                </select></label
+              >
+              <section id="window-group" hidden aria-label="Window/Level">
+                <label for="window-preset">Window/Level</label>
+                <select id="window-preset"></select>
+                <div class="window-fields">
+                  <label>Width<input id="ww" type="number" step="any" min="0" /></label>
+                  <label>Level<input id="wc" type="number" step="any" /></label>
+                </div>
+                <button id="window-drag" aria-keyshortcuts="W" aria-pressed="false">
+                  Kéo trên phim <kbd>W</kbd>
+                </button>
+              </section>
+              <label class="slider"
+                >Độ sáng<input
+                  name="brightness"
+                  id="brightness"
+                  type="range"
+                  min="40"
+                  max="200"
+                  value="100"
+                /><output for="brightness">100%</output></label
+              >
+              <label class="slider"
+                >Tương phản<input
+                  name="contrast"
+                  id="contrast"
+                  type="range"
+                  min="40"
+                  max="240"
+                  value="100"
+                /><output for="contrast">100%</output></label
+              >
+              <label class="check"
+                >Đảo màu<input type="checkbox" class="switch" name="invert" id="invert"
+              /></label>
+            </div>
+            <div id="tool-menu" popover>
+              <button id="use-box">Khoanh vùng <kbd>B</kbd></button>
+              <button id="use-line">Đo khoảng cách <kbd>M</kbd></button>
+              <div id="measurements"></div>
+            </div>
+            <div id="tour" hidden>
+              <div><small>Phim mẫu &nbsp; / &nbsp; Khung minh họa</small><b id="caption"></b></div>
+              <button id="pause">Tạm dừng</button><button id="stop">Kết thúc</button>
+              <input
+                type="range"
+                id="scrub"
+                min="0"
+                max="16000"
+                step="10"
+                value="0"
+                aria-label="Tua trình diễn"
+                name="scrub"
+              />
+            </div>
+          </div>
+        </div>
+        <div class="toolbar" role="group" aria-label="Công cụ xem phim">
+          <button id="play" aria-label="Trình diễn" title="Trình diễn" hidden>
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <path
+                fill="currentColor"
+                stroke="none"
+                d="M5 2.8Q5 1.7 6.3 2.4L17 9.2Q18 10 17 10.8L6.3 17.6Q5 18.3 5 17.2Z"
+              /></svg
+            >Trình diễn
+          </button>
+          <div class="zoom">
+            <button id="minus" aria-label="Thu nhỏ">−</button>
+            <button id="scale" title="Vừa khung" aria-label="Vừa khung">100%</button>
+            <button id="plus" aria-label="Phóng to">+</button>
+          </div>
+          <button id="tune" popovertarget="adjust" aria-label="Độ sáng và tương phản">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor" /></svg
+            ><span>Điều chỉnh</span>
+          </button>
+          <div class="tool-choice">
+            <button
+              id="draw"
+              aria-pressed="false"
+              aria-label="Khoanh vùng"
+              title="Khoanh vùng (B)"
+              aria-keyshortcuts="B"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3 9V4H8 M16 4H21V9 M21 15V20H16 M8 20H3V15 M8 12H16 M12 8V16" /></svg
+              ><svg class="ruler" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m3 15 12-12 6 6-12 12zM7 11l2 2m1-5 3 3m0-6 2 2" /></svg
+              ><span>Khoanh vùng</span>
+            </button>
+            <button
+              id="more-tools"
+              title="Khoanh vùng và đo khoảng cách (M)"
+              aria-label="Chọn công cụ đo và khoanh vùng"
+              popovertarget="tool-menu"
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+            </button>
+          </div>
+          <div id="history" role="group" aria-label="Chỉnh sửa vùng tự khoanh" hidden>
+            <button
+              id="undo-edit"
+              aria-label="Hoàn tác"
+              title="Hoàn tác (Ctrl+Z)"
+              aria-keyshortcuts="Control+z Meta+z"
+              disabled
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 4 3 10l6 6M3 10h11a6 6 0 0 1 6 6v3" />
+              </svg>
+            </button>
+            <button
+              id="redo-edit"
+              aria-label="Làm lại"
+              title="Làm lại (Ctrl+Shift+Z hoặc Ctrl+Y)"
+              aria-keyshortcuts="Control+Shift+z Meta+Shift+z Control+y"
+              disabled
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m15 4 6 6-6 6M21 10H10a6 6 0 0 0-6 6v3" />
+              </svg>
+            </button>
+          </div>
+          <button id="reset" aria-label="Đặt lại góc nhìn" title="Đặt lại góc nhìn (0)">
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M4 4V10H10 M4 10a8.5 8.5 0 1 1 1.5 7" />
+            </svg>
+          </button>
+          <button
+            id="expand"
+            aria-pressed="false"
+            title="Xem phim toàn khung (F)"
+            aria-label="Xem phim toàn khung"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15" />
+            </svg>
+          </button>
+        </div>
+      </section>
+
+      <div
+        id="resize-panel"
+        tabindex="0"
+        role="separator"
+        aria-label="Chiều rộng bảng kết quả"
+        aria-controls="results-panel"
+        aria-orientation="vertical"
+        title="Kéo để đổi độ rộng · Nhấp đúp để đặt lại"
+      ></div>
+      <aside id="results-panel" aria-label="Kết quả">
+        <section id="map">
+          <div class="section-head">
+            <h2><label for="show-mask">Bản đồ xương sườn</label></h2>
+            <input id="show-mask" name="mask" class="switch" type="checkbox" role="switch" checked />
+          </div>
+          <div class="atlas" id="atlas">
+            <canvas
+              id="anatomy"
+              role="img"
+              aria-label="Sơ đồ minh họa 10 cặp xương sườn, nhìn từ phía trước"
+            ></canvas>
+            <div id="right-ribs" class="rib-side"><b>R</b></div>
+            <div id="left-ribs" class="rib-side"><b>L</b></div>
+            <div id="atlas-caption" aria-live="polite"></div>
+          </div>
+          <p class="notice" id="seg-note" hidden></p>
+          <label class="slider mask-slider"
+            >Độ phủ<input
+              type="range"
+              name="opacity"
+              id="opacity"
+              min="0"
+              max="100"
+              value="40"
+            /><output for="opacity">40%</output></label
+          >
+        </section>
+        <section id="regions">
+          <div class="section-head">
+            <h2><label for="show-box">Vùng nghi gãy</label><span id="count"></span></h2>
+            <input id="show-box" name="boxes" class="switch" type="checkbox" role="switch" checked />
+          </div>
+          <p class="notice" id="det-note"></p>
+          <ol id="results"></ol>
+          <button id="add-box" hidden>+ Khoanh vùng</button>
+        </section>
+        <section id="draft-editor" hidden>
+          <div class="section-head">
+            <h2>Báo cáo nháp</h2>
+            <button id="close-draft">Về kết quả</button>
+          </div>
+          <p class="notice">
+            Dùng dữ liệu nghiên cứu đã khử định danh. Bác sĩ tự nhập và rà soát nội dung.
+          </p>
+          <div id="draft-fields"></div>
+          <div id="draft-regions"></div>
+          <p class="notice">Nháp trong phiên này. Xuất JSON để giữ nội dung trước khi đóng phim.</p>
+        </section>
+        <footer>
+          <div id="output-actions">
+            <button id="draft-open" title="Báo cáo nháp (R)" aria-keyshortcuts="R">Báo cáo</button>
+            <button id="print" hidden>In / PDF</button>
+            <button id="export" aria-haspopup="dialog">
+              Xuất kết quả<svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 3V16 M6.5 10.5 12 16 17.5 10.5 M4 16V21H20V16" />
+              </svg>
+            </button>
+          </div>
+          <button id="detail">Bản nghiên cứu · Không dùng để chẩn đoán</button>
+        </footer>
+      </aside>
+    </main>
+
+    <article id="printout" aria-label="Báo cáo nháp"></article>
+    <input
+      type="file"
+      id="prior-file"
+      accept=".dcm,.dicom,.jpg,.jpeg,.png,application/dicom,image/jpeg,image/png"
+      hidden
+    />
+    <dialog id="sheet" aria-labelledby="sheet-title">
+      <form method="dialog"><button aria-label="Đóng">×</button></form>
+      <h2 id="sheet-title"></h2>
+      <section id="library" hidden>
+        <p id="match-note">
+          Chỉ chọn phim trước của cùng người. Kiểm tra đúng người và tư thế chụp. Hai phim không được
+          căn chỉnh theo giải phẫu.
+        </p>
+        <button class="option" id="local-open">
+          Chọn tệp trên máy <span>DICOM · PNG · JPEG</span>
+        </button>
+        <form id="pacs-form" hidden autocomplete="off">
+          <label for="pacs-query">PACS · Accession Number hoặc Study Instance UID</label>
+          <div>
+            <input id="pacs-query" maxlength="68" required spellcheck="false" /><button
+              class="primary"
+              id="pacs-search"
+            >
+              Tìm
+            </button>
+          </div>
+        </form>
+        <p id="pacs-state" role="status"></p>
+        <div id="matches"></div>
+      </section>
+      <section id="calibration" hidden>
+        <p id="calibration-source"></p>
+        <p>
+          Chỉ dùng đoạn vừa đo nếu đó là vật chuẩn có chiều dài đã biết, cùng mặt phẳng với vùng cần đo.
+          Thay đổi áp dụng cho mọi phép đo trên phim này.
+        </p>
+        <form id="calibration-form">
+          <label for="known-length">Chiều dài thực của vật chuẩn (mm)</label>
+          <div>
+            <input type="number" id="known-length" step="any" min="0.001" max="10000" required /><button
+              class="primary"
+            >
+              Áp dụng
+            </button>
+          </div>
+        </form>
+        <button id="revert-calibration" class="link" hidden>Bỏ hiệu chuẩn thủ công</button>
+      </section>
+      <section id="help" hidden>
+        <p>
+          Kéo ảnh để di chuyển. Cuộn để phóng to. Trên DICOM, giữ chuột phải và kéo để chỉnh
+          Window/Level. Chọn số trên sơ đồ để xem riêng từng xương. R và L theo bên của người bệnh.
+        </p>
+        <dl>
+          <dt>Ảnh gốc, lớp phủ, so sánh</dt>
+          <dd>1 &nbsp; 2 &nbsp; 3</dd>
+          <dt>Giữ để xem ảnh gốc</dt>
+          <dd>Space</dd>
+          <dt>Thu nhỏ, phóng to</dt>
+          <dd>− &nbsp; +</dd>
+          <dt>Khoanh vùng bằng phím mũi tên</dt>
+          <dd>B &nbsp; Enter</dd>
+          <dt>Đo khoảng cách</dt>
+          <dd>M</dd>
+          <dt>Kéo Window/Level trên DICOM</dt>
+          <dd>W</dd>
+          <dt>Phim trước, báo cáo nháp</dt>
+          <dd>P &nbsp; R</dd>
+          <dt>Xác nhận, bác bỏ gợi ý</dt>
+          <dd>A &nbsp; X</dd>
+          <dt>Duyệt và chuyển đến vùng chưa duyệt</dt>
+          <dd>Shift + A / X</dd>
+          <dt>Xóa vùng tự khoanh đã chọn</dt>
+          <dd>Delete</dd>
+          <dt>Hoàn tác</dt>
+          <dd>Ctrl+Z</dd>
+          <dt>Làm lại</dt>
+          <dd>Ctrl+Shift+Z / Ctrl+Y</dd>
+          <dt>Vùng trước, vùng tiếp theo</dt>
+          <dd>[ &nbsp; ]</dd>
+          <dt>Toàn khung, đặt lại</dt>
+          <dd>F &nbsp; 0</dd>
+          <dt>Bỏ chọn hoặc thoát</dt>
+          <dd>Esc</dd>
+        </dl>
+        <p>Nhấn B rồi kéo trên phim hoặc chọn hai góc bằng phím mũi tên và Enter. Nhấn Esc để hủy.</p>
+        <p>
+          Chọn vùng tự khoanh trên lớp phủ. Kéo bên trong để di chuyển hoặc kéo góc để đổi kích thước.
+          Khi đang chọn khung trên phim, dùng phím mũi tên để dịch 1 pixel, giữ Shift để chỉnh góc dưới
+          bên phải. Trên Mac, dùng ⌘ thay cho Ctrl.
+        </p>
+        <p>
+          Chỉ mở ảnh ngực thẳng PA hoặc AP đã được phép sử dụng. Hỗ trợ DICOM đơn sắc không nén, PNG và
+          JPEG đến 32 MB. Kiểm tra hướng phim, ký hiệu bên và chữ in trên ảnh trước khi xuất.
+        </p>
+        <button class="link" id="demo">Mở lại phim mẫu</button>
+      </section>
+      <section id="about" hidden>
+        <p id="description"></p>
+        <dl id="technical"></dl>
+        <p>
+          Sơ đồ xương dùng để định vị. Khi tâm khung thuộc nhiều xương hoặc nằm ngoài lớp phủ, ứng dụng
+          không gán số xương.
+        </p>
+        <p>
+          Ảnh được xử lý trong bộ nhớ trên máy này. Window/Level được áp dụng trước khi hiển thị 8 bit.
+          Kết quả phục vụ nghiên cứu, không loại trừ gãy xương.
+        </p>
+        <small
+          >Phim mẫu PA của Stillwaterising, Wikimedia Commons, CC0. Các khung mẫu chỉ minh họa thao
+          tác.</small
+        >
+      </section>
+      <section id="downloads" hidden>
+        <p id="export-note"></p>
+        <button class="option" id="composite">Ảnh có chú thích <span>PNG ↓</span></button>
+        <button class="option" id="segmented">Ảnh phân đoạn <span>PNG ↓</span></button>
+        <button class="option" id="binary" hidden>Mask từng xương <span>PNG ↓</span></button>
+        <button class="option" id="report">Tọa độ và mask từng xương <span>JSON ↓</span></button>
+        <p>
+          Ảnh xuất toàn khung ở kích thước gốc. Kiểm tra thông tin nhận dạng có thể còn in trên phim
+          trước khi chia sẻ.
+        </p>
+      </section>
+      <section id="confirm" hidden>
+        <p>
+          Còn thay đổi chưa xuất ra JSON. Đổi phim sẽ xóa đánh dấu, phép đo, nhận xét và lịch sử chỉnh
+          sửa của phim này.
+        </p>
+        <button class="option" id="leave">Bỏ thay đổi và đổi phim <span>→</span></button>
+        <button class="option" id="stay">Giữ phim hiện tại</button>
+      </section>
+    </dialog>
+    <div id="drop" hidden>Thả một phim X-quang ngực</div>
+    <div id="toast" role="status" aria-live="polite" hidden>
+      <span></span><button id="undo" hidden>Hoàn tác</button>
+    </div>
+  </body>
+</html>

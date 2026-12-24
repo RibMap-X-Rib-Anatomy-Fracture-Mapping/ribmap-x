@@ -248,3 +248,26 @@ holdout result is claimed.** See the handoff before running production.
 | `scripts/evaluate_frac04.py` | CLI for blind `--mode drr` (`val/val` vs `val/train` 2x3 matrix), `--mode xraydar-val` (`O(N log N)` val-only threshold sweep), and fail-closed `--mode xraydar-test`. |
 | `scripts/run_hpc_frac04.sh` | UIT-HPC Slurm script (`small`, `1g.18gb`, `envs/frac03` + `python_ready`, `/datastore` caches, `MODE=dev`/`test`/`final` workflows). |
 | `tests/test_association.py` | **16** offline unit and integration tests covering geometry, L/R convention, R5–R6 overlap, blind non-target rejection, FRAC-03 ignore parity, `pred_boxes` denominator, edge cases, `.pt`/`.safetensors` loaders & SHA checks, pipeline, overlay, and `xraydar-test` negative guards. |
+
+## APP — Local reading workstation
+
+| File | Responsibility |
+| --- | --- |
+| [docs/viewer.md](viewer.md) | Vietnamese startup, controls, formats, model integration and export instructions. |
+| [docs/viewer_handoff.md](viewer_handoff.md) | Release hashes, data boundaries, verification and next steps. |
+| `scripts/viewer.py` | CLI for localhost with optional `--fetch-sample`, `--release`, `--no-seg`, `--device`, `--detector` and `--port`. |
+| `src/ribmapx/preprocessing/vindr.py` | Shared `dicom_pixels`, `prepare_grayscale` and `image_tensor`. The existing training API is unchanged. |
+| `src/ribmapx/app/imaging.py`, `display.py` | `decode`, `Film`, `sample_bytes`, `png`, `preview`, `presentation`, `dicom_display` and `spacing` for bounded decoding, pinned example, modality and VOI tables and calibration metadata. |
+| `src/ribmapx/app/pacs.py` | Optional `Archive.configured()`, `search(query)` and `retrieve(handle)` for a fixed read-only DICOMweb endpoint. No live server is needed for tests. |
+| `src/ribmapx/app/inference.py` | `Pipeline.local`, `Pipeline.analyze`, `load_release`, `load_detector`, `decode_boxes`, `restore_indices` and `associate`. Segmentation and detection remain separate. |
+| `src/ribmapx/app/server.py` | `create_app(pipeline, sample_path, *, archive=None)` serves local assets, status, sample, analysis, prior-only decoding and PACS search/retrieve. |
+| `src/ribmapx/app/static/` | `index.html`, `desk.css`, `mark.svg`, local Manrope files and OFL. `app.js` handles interactions, `film.js` renders and exports, `atlas.js` draws an illustrative rib selector, `motion.js` controls the sample tour. |
+| `src/ribmapx/app/static/annotations.js`, `measurement.js` | `BoxHistory` keeps one history for geometry, lines, calibration and review decisions. `handleAt`, `adjustBox`, `distance`, `calibrated` and `paintLines` operate in original coordinates. |
+| `src/ribmapx/app/static/windowing.js`, `tone.js`, `comparison.js` | VOI functions, per-film display controls and linked or independent viewports. |
+| `src/ribmapx/app/static/library.js`, `reports.js`, `workbench.css` | Local and PACS selection, draft and per-region notes, JSON summary and print layout, desktop panel styling. |
+| `tests/test_viewer.py`, `tests/browser/check_viewer.py`, `tests/browser/check_workbench.py` | Offline service and geometry cases, real S1 Chrome check with CC0, and a separate synthetic desktop check with temporary loopback PACS, detector stub, calibrated measurements and PDF rendering. |
+| `pyproject.toml`, `uv.lock`, `.github/workflows/ci.yml` | Viewer and detector extras, packaged static files and CI test dependencies. |
+
+The two local `outputs/hf_release/` directories, the public sample under
+`data/viewer/` and any recordings under `outputs/viewer/` stay outside Git.
+See [the registry](HANDOFF_INDEX.md) for observed local checksums.
