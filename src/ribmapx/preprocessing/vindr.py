@@ -125,22 +125,9 @@ def read_image(source: Source, name: str) -> np.ndarray:
     raw = source.read(name)
     if Path(name).suffix.lower() in {".dcm", ".dicom"}:
         import pydicom
-        from pydicom.pixels import apply_modality_lut
 
         ds = pydicom.dcmread(io.BytesIO(raw))
-        if (
-            int(ds.get("NumberOfFrames", 1)) != 1
-            or ds.get("PhotometricInterpretation") not in {"MONOCHROME1", "MONOCHROME2"}
-            or "PerFrameFunctionalGroupsSequence" in ds
-            or "SharedFunctionalGroupsSequence" in ds
-        ):
-            raise ValueError("Only single-frame monochrome DICOM is supported")
-        if int(ds.Rows) * int(ds.Columns) > MAX_PIXELS:
-            raise ValueError("Image exceeds pixel limit")
-        image = np.asarray(apply_modality_lut(ds.pixel_array, ds), dtype=np.float32)
-        # S0 uses percentile scaling, not an additional clinical VOI window.
-        if ds.PhotometricInterpretation == "MONOCHROME1":
-            image = image.max() + image.min() - image
+        image = dicom_pixels(ds)
     else:
         with Image.open(io.BytesIO(raw)) as im:
             if im.width * im.height > MAX_PIXELS:
@@ -153,6 +140,26 @@ def read_image(source: Source, name: str) -> np.ndarray:
             )
     if image.ndim != 2 or not np.isfinite(image).all():
         raise ValueError("Expected finite grayscale image")
+    return image
+
+
+def dicom_pixels(ds: Any) -> np.ndarray:
+    """Shared training and viewer modality transform, before percentile scaling."""
+    from pydicom.pixels import apply_modality_lut
+
+    if (
+        int(ds.get("NumberOfFrames", 1)) != 1
+        or ds.get("PhotometricInterpretation") not in {"MONOCHROME1", "MONOCHROME2"}
+        or "PerFrameFunctionalGroupsSequence" in ds
+        or "SharedFunctionalGroupsSequence" in ds
+    ):
+        raise ValueError("Only single-frame monochrome DICOM is supported")
+    if int(ds.Rows) * int(ds.Columns) > MAX_PIXELS:
+        raise ValueError("Image exceeds pixel limit")
+    image = np.asarray(apply_modality_lut(ds.pixel_array, ds), dtype=np.float32)
+    # S0 uses percentile scaling, not an additional clinical VOI window.
+    if ds.PhotometricInterpretation == "MONOCHROME1":
+        image = image.max() + image.min() - image
     return image
 
 
@@ -224,14 +231,11 @@ def geometry(shape: tuple[int, int], target: Sequence[int]) -> dict:
     }
 
 
-def preprocess(
-    image: np.ndarray, masks: np.ndarray, config: dict, augment: bool = False
-) -> tuple[torch.Tensor, torch.Tensor, dict]:
+def prepare_grayscale(image: np.ndarray, config: dict) -> tuple[np.ndarray, dict]:
+    """Return the locked P1/P99 letterboxed image and exact resize geometry."""
     p = config["preprocessing"]
     if image.ndim != 2 or not np.isfinite(image).all():
         raise ValueError("Expected finite 2D image")
-    if masks.shape != (20, *image.shape) or not np.isin(masks, [0, 1]).all():
-        raise ValueError("Expected 20 aligned binary masks")
     lo, hi = np.percentile(image, p["intensity_clip_percentiles"])
     image = np.clip((image - lo) / (hi - lo), 0, 1) if hi > lo else np.zeros_like(image)
     meta = geometry(image.shape, p["input_size"])
@@ -241,6 +245,26 @@ def preprocess(
         cv2.resize(image, (nw, nh), interpolation=cv2.INTER_LINEAR),
         ((top, bottom), (left, right)),
     )
+    return image, meta
+
+
+def image_tensor(image: np.ndarray, config: dict) -> torch.Tensor:
+    """Normalize the padded grayscale image after any training augmentation."""
+    p = config["preprocessing"]
+    image = np.repeat(image[None], 3, axis=0)
+    mean = np.asarray(p["imagenet_mean"], dtype=np.float32)[:, None, None]
+    std = np.asarray(p["imagenet_std"], dtype=np.float32)[:, None, None]
+    return torch.from_numpy(((image - mean) / std).astype(np.float32))
+
+
+def preprocess(
+    image: np.ndarray, masks: np.ndarray, config: dict, augment: bool = False
+) -> tuple[torch.Tensor, torch.Tensor, dict]:
+    if masks.shape != (20, *image.shape) or not np.isin(masks, [0, 1]).all():
+        raise ValueError("Expected 20 aligned binary masks")
+    image, meta = prepare_grayscale(image, config)
+    nh, nw = meta["resized_shape"]
+    top, bottom, left, right = meta["padding"]
     masks = np.stack(
         [
             np.pad(
@@ -273,12 +297,8 @@ def preprocess(
         meta["augmentation_matrix"] = matrix.tolist()
         meta["brightness"] = brightness
         meta["contrast"] = contrast
-    image = np.repeat(image[None], 3, axis=0)
-    mean = np.asarray(p["imagenet_mean"], dtype=np.float32)[:, None, None]
-    std = np.asarray(p["imagenet_std"], dtype=np.float32)[:, None, None]
-    image = (image - mean) / std
     return (
-        torch.from_numpy(image.astype(np.float32)),
+        image_tensor(image, config),
         torch.from_numpy(masks.astype(np.float32)),
         meta,
     )

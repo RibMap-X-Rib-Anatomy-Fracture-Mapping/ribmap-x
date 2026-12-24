@@ -10,37 +10,165 @@
 #SBATCH --output=logs/frac03-%j.out
 #SBATCH --error=logs/frac03-%j.err
 
-# Submit from the repository root under /datastore. Default: full-size synthetic F1.
+# Run with bash on the login node to set up and submit, or submit directly with sbatch.
 set -Eeuo pipefail
 umask 077
-cd "${SLURM_SUBMIT_DIR:-$PWD}"
+if [[ -n "${SLURM_JOB_ID:-}" ]]; then
+    cd "${SLURM_SUBMIT_DIR:-$PWD}"
+else
+    cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+    command -v sbatch >/dev/null || { echo "Run this on the Slurm cluster." >&2; exit 2; }
+fi
 [[ -f scripts/train_fracture.py && "$(pwd -P)" != /home/* ]] ||
     { echo "Submit from the repository under /datastore." >&2; exit 2; }
+repo="$(pwd -P)"
+project="$(cd .. && pwd -P)"
 export PYTHONUTF8=1 PYTHONUNBUFFERED=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
-export TORCH_HOME="${TORCH_HOME:-$PWD/../.cache/torch}"
-export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$PWD/../.cache}"
-export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
-python_bin="${PYTHON_BIN:-$PWD/../envs/ribmapx/bin/python}"
-[[ -x "$python_bin" ]] || { echo "Set PYTHON_BIN to the HPC environment Python." >&2; exit 2; }
-condition="${CONDITION:-F1}"
+export TORCH_HOME="${TORCH_HOME:-$project/.cache/torch}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$project/.cache}"
+export PIP_CACHE_DIR="${PIP_CACHE_DIR:-$project/.cache/pip}"
+export PYTHONPATH="$repo/src${PYTHONPATH:+:$PYTHONPATH}"
+export MODE="${MODE:-smoke}" CONDITION="${CONDITION:-F1}"
+condition="$CONDITION"
+if [[ "$MODE" == prepare ]]; then
+    export REAL_SOURCE="${REAL_SOURCE:-kaggle}"
+else
+    export REAL_SOURCE="${REAL_SOURCE:-disk}"
+fi
+export FRAC_DATA="${FRAC_DATA:-$project/data/fracture}"
+export BUNDLE="${BUNDLE:-$FRAC_DATA/frac01_v1}"
+export REVIEW_DECISIONS="${REVIEW_DECISIONS:-$FRAC_DATA/releases/real_review_decisions.json}"
+export REAL_RELEASE="${REAL_RELEASE:-$FRAC_DATA/releases/real_reviewed.json}"
+export REAL_ROOT="${REAL_ROOT:-$FRAC_DATA/vindr-cxr}"
+export DRR_ROOT="${DRR_ROOT:-$project/data/drr_pa_v1}"
+export DRR_RELEASE="${DRR_RELEASE:-$FRAC_DATA/releases/detector.json}"
+
+check_files() {
+    for path in "$@"; do
+        [[ -r "$path" ]] || { echo "Missing or unreadable input: $path" >&2; exit 2; }
+    done
+}
+
+case "$MODE" in
+    smoke) ;;
+    prepare)
+        [[ "$REAL_SOURCE" == kaggle || "$REAL_SOURCE" == physionet ]] ||
+            { echo "Prepare requires REAL_SOURCE=kaggle or physionet." >&2; exit 2; }
+        check_files "$BUNDLE/split.json" "$BUNDLE/labels.json" "$REVIEW_DECISIONS"
+        [[ ! -e "$REAL_RELEASE" ]] ||
+            { echo "Release already exists: $REAL_RELEASE" >&2; exit 2; }
+        ;;
+    train)
+        case "$REAL_SOURCE" in
+            disk|physionet|kaggle) ;;
+            *) echo "REAL_SOURCE must be disk, physionet or kaggle." >&2; exit 2 ;;
+        esac
+        check_files "$BUNDLE/split.json" "$BUNDLE/labels.json" "$REAL_RELEASE"
+        if [[ "$condition" == F1 ]]; then
+            check_files "$DRR_RELEASE" "$DRR_ROOT/drr_manifest.json"
+        fi
+        ;;
+    *) echo "MODE must be smoke, prepare or train" >&2; exit 2 ;;
+esac
+[[ "$condition" == F0 || "$condition" == F1 ]] ||
+    { echo "CONDITION must be F0 or F1." >&2; exit 2; }
+
+python_ready() {
+    [[ -n "$1" && -x "$1" ]] || return 1
+    "$1" - "$repo/requirements_frac03.txt" <<'PY'
+from importlib.metadata import version
+from pathlib import Path
+import sys
+
+for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+    line = line.partition("#")[0].strip()
+    if line:
+        name, expected = line.split("==", 1)
+        if version(name).split("+", 1)[0] != expected:
+            raise SystemExit(1)
+
+import cv2, nibabel, pydicom, torch, torchvision, yaml
+from PIL import Image
+
+if torch.version.cuda is None or not torchvision.extension._has_ops():
+    raise SystemExit(1)
+PY
+}
+
+# Keep installs isolated from the system Python and the existing S1 environment.
+managed_env="$project/envs/frac03"
+managed_python="$managed_env/bin/python"
+python_bin=""
+for candidate in "${PYTHON_BIN:-}" "$repo/.venv/bin/python" "$managed_python"; do
+    if python_ready "$candidate" >/dev/null 2>&1; then
+        python_bin="$candidate"
+        break
+    fi
+done
+if [[ -z "$python_bin" ]]; then
+    mkdir -p "$project/envs" "$PIP_CACHE_DIR"
+    (
+        flock -x 9
+        if ! python_ready "$managed_python" >/dev/null 2>&1; then
+            echo "Installing FRAC-03 dependencies in $managed_env" >&2
+            if [[ ! -x "$managed_python" ]]; then
+                bootstrap="${FRAC03_BOOTSTRAP_PYTHON:-$(command -v python3.12 || command -v python || true)}"
+                [[ -n "$bootstrap" ]] ||
+                    { echo "Load Python 3.12 or set FRAC03_BOOTSTRAP_PYTHON." >&2; exit 2; }
+                "$bootstrap" -c 'import sys; sys.exit(0 if sys.version_info[:2] == (3, 12) else "FRAC-03 setup requires Python 3.12")'
+                "$bootstrap" -m venv "$managed_env"
+            fi
+            if ! "$managed_python" -m pip --version >/dev/null 2>&1; then
+                "$managed_python" -m ensurepip --upgrade
+            fi
+            "$managed_python" -m pip --require-virtualenv install \
+                torch==2.5.1+cu121 torchvision==0.20.1+cu121 \
+                --index-url https://download.pytorch.org/whl/cu121
+            "$managed_python" -m pip --require-virtualenv install -r requirements_frac03.txt
+            python_ready "$managed_python"
+        fi
+    ) 9>"$project/envs/frac03.install.lock"
+    python_bin="$managed_python"
+fi
+export PYTHON_BIN="$python_bin"
+echo "FRAC-03 Python: $PYTHON_BIN" >&2
+
+if [[ "$MODE" == train ]]; then
+    "$python_bin" scripts/train_fracture.py --condition "$condition" --check-gate
+fi
+if [[ -z "${SLURM_JOB_ID:-}" ]]; then
+    mkdir -p logs
+    if [[ "$MODE" != prepare ]]; then
+        "$python_bin" scripts/train_fracture.py --cache-weights
+    fi
+    exec sbatch "$@" scripts/run_hpc_fracture.sh
+fi
+
 args=(--device cuda --condition "$condition" --sequence "${SEQ:-1}" --workers "${WORKERS:-2}")
 case "${MODE:-smoke}" in
     smoke) args+=(--full-smoke) ;;
+    prepare)
+        exec "$python_bin" scripts/finalize_fracture_release.py \
+            --bundle "${BUNDLE:?FRAC-01 bundle required}" \
+            --review "${REVIEW_DECISIONS:?Completed reader decisions required}" \
+            --download-source "${REAL_SOURCE:-kaggle}" \
+            --output "${REAL_RELEASE:?Output release path required}"
+        ;;
     train)
-        "$python_bin" scripts/train_fracture.py --condition "$condition" --check-gate
         args+=(--bundle "${BUNDLE:?FRAC-01 bundle required}"
                --real-release "${REAL_RELEASE:?Reviewed real JSON required}")
         case "${REAL_SOURCE:-disk}" in
             disk) args+=(--real-root "${REAL_ROOT:?Original DICOM directory required}") ;;
             physionet) args+=(--stage-physionet) ;;
-            *) echo "REAL_SOURCE must be disk or physionet" >&2; exit 2 ;;
+            kaggle) args+=(--stage-kaggle) ;;
+            *) echo "REAL_SOURCE must be disk, physionet or kaggle" >&2; exit 2 ;;
         esac
         if [[ "$condition" == F1 ]]; then
             args+=(--drr-root "${DRR_ROOT:?S1 directory required}"
                    --drr-release "${DRR_RELEASE:?Reviewed detector.json required}")
         fi
         ;;
-    *) echo "MODE must be smoke or train" >&2; exit 2 ;;
+    *) echo "MODE must be smoke, prepare or train" >&2; exit 2 ;;
 esac
 if [[ "${RESUME:-0}" == 1 ]]; then args+=(--resume); fi
 if [[ -n "${END_EPOCH:-}" ]]; then args+=(--end-epoch "$END_EPOCH"); fi

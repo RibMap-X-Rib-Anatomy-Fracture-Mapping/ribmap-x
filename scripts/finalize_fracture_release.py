@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -14,6 +15,7 @@ from pydicom.errors import InvalidDicomError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from ribmapx.detection.real_staging import stage_review_data
 from ribmapx.detection.release import (
     file_sha,
     load_real,
@@ -91,6 +93,7 @@ def finalize(bundle: Path, review: Path, root: Path, output: Path) -> dict:
             encoding="utf-8",
             newline="\n",
         )
+        candidate.chmod(0o600)
         sha256 = file_sha(candidate)
         cohort = load_real(bundle, candidate, root, sha256)
         os.link(candidate, output)
@@ -101,11 +104,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--review", type=Path, required=True)
-    parser.add_argument("--dicom-root", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--dicom-root", type=Path)
+    source.add_argument("--download-source", choices=("kaggle", "physionet"))
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
-        result = finalize(args.bundle, args.review, args.dicom_root, args.output)
+        require(not args.output.exists(), "Output already exists")
+        ctx = (
+            stage_review_data(args.bundle, args.review, args.download_source)
+            if args.download_source
+            else nullcontext(args.dicom_root)
+        )
+        with ctx as root:
+            result = finalize(args.bundle, args.review, root, args.output)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc) if isinstance(exc, ValueError) else type(exc).__name__)
     print(json.dumps(result, indent=2))

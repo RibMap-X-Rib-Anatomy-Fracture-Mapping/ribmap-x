@@ -1,0 +1,149 @@
+# RibMap-X · Bàn đọc phim X-quang ngực
+
+Dùng trên một máy nghiên cứu. Mở một phim thẳng, xem phân đoạn từng xương sườn, đối chiếu với ảnh gốc rồi xuất các vùng cần xem lại. **Chưa thẩm định cho chẩn đoán lâm sàng.** Không dùng việc thiếu khung để loại trừ gãy xương.
+
+## Chạy trên máy này
+
+Từ thư mục gốc của repo, chạy trong PowerShell.
+
+```powershell
+.\.venv\Scripts\python.exe scripts/viewer.py
+```
+
+Mở [RibMap-X trên máy](http://127.0.0.1:8765/). Nếu máy chủ đã chạy, chỉ cần mở liên kết. Dừng máy chủ do bạn khởi chạy bằng Ctrl+C. Dùng `--port 8766` để mở một phiên riêng.
+
+**Máy mới có uv** có thể cài phụ thuộc và lấy một phim mẫu công khai bằng một lệnh.
+
+```sh
+uv run --locked --extra viewer python scripts/viewer.py --fetch-sample
+```
+
+Tùy chọn `--fetch-sample` tải một lần [ảnh PA của Stillwaterising, CC0](https://commons.wikimedia.org/wiki/File:Chest_Xray_PA_3-8-2010.png) vào `data/viewer/chest-pa.png`. Ứng dụng kiểm tra SHA-256 trước khi sử dụng. Bỏ tùy chọn này nếu chỉ muốn dùng tệp cục bộ. Ứng dụng không tải model. Ảnh và trọng số nằm ngoài Git.
+
+## Đọc phim
+
+1. **Mở phim** hoặc thả một tệp vào cửa sổ. Chọn ảnh ngực thẳng PA hoặc AP đã được phép sử dụng. Đối chiếu chiều phải, trái với ký hiệu trên phim. Với PNG, JPEG hoặc DICOM thiếu tư thế, phần mềm không tự xác minh hướng hay bộ phận chụp.
+2. **Ảnh gốc** hiển thị ảnh xem trước không có lớp phủ. **Lớp phủ** cho phép bật riêng mask và khung. **So sánh** đặt hai chế độ trên cùng một phim. Kéo vạch để thay đổi vùng đối chiếu. Khi vùng phim đang nhận bàn phím, giữ Space để xem tạm ảnh không có lớp phủ.
+3. **Bản đồ xương sườn** có 10 cặp. R là bên phải của người bệnh, L là bên trái. Rê chuột lên số, sơ đồ hoặc vùng phim có một mask để làm nổi xương tương ứng. Chọn để giữ, nhấn Esc để bỏ chọn. Sơ đồ là hình minh họa dùng để chọn kênh. Màu cam trên sơ đồ liên kết với các khung và xương đang xem.
+4. **Vùng nghi gãy** đưa khung đã chọn vào giữa vùng xem nếu còn đủ biên. Trên phim mẫu, hai khung là ví dụ thao tác. Với phim mở từ máy, phần mềm chỉ hiện khung do detector trả về hoặc do bạn tự vẽ. Tâm khung nằm trên đúng một mask thì ứng dụng gợi ý số xương. Vị trí có thể sai khi các xương chồng lên nhau hoặc phân đoạn thiếu. Điểm detector chỉ là giá trị do model trả về, chưa qua hiệu chuẩn xác suất.
+5. **Khoanh vùng** bằng cách kéo hoặc chọn hai góc. Vừa vẽ xong có thể kéo ngay để chỉnh. **Điều chỉnh** chỉ tác động đến ảnh hiển thị. Độ sáng, tương phản và đảo màu không thay đổi tensor đầu vào model.
+6. **Xuất kết quả** để lưu trước khi đổi phim. Chọn một xương trước khi xuất nếu cần mask nhị phân riêng. Chế độ **Trình diễn** chỉ có trên phim mẫu khi phân đoạn thành công. Có thể tạm dừng, kéo thanh thời gian hoặc nhấn Esc.
+
+### Chỉnh vùng tự khoanh
+
+- Trong **Lớp phủ**, chọn khung trên phim để chỉnh tại chỗ. Chọn dòng ở bảng kết quả để phóng đến vùng cần xem. Kéo bên trong để di chuyển, kéo một trong bốn góc để đổi kích thước. Khi thả tay, phần mềm gợi ý lại số xương theo tâm mới. Bấm **Xong** để bỏ chọn.
+- Bấm **Xóa** trên phim hoặc **×** ở đúng dòng cần xóa. Phím Delete chỉ tác động lên khung tự khoanh hoặc phép đo đang chọn trong chế độ Lớp phủ. Rê chuột không thay đổi lựa chọn. Các khung minh họa và dự đoán gốc được giữ nguyên.
+- Nút **Hoàn tác** cạnh thông báo xóa hiện trong 9 giây. Sau đó vẫn dùng được hai mũi tên dưới phim và phím tắt. Lịch sử giữ tối đa 100 bước gần nhất, mỗi lần kéo tính một bước. Chỉnh tiếp sau khi hoàn tác sẽ bỏ nhánh làm lại. Chưa thả tay hoặc mới chọn góc đầu tiên thì Ctrl+Z hủy thao tác đang làm.
+- Lịch sử nằm trong bộ nhớ của tab. Đóng, tải lại hoặc đổi phim thành công sẽ mất lịch sử. Nếu mở tệp lỗi, phim và lịch sử cũ vẫn còn. Mốc so sánh thay đổi gồm các vùng, phép đo, hiệu chuẩn, quyết định duyệt và nội dung nháp khi mở phim hoặc lần xuất JSON gần nhất. Hãy kiểm tra tệp tải xuống trước khi rời phiên. JSON chứa kết quả hiện tại, chưa hỗ trợ nạp lại phiên hoặc lịch sử.
+
+| Phím | Thao tác |
+| --- | --- |
+| 1, 2, 3 | Ảnh gốc, lớp phủ, so sánh |
+| +, −, 0 | Phóng to, thu nhỏ, đặt lại góc nhìn |
+| Mũi tên trên phim | Di chuyển phim đã phóng to nếu không chọn khung tự khoanh |
+| B, mũi tên, Enter | Khoanh vùng bằng hai góc. Giữ Shift để tinh chỉnh |
+| Mũi tên khi chọn khung trên phim | Dịch khung 1 pixel ảnh gốc. Giữ Shift để chỉnh góc dưới bên phải |
+| W hoặc kéo bằng chuột phải | Chỉnh Window/Level trên phim DICOM |
+| M | Đo khoảng cách bằng kéo, chạm hai điểm hoặc mũi tên và Enter |
+| A, X | Xác nhận, bác bỏ gợi ý. Nhấn lại để trả về Chưa duyệt |
+| Shift+A, Shift+X | Xác nhận hoặc bác bỏ rồi chuyển đến gợi ý tiếp theo chưa duyệt |
+| P | Mở phim trước hoặc chuyển giữa hai phim và lớp phủ |
+| R | Mở, đóng báo cáo nháp. Esc để quay lại từ ô nhập |
+| Delete hoặc Backspace | Xóa vùng tự khoanh hoặc phép đo đang chọn |
+| Ctrl+Z | Hoàn tác chỉnh khung, đo, hiệu chuẩn hoặc duyệt vùng. Trong ô nhập, hoàn tác văn bản |
+| Ctrl+Shift+Z hoặc Ctrl+Y | Làm lại |
+| [ và ] | Chuyển đến vùng trước hoặc tiếp theo |
+| F, Esc | Xem toàn khung, thoát hoặc bỏ chọn |
+
+Trên Mac dùng ⌘ thay cho Ctrl. Phím tắt áp dụng ngoài hộp thoại, trường nhập và thanh trượt. Cuộn để phóng to tại con trỏ. Trên cửa sổ desktop từ 1120 px, kéo mép trái bảng kết quả để đổi chiều rộng. Nhấp đúp để về mặc định. Có thể dùng Tab để chọn đường phân cách, mũi tên trái hoặc phải để điều chỉnh và Enter để đặt lại. Dùng F khi muốn dành toàn bộ chiều ngang cho hai phim.
+
+## Phạm vi công cụ cho bác sĩ
+
+**Window/Level.** Với DICOM, vào **Điều chỉnh** để chọn cửa sổ từ tệp, VOI LUT nếu có, hoặc toàn dải. Có thể nhập Width, Level hoặc nhấn W và kéo ngang để thay đổi độ rộng, dọc để đổi tâm. Kéo khi đang chọn bảng LUT sẽ chuyển sang cửa sổ LINEAR_EXACT. Mặc định dùng cặp W/L đầu tiên, tiếp đến VOI LUT đầu tiên, cuối cùng là toàn dải. Tính trên mức xám sau Modality LUT hoặc rescale, rồi áp dụng cực tính và hiển thị 8 bit. Các thay đổi không chạy lại model. PNG và JPEG có độ sáng, tương phản. Xem [DICOM PS3.3 C.11.2](https://dicom.nema.org/medical/dicom/current/output/chtml/part03/sect_C.11.2.html).
+
+**Thước đo.** Nhấn M hoặc mũi tên cạnh **Khoanh vùng** rồi chọn **Đo khoảng cách**. Kéo hai đầu mút để chỉnh. Mở lại menu để tìm phép đo đã tạo. Đo từ tâm pixel, tính riêng khoảng cách hàng và cột. Khi bản DICOM có Pixel Spacing hợp lệ kèm GEOMETRY, FIDUCIAL hoặc giá trị đã điều chỉnh so với khoảng cách đầu thu, ứng dụng hiển thị mm. Chỉ có khoảng cách đầu thu hoặc thiếu căn cứ hiệu chuẩn thì hiển thị px. Xem [DICOM PS3.3 mục 10.7](https://dicom.nema.org/medical/dicom/current/output/chtml/part03/sect_10.7.html).
+
+**Hiệu chuẩn thủ công.** Chọn đoạn đo trên vật chuẩn có kích thước đã biết, bấm **Hiệu chuẩn** và nhập chiều dài thật bằng mm. Tất cả số đo trên phim hiện tại sẽ cập nhật theo cùng tỷ lệ. Nếu không có thông tin tỷ lệ hai chiều thì giả định pixel vuông. Có thể bỏ hiệu chuẩn thủ công để về thông số ban đầu. Xóa hoặc chỉnh đoạn sau khi hiệu chuẩn không tự đổi tỷ lệ đã lưu. Độ phóng đại trong ảnh chiếu có thể khác nhau theo độ sâu. Chỉ dùng mm khi xác minh được nguồn hiệu chuẩn, vị trí và mặt phẳng đo.
+
+**Duyệt gợi ý.** Chọn khung trong danh sách hoặc bằng [ và ]. Xác nhận hoặc bác bỏ từng vùng. Bác bỏ sẽ ẩn khung khỏi ảnh chú thích. Chọn lại dòng đó để xem khung nét đứt. Tệp JSON giữ nguyên dự đoán, lưu quyết định riêng theo chỉ số. Trên phim mẫu chỉ đang thử thao tác với khung minh họa. Thao tác này không xác lập chẩn đoán.
+
+**Phim trước.** Chọn **So sánh → Mở phim trước**. Bác sĩ tự kiểm tra cùng người, đúng thứ tự thời gian, chiều và tư thế. Không có đối sánh danh tính tự động. Hai ảnh đồng bộ zoom tương đối và tâm khung nhìn khi đủ biên. Chọn **Đồng bộ** để chuyển sang điều khiển độc lập. Có thể chọn phim trong **Điều chỉnh** để đặt mức xám riêng. Không có đăng ký giải phẫu, đồng tỷ lệ mm hay suy luận model trên phim trước. Dùng × để giải phóng phim trước. Tệp xuất chỉ chứa dữ liệu phim hiện tại và nội dung người dùng nhập.
+
+**Báo cáo.** Nhấn R, nhập chỉ định, kỹ thuật và hạn chế, đối chiếu, mô tả, kết luận hoặc ghi chú theo từng vùng. Các trường ban đầu trống. **In / PDF** mở hộp thoại in của trình duyệt. Chọn lưu PDF nếu cần giữ bản nháp. JSON lưu cả ghi chú, quyết định và số đo. Chỉ nhập dữ liệu tổng hợp hoặc đã khử định danh được phép sử dụng. Tránh tên, mã bệnh nhân và thông tin nhận dạng. Cấu trúc tham khảo [ACR 2025, Communication of Diagnostic Imaging Findings](https://gravitas.acr.org/PPTS/DownloadPreviewDocument?DocId=74&ReleaseId=2). Bác sĩ đọc phim chịu trách nhiệm nội dung và kiểm tra lại tại hệ thống có thẩm quyền. Ứng dụng không ký hoặc gửi báo cáo.
+
+## Định dạng và giới hạn
+
+- Tối đa 32 MiB mỗi phim, từ 32 đến 8.192 pixel mỗi cạnh, tối đa 16.777.216 pixel. PNG hoặc JPEG không trong suốt, một khung, không cần xoay bằng EXIF. Ảnh màu được chuyển sang mức xám.
+- DICOM Part 10 đơn sắc, một khung, không nén, 8 hoặc 16 bit, MONOCHROME1 hoặc MONOCHROME2. Hỗ trợ LINEAR, LINEAR_EXACT, SIGMOID và bảng VOI LUT với đầu vào nguyên. Từ chối ảnh đa khung, nén, enhanced functional groups, tư thế ghi rõ khác PA/AP, Presentation LUT Sequence hoặc Presentation LUT Shape mâu thuẫn với cực tính. Chưa có Presentation State ngoài, hiệu chuẩn màn hình hoặc xác minh tương đương PACS.
+- Ảnh chú thích PNG dùng cả khung hình ở kích thước gốc, các lớp được bật và điều chỉnh mức xám. Ảnh phân đoạn PNG tổng hợp các kênh để xem. Hai loại PNG này có dòng ghi mục đích sử dụng. Mask nhị phân PNG của xương được chọn chỉ có các mức 0 và 255, không có chữ.
+- JSON chứa nhãn, mask từng kênh, thông tin model, tọa độ khung trong ảnh gốc và nguồn `manual`, `detector` hoặc `illustration`. Trường `reviews` liên kết với `boxes` theo `box_index` từ 0. Các trường `draft`, `calibration`, `measurements` và `window` lưu trạng thái công cụ. Ảnh `image` và dữ liệu mức xám `display` chỉ có trong phản hồi API. Mask là PNG base64 đã bỏ padding. Khôi phục bằng các chỉ số `restore`. Ví dụ đọc kênh R6 từ tệp đã xuất.
+
+```python
+import base64
+import io
+import json
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+result = json.loads(Path("RibMap-X-phim-01-report.json").read_text(encoding="utf-8"))
+assert result["segmentation"] == "ok"
+encoded = result["masks"][result["labels"].index("R6")]
+small = np.asarray(Image.open(io.BytesIO(base64.b64decode(encoded))))
+lookup = result["restore"]
+r6 = small[np.ix_(lookup["y"], lookup["x"])]
+assert r6.shape == (result["height"], result["width"])
+```
+
+## Gắn model cục bộ
+
+### Phân đoạn
+
+Thư mục mặc định là `outputs/hf_release/rib-seg-drr-ft/`. Bản phát hành nội bộ phải có đủ `config.json`, `experiment.json` và `model.safetensors`. Máy chủ kiểm tra thứ tự kênh, cấu hình, seed, split và checksum rồi nạp nghiêm ngặt toàn bộ trọng số. Chỉ dùng bộ tệp đã xác minh từ nhóm. Không nhận checkpoint pickle qua giao diện. Khi không có thư mục mặc định, ứng dụng vẫn xem phim và khoanh vùng được. Một bản phát hành hỏng sẽ chặn khởi động để người vận hành biết lỗi.
+
+```sh
+uv run --locked --extra viewer python scripts/viewer.py --release outputs/hf_release/rib-seg-drr-ft
+uv run --locked --extra viewer python scripts/viewer.py --release outputs/hf_release/rib-seg-no-drr
+uv run --locked --extra viewer python scripts/viewer.py --no-seg
+```
+
+Chọn một lệnh. Mặc định chạy CPU. `--device cuda` chỉ áp dụng cho segmentation và cần bản Torch hỗ trợ CUDA. Để xem model đang chạy, bấm **Phim mẫu** hoặc số phim cạnh logo.
+
+### Phát hiện gãy
+
+Đặt tệp ONNX đã kiểm tra ngoài Git. Chạy lại máy chủ bằng lệnh bên dưới với đường dẫn thật của bạn. Đây là ví dụ tích hợp, repo không kèm detector đã huấn luyện.
+
+```sh
+uv run --locked --extra viewer --extra detector python scripts/viewer.py --detector models/checkpoints/fracture.onnx
+```
+
+| Thành phần | Hợp đồng của adapter |
+| --- | --- |
+| Đầu vào | Một tensor float32 `[1,1,512,512]` hoặc `[1,3,512,512]`. Ảnh xám clip P1/P99, scale 0–1, resize giữ tỷ lệ, pad đen căn giữa. Nếu cần ba kênh, lặp ảnh xám. Không dùng ImageNet normalization cho nhánh này. |
+| Đầu ra | Một tensor float sau lọc và NMS của detector. Hình dạng `[N,5]`, `[N,6]` hoặc thêm trục batch 1 phía trước. Từng dòng là `x1,y1,x2,y2,score[,class_id]`. Chỉ nhận một lớp gãy với `class_id=0`. |
+| Tọa độ | Pixel trên lưới 512 đã pad, gốc trên trái, `0 ≤ x1 < x2 ≤ 512` và tương tự cho y. Điểm hữu hạn từ 0 đến 1. Trả 0–100 dòng thật, không thêm dòng đệm. |
+| Kết quả | Máy chủ bỏ padding, đưa tọa độ về ảnh gốc, không đặt thêm ngưỡng. Mảng trống hợp lệ là `ok` với 0 khung. Thiếu model là `unavailable`. Sai định dạng hoặc lỗi suy luận là `failed`. |
+
+Model YOLO xuất tensor thô hoặc model cần tiền xử lý riêng phải có adapter đúng hợp đồng trước khi dùng. Thay `load_detector` trong [inference.py](../src/ribmapx/app/inference.py) khi cần. Kiểm tra lại bằng ảnh tổng hợp và dữ liệu được phép. Phim mẫu luôn dùng khung minh họa. Muốn thử đường suy luận bình thường, mở chính tệp CC0 bằng **Mở phim**.
+
+## Kết nối PACS qua DICOMweb
+
+Mặc định tắt. Chỉ bật với máy chủ nghiên cứu được phép truy cập, dùng tài khoản giới hạn quyền đọc. Máy chủ RibMap-X nhận cấu hình khi khởi động. Ví dụ cho Orthanc trên cùng máy có [plugin DICOMweb](https://orthanc.uclouvain.be/book/plugins/dicomweb.html).
+
+```powershell
+$env:RIBMAPX_DICOMWEB_URL = "http://127.0.0.1:8042/dicom-web"
+.\.venv\Scripts\python.exe scripts/viewer.py
+```
+
+Với máy chủ khác, dùng HTTPS và chứng chỉ tin cậy. Cấp `RIBMAPX_DICOMWEB_TOKEN` cho Bearer hoặc cặp `RIBMAPX_DICOMWEB_USER` và `RIBMAPX_DICOMWEB_PASSWORD` cho Basic từ hệ thống quản lý bí mật. Không chép khóa vào mã nguồn hoặc trình duyệt. Không dùng chung hai cách. Tắt bằng cách bỏ các biến này rồi khởi động lại.
+
+Trong **Mở phim** hoặc **Mở phim trước**, nhập Accession Number đầy đủ (1–16 ký tự chữ Latin, số, dấu chấm, gạch dưới hoặc gạch nối) hoặc Study Instance UID. Với UID ngắn hoặc mã ca trùng nhau, dùng tiền tố `uid:` trước UID. Phải có đúng một study khớp. Chọn đúng series và ảnh DX hoặc CR cần xem. Tìm lại nếu lựa chọn hết hạn sau 5 phút. Chưa hỗ trợ danh sách toàn viện, DIMSE, STOW-RS hay lưu ngược vào PACS.
+
+Tìm kiếm sử dụng [QIDO-RS](https://dicom.nema.org/medical/dicom/current/output/chtml/part18/sect_10.6.html) và tải một instance bằng [WADO-RS](https://dicom.nema.org/medical/dicom/current/output/chtml/part18/sect_10.4.html). Chỉ máy chủ đã cấu hình nhận mã truy vấn và UID. Trình duyệt nhận danh sách rút gọn và mã lựa chọn tạm. Không tự động dò máy chủ. Kết nối đã thử với PACS mô phỏng cục bộ.
+
+## Dữ liệu và phạm vi triển khai
+
+Máy chủ chỉ lắng nghe trên loopback, xử lý một phim tại một thời điểm, không lưu tệp tải lên và không gửi ảnh sang dịch vụ ngoài. JSON, mask và ảnh tải xuống vẫn cần được bảo vệ. Ký tự nhận dạng có thể nằm trực tiếp trong pixel như mô tả ở [DICOM PS3.15, mục E.3.1](https://dicom.nema.org/Medical/dicom/current/output/chtml/part15/sect_E.3.html). Không dùng ứng dụng để khử định danh. Không chia sẻ cổng bằng tunnel hoặc reverse proxy.
+
+Bản này dành cho một người trên máy cục bộ. Chưa có xác thực người dùng của viewer, phân quyền, lưu bệnh án, nhật ký kiểm toán hay thẩm định lâm sàng. Không mở 49 ảnh holdout trong ứng dụng. Xem [bàn giao kỹ thuật](pipeline_handoff.md) để tái lập kiểm thử.

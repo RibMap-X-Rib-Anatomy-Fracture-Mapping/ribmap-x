@@ -17,7 +17,10 @@
 /logs/
 /tmp/
 /cache/
+/.cache/
 /hf_cache/
+/s1_task2_handoff/
+/drr_pa_v1/
 
 # Medical images, annotations, and data exports anywhere in the repository
 *.dcm
@@ -40,6 +43,8 @@
 *.pkl
 *.pickle
 *.rle
+drr_manifest.json
+ribseg_ct_manifest.json
 
 # Raster images are blocked by default: could be medical images or embedded labels.
 # Whitelist specific, reviewed non-patient assets later if truly needed.

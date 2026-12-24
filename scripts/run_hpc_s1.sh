@@ -272,7 +272,9 @@ if [[ "${STAGE}" == "all" || "${STAGE}" == "pretrain" ]]; then
         for cand in \
             "${PARENT_DIR}/data/drr_pa_v1" \
             "${PROJECT_DIR}/data/processed/drr_pa_v1" \
-            "${PROJECT_DIR}/data/drr_pa_v1"; do
+            "${PROJECT_DIR}/data/drr_pa_v1" \
+            "${PARENT_DIR}/data/s1_task2_handoff/data/processed/drr_pa_v1" \
+            "${PROJECT_DIR}/data/s1_task2_handoff/data/processed/drr_pa_v1"; do
             if [ -f "${cand}/drr_manifest.json" ]; then
                 DRR_ROOT_VAL="${cand}"
                 break
@@ -286,7 +288,9 @@ if [[ "${STAGE}" == "all" || "${STAGE}" == "pretrain" ]]; then
             for cand in \
                 "${PARENT_DIR}/data/drr_pa_v1.tar.gz" \
                 "${PROJECT_DIR}/data/drr_pa_v1.tar.gz" \
-                "${PROJECT_DIR}/data/processed/drr_pa_v1.tar.gz"; do
+                "${PROJECT_DIR}/data/processed/drr_pa_v1.tar.gz" \
+                "${PARENT_DIR}/data/s1_task2_handoff/drr_pa_v1.tar.gz" \
+                "${PROJECT_DIR}/data/s1_task2_handoff/drr_pa_v1.tar.gz"; do
                 if [ -f "${cand}" ]; then
                     ARCHIVE_FOUND="${cand}"
                     break

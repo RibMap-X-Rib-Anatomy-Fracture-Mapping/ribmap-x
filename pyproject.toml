@@ -18,7 +18,15 @@ dependencies = [
     "pydicom>=3.0.2,<4",
     "nibabel>=5.2",
     "segmentation-models-pytorch>=0.3.3",
+    "safetensors>=0.5,<1",
 ]
+
+[project.optional-dependencies]
+viewer = ["starlette>=0.49,<2", "uvicorn>=0.35,<1"]
+detector = ["onnxruntime>=1.20,<2"]
+
+[tool.setuptools.package-data]
+"ribmapx.app" = ["static/*"]
 
 [tool.pyright]
 include = ["src", "scripts", "tests"]

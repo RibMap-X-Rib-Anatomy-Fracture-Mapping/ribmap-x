@@ -1,8 +1,10 @@
 """FRAC-03 intake. All files here are made in temporary directories."""
 
 import sys
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import numpy as np
 import pytest
@@ -14,9 +16,10 @@ from pydicom.uid import (
     generate_uid,
 )
 
-from ribmapx.detection import physionet
+from ribmapx.detection import kaggle_source, real_staging
 from ribmapx.detection import release as r
 from ribmapx.detection.data import FractureDataset
+from ribmapx.detection.kaggle_source import COMPETITION, _fetch
 from ribmapx.detection.pipeline import run_pipeline
 from ribmapx.detection.trainer import save_json
 from scripts.finalize_fracture_release import finalize
@@ -222,9 +225,23 @@ def test_reject_extra_image_or_wrong_roster(real: dict, tmp_path: Path) -> None:
         load(tmp_path, real)
 
 
-@pytest.mark.parametrize("corrupt", [False, True])
-def test_stage_physionet_verifies_and_cleans(
-    real: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, corrupt: bool
+@pytest.mark.parametrize(
+    ("source", "corrupt", "prepare"),
+    [
+        ("physionet", False, False),
+        ("physionet", True, False),
+        ("kaggle", False, False),
+        ("kaggle", True, False),
+        ("kaggle", False, True),
+    ],
+)
+def test_staging_verifies_and_cleans(
+    real: dict,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    corrupt: bool,
+    prepare: bool,
 ) -> None:
     split_path = tmp_path / "split.json"
     labels_path = tmp_path / "labels.json"
@@ -240,6 +257,8 @@ def test_stage_physionet_verifies_and_cleans(
     for key, row in real["images"].items():
         if row["image_status"] != "withheld":
             row["image_relpath"] = f"train/{key}.dicom"
+            if prepare:
+                row["image_sha256"] = None
     save_json(split_path, split)
     save_json(labels_path, labels)
     release = tmp_path / "release.json"
@@ -248,7 +267,7 @@ def test_stage_physionet_verifies_and_cleans(
     monkeypatch.setattr(r, "SPLIT_FILE", r.file_sha(split_path))
     monkeypatch.setattr(r, "LABELS_FILE", r.file_sha(labels_path))
     monkeypatch.setattr(
-        physionet,
+        real_staging,
         "approval",
         lambda _: {"real": {"reviewed_release_sha256": r.file_sha(release)}},
     )
@@ -258,14 +277,9 @@ def test_stage_physionet_verifies_and_cleans(
     monkeypatch.setenv("SLURM_TMPDIR", str(scratch))
     calls = []
 
-    def fake_download(slug: str, **options: object) -> None:
-        assert slug == "vindr-cxr" and options["version"] == "1.0.0"
-        assert options["source"] == "physionet"
-        assert options["base_url"] == "https://physionet.org"
-        assert options["show_progress"] is False
-        root = Path(options["output_dir"])
+    def fake_transfer(root: Path, files: dict[str, str]) -> None:
         assert root.is_relative_to(scratch)
-        for remote, local in options["files"].items():
+        for remote, local in files.items():
             key = Path(remote).stem
             assert remote == f"train/{key}.dicom"
             calls.append(key)
@@ -277,22 +291,116 @@ def test_stage_physionet_verifies_and_cleans(
                 else (tmp_path / f"{key[0]}.dcm").read_bytes()
             )
 
+    def fake_physionet(slug: str, **options) -> None:
+        assert slug == "vindr-cxr" and options["version"] == "1.0.0"
+        assert options["source"] == "physionet"
+        assert options["base_url"] == "https://physionet.org"
+        assert options["show_progress"] is False
+        fake_transfer(Path(options["output_dir"]), options["files"])
+
     monkeypatch.setitem(
-        sys.modules, "physionet", SimpleNamespace(download=fake_download)
+        sys.modules, "physionet", SimpleNamespace(download=fake_physionet)
+    )
+    monkeypatch.setattr(real_staging, "download_kaggle", fake_transfer)
+    ctx = (
+        real_staging.stage_review_data(tmp_path, release, source)
+        if prepare
+        else real_staging.stage_training_data("F0", tmp_path, release, source)
     )
     if corrupt:
-        with (
-            pytest.raises(ValueError, match="SHA-256"),
-            physionet.stage_physionet("F0", tmp_path, release),
-        ):
+        with pytest.raises(ValueError, match="SHA-256"), ctx:
             pytest.fail("A corrupt transfer must prevent training")
     else:
-        with physionet.stage_physionet("F0", tmp_path, release) as staged:
-            cohort = r.load_real(tmp_path, release, staged, r.file_sha(release))
-            assert cohort.provenance["counts"]["val"]["images"] == 2
-            assert cohort.provenance["withheld"] == 1
+        with ctx as staged:
+            if prepare:
+                summary = finalize(
+                    tmp_path, release, staged, tmp_path / "reviewed.json"
+                )
+                assert summary["counts"]["val"]["images"] == 2
+            else:
+                cohort = r.load_real(tmp_path, release, staged, r.file_sha(release))
+                assert cohort.provenance["counts"]["val"]["images"] == 2
+                assert cohort.provenance["withheld"] == 1
     assert sorted(calls) == [key * 32 for key in "abcd"]
     assert not list(scratch.iterdir())
+
+
+@pytest.mark.parametrize("archive_member", [None, "train/x.dicom", "../x.dicom"])
+def test_kaggle_one_file_isolated(tmp_path: Path, archive_member: str | None) -> None:
+    def fetch(competition, filename, path, *, quiet, unzip):
+        assert competition == COMPETITION and filename == "train/x.dicom"
+        assert quiet and not unzip
+        d = Path(path) / "train"
+        d.mkdir()
+        if archive_member is None:
+            (d / "x.dicom").write_bytes(b"fixture")
+        else:
+            with ZipFile(d / "x.dicom.zip", "w") as archive:
+                archive.writestr(archive_member, b"fixture")
+
+    api = SimpleNamespace(competition_download_file=fetch)
+    if archive_member == "../x.dicom":
+        with pytest.raises(ValueError, match="single expected DICOM"):
+            _fetch(api, tmp_path, "train/x.dicom", "my/train/x.dcm")
+        assert not (tmp_path / "my/train/x.dcm").exists()
+    else:
+        _fetch(api, tmp_path, "train/x.dicom", "my/train/x.dcm")
+        assert (tmp_path / "my/train/x.dcm").read_bytes() == b"fixture"
+    assert not list(tmp_path.glob("kaggle-*"))
+
+
+def test_kaggle_retries_connect_timeout_and_redacts_url(monkeypatch) -> None:
+    requests = pytest.importorskip("requests")
+    waits = []
+    monkeypatch.setattr(kaggle_source.time, "sleep", waits.append)
+    log = StringIO()
+    request = requests.Request(
+        "GET", "https://storage.googleapis.com/private-study.dicom?signature=secret"
+    ).prepare()
+    calls = []
+
+    def flaky() -> None:
+        calls.append(True)
+        if len(calls) <= 2:
+            raise requests.exceptions.ConnectTimeout(
+                "private DICOM error", request=request
+            )
+
+    kaggle_source._with_retry(flaky, "DICOM download", log)
+    assert len(calls) == 3 and waits == [2, 5]
+    assert "storage.googleapis.com" in log.getvalue()
+    assert "private" not in log.getvalue() and "secret" not in log.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("code", "attempts", "waits"),
+    [(403, 1, []), (429, 4, [20, 20, 20]), (503, 4, [2, 5, 10])],
+)
+def test_kaggle_http_failure_policy(
+    monkeypatch, code: int, attempts: int, waits
+) -> None:
+    requests = pytest.importorskip("requests")
+    sleep = []
+    monkeypatch.setattr(kaggle_source.time, "sleep", sleep.append)
+    response = requests.Response()
+    response.status_code = code
+    response.url = "https://api.kaggle.com/v1/secret"
+    if code == 429:
+        response.headers["Retry-After"] = "20"
+    calls = []
+
+    def fail() -> None:
+        calls.append(True)
+        raise requests.HTTPError("Hidden token", response=response)
+
+    log = StringIO()
+    with pytest.raises(
+        ValueError, match=rf"authentication: HTTP {code}.*api.kaggle.com"
+    ) as error:
+        kaggle_source._with_retry(fail, "authentication", log)
+    assert len(calls) == attempts and sleep == waits
+    assert "secret" not in str(error.value) + log.getvalue()
+    assert "Hidden token" not in str(error.value) + log.getvalue()
 
 
 def test_reviewed_v2_official_split_and_mask(

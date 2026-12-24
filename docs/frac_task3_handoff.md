@@ -29,7 +29,7 @@
 |---|---|
 | [frac03.yaml](../configs/detection/frac03.yaml), [approval.json](../configs/detection/approval.json) | Cấu hình duy nhất và trạng thái phê duyệt tách rời. |
 | [release.py](../src/ribmapx/detection/release.py) | `load_config()`, `approval(condition)`, `review_template(bundle, output)`, `load_real(bundle, release, root, expected)`, `load_drr(release, root, gate)`. |
-| [physionet.py](../src/ribmapx/detection/physionet.py) | `stage_physionet(condition, bundle, release)` tạo thư mục tạm riêng trên node Slurm và tải các DICOM đã duyệt. |
+| [real_staging.py](../src/ribmapx/detection/real_staging.py), [kaggle_source.py](../src/ribmapx/detection/kaggle_source.py) | `stage_training_data` và `stage_review_data` tải từng DICOM thuộc danh sách đã chọn vào scratch riêng trên node Slurm. |
 | [data.py](../src/ribmapx/detection/data.py) | `FractureDataset(samples, split, config)`, `make_loader(dataset, workers=0)`, `prepare`, `restore`, `EpochSampler`. |
 | [model.py](../src/ribmapx/detection/model.py) | `FractureDetector(config, pretrained=True)`, `ReviewedRPN`, `ReviewedRoIHeads`, mask bỏ qua mẫu nền. |
 | [fracture.py](../src/ribmapx/evaluation/fracture.py) | `evaluate_detections(predictions, targets, evaluation)`. Mỗi target có boxes, ignore_boxes và size_px. |
@@ -90,7 +90,13 @@ cd ribmap-x-frac
 git rev-parse HEAD
 ```
 
-**UIT-HPC**. Từ root repo dưới `/datastore`, dùng Python 3.12 và môi trường riêng. Có thể đặt `PYTHON_BIN` tới môi trường có sẵn của trường. Tạo thư mục log trước khi nộp. Đặt cache trên datastore. Lệnh cache chỉ lấy trọng số khởi tạo công khai.
+**UIT-HPC**. Từ checkout dưới `/datastore`, chạy runner bằng Bash trên login node để kiểm tra môi trường và nộp Slurm. Runner dùng `PYTHON_BIN` hoặc `.venv` khi hệ đó đã đủ gói. Nếu thiếu, runner dựng môi trường Python 3.12 riêng ở `../envs/frac03`, cài PyTorch CUDA 12.1 và toàn bộ yêu cầu, tạo thư mục log rồi gọi `sbatch`. Các gói bao gồm pydicom, Kaggle, six và PhysioNet. Nộp bằng `sbatch` trực tiếp vẫn dùng cùng bước kiểm tra môi trường trên compute node. Có thể đặt `FRAC03_BOOTSTRAP_PYTHON` nếu Python 3.12 nằm ngoài PATH.
+
+```bash
+MODE=smoke CONDITION=F1 SEQ=1 bash scripts/run_hpc_fracture.sh
+```
+
+Khi cần thiết lập thủ công, dùng các lệnh dưới đây. Lệnh cache chỉ lấy trọng số khởi tạo công khai.
 
 ```bash
 umask 077
@@ -268,3 +274,39 @@ Sau khi người duyệt ghi `review_ref`, trạng thái và BBox cuối cùng v
 ```
 
 Script xuất release dữ liệu. Việc dùng release để train vẫn do protocol và `approval.json` quyết định. Đã kiểm tra luồng tạo file với DICOM nhân tạo và các lỗi quyết định chưa được duyệt, kích thước sai và hash thay đổi. Kết quả 21 kiểm thử intake và 359 kiểm thử toàn repo trên checkout sạch. Hai cảnh báo NumPy/NiBabel có sẵn. Chưa có release chạy thật từ bước này.
+
+### Job tải trực tiếp từ Kaggle
+
+Runner cài `kaggle==2.2.5` và `six==1.17.0` cùng các gói còn lại qua `requirements_frac03.txt`. Đăng nhập bằng tài khoản đã chấp nhận [điều khoản cuộc thi](https://www.kaggle.com/competitions/vinbigdata-chest-xray-abnormalities-detection/rules). Có thể dùng `python -m kaggle auth login --no-launch-browser` hoặc token đặt riêng trong `~/.kaggle/access_token` với quyền 600. [Tài liệu xác thực Kaggle](https://github.com/Kaggle/kaggle-cli/blob/main/docs/README.md#authentication).
+
+Job `MODE=prepare` đọc các quyết định đã hoàn tất từ `REVIEW_DECISIONS`, tải các phim train/val được giữ và xuất JSON ở `REAL_RELEASE`. Job giữ quyết định của người duyệt, giải mã ảnh, đối chiếu kích thước, tính SHA-256 và chạy bộ kiểm tra đầu vào. File nháp chưa có quyết định không qua bước này.
+
+```bash
+MODE=prepare REAL_SOURCE=kaggle bash scripts/run_hpc_fracture.sh
+```
+
+Sau khi mã băm release được ghi vào phê duyệt, nộp F0 với cùng nguồn ảnh:
+
+```bash
+MODE=train REAL_SOURCE=kaggle CONDITION=F0 SEQ=1 bash scripts/run_hpc_fracture.sh
+```
+
+Theo bố cục `vixray/ribmap-x-frac`, runner tự tìm `../data/fracture/frac01_v1/{split,labels}.json` và `../data/fracture/releases/real_review_decisions.json`; tự đặt đầu ra ở `../data/fracture/releases/real_reviewed.json`. Các biến môi trường cùng tên phần 4 vẫn có thể ghi đè đường dẫn. Runner kiểm tra file đầu vào trước khi cấp GPU.
+
+Đã xác minh runner với hai trường hợp giả lập Slurm, gồm tái sử dụng môi trường đủ gói và tạo môi trường có `ensurepip` khi Python cũ thiếu gói. Checkout sạch đạt 367 kiểm thử, Ruff và kiểm tra cú pháp Bash. Chưa chạy việc cài lại môi trường trên UIT-HPC.
+
+Cả hai job tải mỗi DICOM riêng theo ID từ release hoặc file quyết định, bỏ qua test và ca withheld. DICOM, phản hồi ZIP một ảnh và file tạm nằm trong scratch của node, bên ngoài `/datastore`. Job dọn thư mục này khi thoát bình thường hoặc xử lý SIGTERM. Chỉ release JSON, log và checkpoint dùng thư mục đầu ra trên datastore. Train so SHA từng ảnh với JSON. F1 thêm `DRR_RELEASE` và giữ `DRR_ROOT` trỏ tới S1 hiện có. Compute node cần mạng Kaggle, đủ scratch và thông tin đăng nhập. Chưa chạy tải xác thực trên UIT-HPC; đã kiểm tra SDK 2.2.5 và luồng nhận DICOM/ZIP, từ chối file sai, xuất release và dọn thư mục bằng dữ liệu giả lập. Đã qua 45 kiểm thử detector với Torch 2.5.1+cpu và 365 kiểm thử toàn repo trên checkout sạch. Ruff và cú pháp Bash đạt.
+
+### Quyết định dữ liệu thật đã chuẩn bị
+
+Theo xác nhận duyệt bản nháp của người dùng, tạo `outputs/frac03/real_review_decisions.json` ngoài Git, SHA-256 `c97e21e752d46fbde9b90af6121c0558c13eeee463ed1f3caed62a0ba7924339`. Giữ BBox đại diện từ CSV gốc cho cụm có hỗ trợ đa người đọc, dùng hình bao các BBox thành viên làm vùng ignore đối với cụm chưa đủ đồng thuận trên phim có box dương. Giữ âm tính thuộc nhóm `consensus_no_finding`. Loại các trường hợp còn lại. Bộ quyết định có 24 phim dương và 7.327 phim âm train, 6 phim dương và 1.570 phim âm validation. Có 52 box dương, 28 vùng ignore và 3.517 phim withheld. Kiểm tra roster và quyết định đã qua bằng `reviewed_real_rows`. Chưa có mã băm DICOM. Job `prepare` dùng file quyết định để xác minh ảnh thực tế và xuất `real_reviewed.json`. Chuyển hai file bundle và file quyết định vào vùng hạn chế trên HPC.
+
+### Xử lý lỗi mạng Kaggle ở job 472228
+
+`logs/frac03-472228.err` có SHA-256 `33220c2aa11160ae0511b58fe5e0e31c6c555caf192e951e79d0847fa5bc295f`. Job sử dụng Python đã dựng trong `envs/frac03` và lọc được 8.927 phim. Log báo `ConnectTimeout` trước dòng tiến độ tải ảnh đầu tiên. Bản log cũ thiếu thông tin để xác định hết thời gian ở xác thực hay máy chủ lưu file.
+
+Runner mới ghi riêng bước xác thực và tải DICOM đầu tiên. Sau ảnh đầu, mỗi lượt có tối đa 2 luồng tải. Mỗi thao tác thử tối đa 4 lần khi gặp lỗi mạng tạm thời hoặc HTTP 408, 429, 500, 502, 503, 504, có khoảng chờ tăng dần và tôn trọng `Retry-After` đến 60 giây. Lỗi 401/403 và lỗi TLS kết thúc với chẩn đoán riêng. Log chỉ hiện giai đoạn, số lượt, loại lỗi và hostname, giữ kín ID ảnh và URL có chữ ký. DICOM vẫn dùng scratch node.
+
+Nộp lại bằng `MODE=prepare REAL_SOURCE=kaggle bash scripts/run_hpc_fracture.sh`. Nếu cả bốn lượt báo lỗi mạng cùng hostname, kiểm tra egress từ compute node với quản trị UIT-HPC. Node cần truy cập cả Kaggle API và hostname trả file. Chỉ dùng proxy được trường cấp nếu cần. Nếu cấu hình node không cho kết nối Kaggle, có thể chuyển sang PhysioNet với tài khoản và kết nối phù hợp. Release phải được tạo bằng chính nguồn sẽ dùng lúc train để hash ảnh khớp.
+
+Đã chạy 33 kiểm thử intake và runner trong môi trường có Requests 2.34.2. Các ca giả lập xác nhận timeout phục hồi, 403 dừng ngay, 429 tôn trọng thời gian do máy chủ yêu cầu và 503 dừng đúng số lượt. Các log kiểm thử không chứa đường dẫn ảnh hoặc token. Checkout sạch chạy toàn suite đạt 367 kiểm thử, bỏ qua 4 ca mạng giả lập vì môi trường chung thiếu Requests. Ruff và cú pháp Bash đạt. Chưa chạy lại job với mạng của compute node.
