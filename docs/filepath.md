@@ -257,7 +257,7 @@ holdout result is claimed.** See the handoff before running production.
 | [docs/viewer_handoff.md](viewer_handoff.md) | Release hashes, data boundaries, verification and next steps. |
 | [docs/app_task2_handoff.md](app_task2_handoff.md) | APP-02 viewer API expectations, local checks and APP-01 integration boundary. |
 | `src/ribmapx/app/static/layers.js`, `findings.js` | Per-film independent layer filters; FRAC-04 association and detector display, including abstention. |
-| `tests/browser/check_associations.py` | Synthetic PNG/JPEG, FRAC-04 matcher, overlapping channels, review, exports and invalid responses in Chrome. |
+| `tests/browser/check_associations.py` | Synthetic PNG/JPEG, FRAC-04 matcher, both API representations, empty channels, partial failures, overlap, review, draft and export in Chrome. |
 | `scripts/viewer.py` | CLI for localhost with optional `--fetch-sample`, `--release`, `--no-seg`, `--device`, `--detector` and `--port`. |
 | `src/ribmapx/preprocessing/vindr.py` | Shared `dicom_pixels`, `prepare_grayscale` and `image_tensor`. The existing training API is unchanged. |
 | `src/ribmapx/app/imaging.py`, `display.py` | `decode`, `Film`, `sample_bytes`, `png`, `preview`, `presentation`, `dicom_display` and `spacing` for bounded decoding, pinned example, modality and VOI tables and calibration metadata. |
@@ -268,7 +268,7 @@ holdout result is claimed.** See the handoff before running production.
 | `src/ribmapx/app/static/annotations.js`, `measurement.js` | `BoxHistory` keeps one history for geometry, lines, calibration and review decisions. `handleAt`, `adjustBox`, `distance`, `calibrated` and `paintLines` operate in original coordinates. |
 | `src/ribmapx/app/static/windowing.js`, `tone.js`, `comparison.js` | VOI functions, per-film display controls and linked or independent viewports. |
 | `src/ribmapx/app/static/library.js`, `reports.js`, `workbench.css` | Local and PACS selection, draft and per-region notes, JSON summary and print layout, desktop panel styling. |
-| `tests/test_viewer.py`, `tests/browser/check_viewer.py`, `tests/browser/check_workbench.py` | Offline service and geometry cases, real S1 Chrome check with CC0, and a separate synthetic desktop check with temporary loopback PACS, detector stub, calibrated measurements and PDF rendering. |
+| `tests/test_viewer.py`, `tests/browser/check_viewer.py`, `tests/browser/check_workbench.py` | Offline service and geometry cases, S0 or S1 Chrome check with CC0 (`--timeout` in ms), and a separate synthetic desktop check with temporary loopback PACS, detector stub, calibrated measurements and PDF rendering. |
 | `pyproject.toml`, `uv.lock`, `.github/workflows/ci.yml` | Viewer and detector extras, packaged static files and CI test dependencies. |
 
 The two local `outputs/hf_release/` directories, the public sample under

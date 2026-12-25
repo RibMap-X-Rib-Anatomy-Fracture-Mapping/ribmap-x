@@ -31,6 +31,8 @@ Tùy chọn `--fetch-sample` tải một lần [ảnh PA của Stillwaterising, 
 
 **Thông tin nhanh.** Góc trái phim ghi model đã chạy thành công, thiết bị và thời gian suy luận, ví dụ `S0 · CPU · 840 ms`. Đây là tổng thời gian gọi model, không tính tải tệp và xuất ảnh. Phim mẫu giữ thời gian của lần xử lý đầu tiên. `F1` là F1-PROJECTED; `ONNX` chỉ adapter cũ. Khung AI màu cam, tự khoanh màu xanh ngọc, minh họa màu tím. Bộ đếm cạnh **Vùng nghi gãy** tính cả xác nhận và bác bỏ, không tính khung tự khoanh.
 
+Khung **Chưa xác định** không có điểm liên kết. Điểm trên màn hình và bản nháp dùng hai chữ số thập phân; JSON giữ độ chính xác gốc. Khi một mô hình không chạy được, vẫn có thể xem kết quả hợp lệ của mô hình còn lại. Khi tệp hoặc dữ liệu lớp phủ không hợp lệ, ứng dụng giữ phim trước và báo lỗi.
+
 ### Chọn lớp xương
 
 Mở **Chọn lớp xương** để bật/tắt từng số, bấm R hoặc L để đổi cả bên, **Tất cả** để đổi cả hai. Viền đứt là đang bật một phần; nút mờ là kênh trống. Công tắc cạnh tiêu đề tạm ẩn cả lớp mà vẫn nhớ bộ lọc. Chọn số trên sơ đồ để hiện lại xương đó. Phim mới bắt đầu với tất cả kênh có dữ liệu. Việc ẩn một xương không đổi liên kết hoặc quyết định duyệt.

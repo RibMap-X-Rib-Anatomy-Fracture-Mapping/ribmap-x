@@ -281,12 +281,19 @@ def check_touch(page: Page, port: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument(
+        "--timeout", type=int, help="Action and assertion timeout in milliseconds"
+    )
     args = parser.parse_args()
+    if args.timeout is not None:
+        if args.timeout <= 0:
+            parser.error("--timeout must be positive")
+        expect.set_options(timeout=args.timeout)
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome", headless=True)
         try:
             page = browser.new_page()
-            page.set_default_timeout(8000)
+            page.set_default_timeout(args.timeout or 8000)
             check(page, args.port)
             touch = browser.new_page(
                 has_touch=True,
@@ -294,7 +301,7 @@ def main() -> None:
                 reduced_motion="reduce",
                 viewport={"width": 390, "height": 844},
             )
-            touch.set_default_timeout(8000)
+            touch.set_default_timeout(args.timeout or 8000)
             check_touch(touch, args.port)
         finally:
             browser.close()

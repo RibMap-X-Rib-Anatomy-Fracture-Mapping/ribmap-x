@@ -173,6 +173,9 @@ def check(page: Page, root: str) -> None:
         IMAGE_PATH + "/" + INSTANCE,
     ]
     expect(loc(".hit")).to_have_count(2)
+    loc("#source").click()
+    expect(loc("#technical")).to_contain_text("ONNX · synthetic")
+    press("Escape")
     expect(loc("#window-info")).to_have_text("W 4096 L 2048")
     # Resize without covering the toolbar. Enter restores the original width.
     divider = loc("#resize-panel")

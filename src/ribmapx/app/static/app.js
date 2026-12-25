@@ -11,6 +11,7 @@ import {
   ribAt,
   thumbnail,
   frameColor,
+  badge,
 } from './film.js'
 import { makeTour } from './motion.js'
 import { BoxHistory, handleAt, adjustBox } from './annotations.js'
@@ -191,19 +192,19 @@ $('source').onclick = $('detail').onclick = () => {
     : 'Chỉ mở phim ngực thẳng đã được phép sử dụng. Phiên làm việc sẽ kết thúc khi đóng trang.'
   const list = $('technical')
   list.replaceChildren()
-  const seg = status?.segmentation
+  const { seg, segmenter, detector, digest, devices } = modelInfo(study?.data)
   const info = [
     ['PACS', status?.pacs ? 'DICOMweb · Chỉ đọc' : 'Chưa cấu hình'],
-    ['Phân đoạn', seg?.run || 'Chưa kết nối'],
+    ['Phân đoạn', seg?.run || segmenter || 'Chưa kết nối'],
     [
       'Phát hiện gãy',
-      study?.data.detection_model || status?.detector?.slice(0, 10) || 'Chưa kết nối',
+      detector ? [detector, digest?.slice(0, 10)].filter(Boolean).join(' · ') : 'Chưa kết nối',
     ],
-    ['Xử lý', 'Cục bộ · ' + (status?.device?.toUpperCase() || '—')],
+    ['Xử lý', 'Cục bộ · ' + (devices.join(' · ') || '—')],
   ]
   if (study)
     info.unshift(['Định dạng', study.data.format + ' · ' + (study.data.view || 'Chưa rõ tư thế')])
-  if (seg) info.push(['SHA-256 · ' + seg.name, seg.sha256.slice(0, 12) + '…'])
+  if (seg?.sha256) info.push(['SHA-256 · ' + segmenter, seg.sha256.slice(0, 12) + '…'])
   for (const [key, value] of info) {
     const dt = document.createElement('dt'),
       dd = document.createElement('dd')
@@ -214,23 +215,32 @@ $('source').onclick = $('detail').onclick = () => {
   dialog('about', 'Thông tin phiên đọc')
 }
 
-function inferenceInfo(d) {
-  const parts = []
-  const devices = new Set()
+function modelInfo(d = {}) {
+  const segmenter = d.segmentation_model || d.segmenter?.name || status?.segmentation?.name
+  const meta = d.segmenter ?? status?.segmentation
+  const seg = meta?.name === segmenter ? meta : null
+  const detector = d.detection_model || (status?.detector ? 'ONNX' : null)
+  const digest = d.detector_sha256 || (detector === 'ONNX' ? status?.detector : null)
   const device = d.device || status?.device
-  if (d.segmentation === 'ok') {
-    const name = d.segmentation_model || d.segmenter?.name || status?.segmentation?.name
-    if (name) parts.push(name.replace(/^SEG-/, ''))
-    devices.add(device)
+  const devices = new Set()
+  function addDevice(value) {
+    if (!value) return
+    const name = String(value).toUpperCase()
+    devices.add(name.startsWith('CUDA') ? 'GPU' : name)
   }
-  if (d.detection === 'ok') {
-    const name = d.detection_model
-    if (name) parts.push(name.replace(/^DET-/, '').replace(/^F1-PROJECTED$/, 'F1'))
-    devices.add(d.detector_device || device)
-  }
-  for (const key of devices) {
-    if (key) parts.push(key.startsWith('cuda') ? 'GPU' : key.toUpperCase())
-  }
+  if (d.segmentation === 'ok' || d.detection !== 'ok') addDevice(device)
+  if (d.detection === 'ok') addDevice(d.detector_device || device)
+  return { seg, segmenter, detector, digest, devices: [...devices] }
+}
+
+function inferenceInfo(d) {
+  if (d.segmentation !== 'ok' && d.detection !== 'ok') return ''
+  const { segmenter, detector, devices } = modelInfo(d)
+  const parts = []
+  if (d.segmentation === 'ok' && segmenter) parts.push(segmenter.replace(/^SEG-/, ''))
+  if (d.detection === 'ok' && detector)
+    parts.push(detector.replace(/^DET-/, '').replace(/^F1-PROJECTED$/, 'F1'))
+  parts.push(...devices)
   if (Number.isFinite(d.inference_ms) && d.inference_ms >= 0) {
     const ms = d.inference_ms
     parts.push(
@@ -281,7 +291,7 @@ function refreshResults() {
   $('show-mask').disabled = $('opacity').disabled = !study.availableCount
   $('show-box').disabled = !boxes.length
   $('add-box').hidden = !!boxes.length
-  $('play').hidden = !d.sample || !study.availableCount
+  $('play').hidden = !d.sample || !study.availableCount || boxes[1]?.source !== 'illustration'
   const available = study.masks.map((m) => m.count > 0)
   if (d.masks.length && available.some((x) => !x)) {
     $('seg-note').textContent = study.availableCount
@@ -303,7 +313,7 @@ function refreshResults() {
       '<span class="thumb"><small></small></span><span><b></b><em></em></span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 16 16 4 M5 4H16V15"/></svg>'
     b.style.setProperty('--frame-color', frameColor[box.source])
     b.querySelector('.thumb').prepend(thumbnail(study, box))
-    b.querySelector('small').textContent = number(i)
+    b.querySelector('small').textContent = badge(box.source, i)
     b.querySelector('b').textContent = label(box.rib)
     b.querySelector('em').textContent = (box.rib ? box.rib + ' · ' : '') + sourceName[box.source]
     if (box.source === 'detector') {
@@ -386,9 +396,9 @@ function sync() {
   $('selection-label').textContent = lineSelected()
     ? reading(study.lines[v.line], study.calibration)
     : box
-      ? ['Vùng ' + number(v.selectedBox), box.rib, sourceName[box.source]]
-          .filter(Boolean)
-          .join(' · ')
+      ? ['Vùng ' + number(v.selectedBox), box.rib || 'Chưa xác định', sourceName[box.source]].join(
+          ' · ',
+        )
       : label(v.selected)
   $('verdict').hidden = !reviewable()
   pressed($('accept'), study.reviews[v.selectedBox]?.decision === 'accepted')
@@ -545,8 +555,12 @@ for (const [id, key] of [
 }
 $('opacity').oninput = (e) => {
   v.opacity = Number(e.target.value)
-  if (!study.visible.size) layers.restore()
-  v.mask = true
+  if (v.opacity && !study.visible.size) layers.restore()
+  v.mask = study.visible.size > 0
+  if (!v.opacity) {
+    clearTimeout(hoverTimer)
+    v.hover = null
+  }
   showLayers()
   sync()
 }
@@ -927,6 +941,7 @@ film.onpointermove = (e) => {
     else {
       const visible =
         v.mask &&
+        v.opacity &&
         !v.peek &&
         (v.mode === 'overlay' || (v.mode === 'compare' && p[0] >= view.w * v.split))
       const rib =
@@ -1229,6 +1244,7 @@ async function load(file, previous = false) {
   try {
     const d = await requestFilm(file, previous)
     const next = await decodeStudy(d, previous)
+    const runInfo = previous ? '' : inferenceInfo(d)
     if (previous) {
       view.stop()
       pair.set(next)
@@ -1250,14 +1266,17 @@ async function load(file, previous = false) {
     $('film-title').textContent = 'X-quang ngực' + (d.view ? ' · ' + d.view : '')
     $('film-info').textContent =
       (d.sample ? '' : d.format + ' · ') + d.width + ' × ' + d.height + ' px'
-    $('inference-info').textContent = inferenceInfo(d)
+    $('inference-info').textContent = runInfo
     $('sides').hidden = !d.sample
     refreshResults()
     sync()
     if (d.sample && (v.mask || v.boxes)) view.reveal()
     document.querySelector('aside').scrollTop = 0
   } catch (e) {
-    const error = e instanceof TypeError ? 'Kiểm tra máy chủ RibMap-X và thử lại.' : e.message
+    const error =
+      e instanceof TypeError || e.name === 'EncodingError'
+        ? 'Dữ liệu phim không đúng định dạng.'
+        : e.message
     notice(error + (study ? ' Vẫn đang hiển thị phim trước đó.' : ''))
   } finally {
     loading(false)

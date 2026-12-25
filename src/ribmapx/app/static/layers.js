@@ -47,7 +47,7 @@ export function maskControls(onChange) {
     $('layer-count').textContent = visible.size + '/20'
     if (visible.size === study.availableCount) study.filtered = all
     else {
-      if (study.filtered === all) study.filtered = canvas(all.width, all.height)
+      if (!study.filtered || study.filtered === all) study.filtered = canvas(all.width, all.height)
       const ctx = study.filtered.getContext('2d')
       ctx.clearRect(0, 0, all.width, all.height)
       masks.forEach((mask, i) => {
@@ -58,6 +58,7 @@ export function maskControls(onChange) {
   return {
     set(next) {
       study = next
+      study.filtered = study.all
       panel.open = false
       study.visible = new Set(ribs.filter((_, i) => study.masks[i]?.count))
       study.availableCount = study.visible.size

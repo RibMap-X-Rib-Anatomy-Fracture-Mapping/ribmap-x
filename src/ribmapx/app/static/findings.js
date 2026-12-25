@@ -2,6 +2,9 @@ import { ribs } from './atlas.js'
 
 export const sourceName = { illustration: 'Minh họa', manual: 'Tự khoanh', detector: 'AI' }
 const reasons = new Map([
+  ['geometry_invalid', 'Hình học không hợp lệ'],
+  ['out_of_bounds', 'Khung ngoài biên ảnh'],
+  ['invalid_detection_score', 'Điểm phát hiện không hợp lệ'],
   ['ambiguous_overlap', 'Nhiều xương chồng lấp'],
   ['ambiguous_margin', 'Điểm các ứng viên quá gần nhau'],
   ['insufficient_overlap', 'Chưa đủ giao với mask'],
@@ -15,7 +18,7 @@ const reasons = new Map([
 const score = (n) => Number.isFinite(n) && n >= 0 && n <= 1
 const format = new Intl.NumberFormat('vi-VN', {
   minimumFractionDigits: 2,
-  maximumFractionDigits: 5,
+  maximumFractionDigits: 2,
 })
 const points = (n) => (score(n) ? format.format(n) : '—')
 
@@ -25,16 +28,33 @@ export function findings(data) {
     throw Error('Kết quả phân tích không khớp với phim.')
   }
   const { width, height, sample, detection, associations, original_shape_hw: shape } = data
-  if (shape && (shape[0] !== height || shape[1] !== width)) invalid()
-  let boxes = data.boxes
-  if (associations != null) {
-    if (sample || detection !== 'ok' || !Array.isArray(associations) || boxes?.length) invalid()
+  if (
+    shape != null &&
+    (!Array.isArray(shape) || shape.length !== 2 || shape[0] !== height || shape[1] !== width)
+  )
+    invalid()
+  if (
+    !['ok', 'illustration', 'unavailable', 'failed'].includes(detection) ||
+    sample !== (detection === 'illustration')
+  )
+    invalid()
+  if (associations != null && !Array.isArray(associations)) invalid()
+  if (data.boxes != null && !Array.isArray(data.boxes)) invalid()
+  // Empty fields can coexist in a fixed schema. A successful detector must
+  // explicitly return a collection, even for a negative result.
+  if (detection === 'ok' && associations == null && data.boxes == null) invalid()
+  let boxes = data.boxes ?? []
+  if (associations?.length) {
+    if (detection !== 'ok' || boxes.length) invalid()
     boxes = associations.map((a) => {
+      if (!a || typeof a !== 'object') invalid()
       if (a.status !== 'assigned' && a.status !== 'undetermined') invalid()
       if (a.status === 'assigned' ? !ribs.includes(a.rib_id) : a.rib_id !== null) invalid()
       if (
         !Array.isArray(a.rib_candidates) ||
-        a.rib_candidates.some((c) => !ribs.includes(c.rib_id) || !score(c.score))
+        a.rib_candidates.some(
+          (c) => !c || typeof c !== 'object' || !ribs.includes(c.rib_id) || !score(c.score),
+        )
       )
         invalid()
       const candidate = a.rib_candidates.find((c) => c.rib_id === a.rib_id)
@@ -50,11 +70,9 @@ export function findings(data) {
       }
     })
   }
-  if (!Array.isArray(boxes) || !['ok', 'illustration', 'unavailable', 'failed'].includes(detection))
-    invalid()
-  if (sample !== (detection === 'illustration') || (boxes.length && !sample && detection !== 'ok'))
-    invalid()
+  if (boxes.length && !sample && detection !== 'ok') invalid()
   for (const box of boxes) {
+    if (!box || typeof box !== 'object') invalid()
     if (!Array.isArray(box.xyxy) || box.xyxy.length !== 4 || !box.xyxy.every(Number.isFinite))
       invalid()
     const [x, y, r, b] = box.xyxy
@@ -62,7 +80,8 @@ export function findings(data) {
       !(0 <= x && x < r && r <= width && 0 <= y && y < b && b <= height) ||
       (box.rib != null && !ribs.includes(box.rib)) ||
       (sample ? box.source !== 'illustration' : box.source !== 'detector' || !score(box.score)) ||
-      (box.association_score != null && !score(box.association_score)) ||
+      (box.association_score != null && (!box.rib || !score(box.association_score))) ||
+      (box.reason != null && typeof box.reason !== 'string') ||
       (box.association_status != null &&
         box.association_status !== (box.rib ? 'assigned' : 'undetermined'))
     )

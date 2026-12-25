@@ -59,30 +59,50 @@ async function maskLayer(data) {
 }
 
 export async function decodeStudy(data, reference = false) {
-  if (reference)
-    Object.assign(data, { masks: [], labels: ribs, boxes: [], geometry: { resized_shape: [1, 1] } })
+  if (reference) Object.assign(data, { masks: [], labels: ribs, boxes: [] })
   else data.boxes = findings(data)
+  const mismatch = 'Dữ liệu phim và lớp phủ không khớp.'
+  const segmented = !reference && data.segmentation === 'ok'
+  if (!segmented) {
+    if (!reference && !['failed', 'unavailable'].includes(data.segmentation)) throw Error(mismatch)
+    data.masks ??= []
+    if (data.labels == null || (Array.isArray(data.labels) && !data.labels.length))
+      data.labels = ribs
+    data.restore = null
+  }
+  if (
+    !Array.isArray(data.masks) ||
+    data.masks.length !== (segmented ? ribs.length : 0) ||
+    !Array.isArray(data.labels) ||
+    data.labels.length !== ribs.length ||
+    data.labels.some((name, i) => name !== ribs[i])
+  )
+    throw Error(mismatch)
+  const grid = segmented ? data.geometry?.resized_shape : [1, 1]
+  if (!Array.isArray(grid) || grid.length !== 2 || !grid.every((n) => Number.isInteger(n) && n > 0))
+    throw Error(mismatch)
+  const [h, w] = grid
+  const validAxis = (axis, length, bound) =>
+    Array.isArray(axis) &&
+    axis.length === length &&
+    axis.every((n) => Number.isInteger(n) && n >= 0 && n < bound)
+  if (
+    segmented &&
+    (!validAxis(data.restore?.x, data.width, w) || !validAxis(data.restore?.y, data.height, h))
+  )
+    throw Error(mismatch)
   const spacing = data.display?.spacing
   const tone = data.display ? windowedImage(data) : null
   const [image, masks] = await Promise.all([
     tone?.canvas ?? loadPng(data.image),
     Promise.all(data.masks.map(maskLayer)),
   ])
-  const [h, w] = data.geometry.resized_shape
-  const validAxis = (axis, length, bound) =>
-    axis?.length === length && axis.every((n) => Number.isInteger(n) && n >= 0 && n < bound)
   if (
     image.width !== data.width ||
     image.height !== data.height ||
-    data.labels.join() !== ribs.join() ||
-    (!reference && !['ok', 'failed', 'unavailable'].includes(data.segmentation)) ||
-    masks.length !== (data.segmentation === 'ok' ? ribs.length : 0) ||
-    (masks.length &&
-      (masks.some((m) => m.layer.width !== w || m.layer.height !== h) ||
-        !validAxis(data.restore?.x, data.width, w) ||
-        !validAxis(data.restore?.y, data.height, h)))
+    masks.some((m) => m.layer.width !== w || m.layer.height !== h)
   )
-    throw Error('Dữ liệu phim và lớp phủ không khớp.')
+    throw Error(mismatch)
   const all = canvas(w, h)
   for (const m of masks) all.getContext('2d').drawImage(m.layer, 0, 0)
   delete data.display
@@ -121,7 +141,9 @@ export function thumbnail(study, box) {
 }
 
 const prefix = { detector: 'AI', manual: 'T', illustration: 'M' }
-function frame(ctx, [x, y, r, b], s, source, index, bright) {
+export const badge = (source, index) => prefix[source] + number(index)
+
+function frame(ctx, [x, y, r, b], s, source, index, bright, imageWidth) {
   const w = (r - x) * s,
     h = (b - y) * s
   ctx.save()
@@ -134,12 +156,13 @@ function frame(ctx, [x, y, r, b], s, source, index, bright) {
   ctx.shadowBlur = 0
   ctx.fillStyle = frameColor[source]
   if (index != null) {
-    const label = prefix[source] + number(index)
+    const label = badge(source, index)
     const ty = y * s < 23 ? 0 : -21
     ctx.font = '800 12px Manrope, sans-serif'
     const width = Math.ceil(ctx.measureText(label).width) + 10
     const { a, e } = ctx.getTransform()
-    const tx = e + width * a > ctx.canvas.width ? w - width : 0
+    const right = Math.min((imageWidth - x) * s, (ctx.canvas.width - e) / a)
+    const tx = Math.max(-x * s, Math.min(0, right - width))
     ctx.fillRect(tx, ty, width, 21)
     ctx.fillStyle = '#171616'
     ctx.textAlign = 'center'
@@ -232,18 +255,18 @@ export function paint(ctx, study, v, transform, kind = 'screen') {
       if (rejected && (exporting || active !== i)) return
       ctx.globalAlpha = active != null && active !== i ? 0.52 : 1
       if (rejected) ctx.setLineDash([5, 4])
-      frame(ctx, box.xyxy, s / factor, box.source, i, active === i)
+      frame(ctx, box.xyxy, s / factor, box.source, i, active === i, data.width)
       if (rejected) ctx.setLineDash([])
     })
     if (editing) {
       ctx.globalAlpha = 1
       const rect = v.draft ?? data.boxes[v.selectedBox].xyxy
-      frame(ctx, rect, s, 'manual', v.selectedBox, true)
+      frame(ctx, rect, s, 'manual', v.selectedBox, true, data.width)
       handles(ctx, rect, s)
     }
   }
   ctx.globalAlpha = 1
-  if (!exporting && v.draw && v.draft) frame(ctx, v.draft, s, 'manual', null, true)
+  if (!exporting && v.draw && v.draft) frame(ctx, v.draft, s, 'manual', null, true, data.width)
   if (photo && !v.touring) paintLines(ctx, study, v, s / factor, exporting)
   ctx.restore()
 }

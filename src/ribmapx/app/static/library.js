@@ -1,22 +1,39 @@
 import { $, number } from './film.js'
 
+async function requestJson(path, options) {
+  const res = await fetch(path, options).catch(() => {
+    throw Error('Kiểm tra kết nối đến máy chủ RibMap-X và thử lại.')
+  })
+  const data = await res.json().catch(() => {
+    throw Error(
+      res.ok ? 'Phản hồi từ máy chủ không đúng định dạng.' : `Máy chủ trả lỗi HTTP ${res.status}.`,
+    )
+  })
+  if (!res.ok)
+    throw Error(
+      typeof data?.error === 'string' ? data.error : `Máy chủ trả lỗi HTTP ${res.status}.`,
+    )
+  if (!data || typeof data !== 'object' || Array.isArray(data))
+    throw Error('Phản hồi từ máy chủ không đúng định dạng.')
+  return data
+}
+
 export async function requestFilm(file, reference) {
   const task = reference ? 'reference' : 'analyze'
   if (file?.size > 32 * 1024 * 1024) throw Error('Chọn tệp tối đa 32 MB.')
   const path = file?.handle ? '/api/pacs/' + task : file ? '/api/' + task : '/api/sample'
-  const res = await fetch(
+  return requestJson(
     path,
     file
       ? {
           method: 'POST',
-          headers: { 'Content-Type': file.handle ? 'application/json' : 'application/octet-stream' },
+          headers: {
+            'Content-Type': file.handle ? 'application/json' : 'application/octet-stream',
+          },
           body: file.handle ? JSON.stringify({ handle: file.handle }) : file,
         }
       : {},
   )
-  const data = await res.json()
-  if (!res.ok) throw Error(data.error || 'Không mở được phim.')
-  return data
 }
 
 export function library(dialog, choose) {
@@ -54,14 +71,13 @@ export function library(dialog, choose) {
       $('matches').replaceChildren()
       $('pacs-state').textContent = 'Đang tìm trên PACS…'
       try {
-        const res = await fetch('/api/pacs/search', {
+        const data = await requestJson('/api/pacs/search', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ query: $('pacs-query').value.trim() }),
         })
-        const data = await res.json()
         if (rev !== generation) return
-        if (!res.ok) throw Error(data.error)
+        if (!Array.isArray(data.results)) throw Error('Danh sách phim không đúng định dạng.')
         $('pacs-state').textContent = data.results.length
           ? 'Chọn ảnh ngực thẳng PA hoặc AP.'
           : 'Không tìm thấy ảnh DX hoặc CR phù hợp.'
@@ -83,9 +99,7 @@ export function library(dialog, choose) {
           $('matches').append(b)
         })
       } catch (error) {
-        if (rev === generation)
-          $('pacs-state').textContent =
-            error instanceof TypeError ? 'Kiểm tra máy chủ cục bộ.' : error.message
+        if (rev === generation) $('pacs-state').textContent = error.message
       } finally {
         if (rev === generation) $('pacs-search').disabled = false
       }
