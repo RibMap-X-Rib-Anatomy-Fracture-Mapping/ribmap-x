@@ -13,6 +13,7 @@ pixel grid** before anatomical association and fail-closed abstention.
 from __future__ import annotations
 
 import argparse
+import gc
 import io
 import json
 from collections.abc import Mapping
@@ -40,6 +41,7 @@ from ribmapx.pipeline.registry import (
     DEFAULT_LOCKED_VAL_CONFIG,
     REPO_ROOT,
     ModelArtifact,
+    _resolve_default_config_path,
     expected_weight_sha256,
     load_yaml_or_json,
     resolve_device,
@@ -92,7 +94,10 @@ def load_frac04_config(
     path: str | Path = DEFAULT_FRAC04_CONFIG,
 ) -> dict[str, Any]:
     """Load and validate locked FRAC-04 configuration."""
-    cfg = load_yaml_or_json(path)
+    target = _resolve_default_config_path(
+        path, DEFAULT_FRAC04_CONFIG, "configs/association/frac04.yaml"
+    )
+    cfg = load_yaml_or_json(target)
     if tuple(cfg["labels"]["order"]) != RIB_LABELS:
         raise ValueError("FRAC-04 requires canonical label order R1..R10, L1..L10")
     MatcherConfig.from_mapping(cfg["association"])
@@ -217,7 +222,23 @@ def _sync_if_cuda(device: torch.device) -> None:
         torch.cuda.synchronize(device)
 
 
+def _classify_runtime_error(exc: BaseException) -> str:
+    """Map runtime exceptions to sanitized, patient-free error codes."""
+    if isinstance(exc, torch.cuda.OutOfMemoryError):
+        return "cuda_oom"
+    if isinstance(exc, MemoryError):
+        return "out_of_memory"
+    if isinstance(exc, RuntimeError):
+        msg = str(exc).lower()
+        if "cuda" in msg and "out of memory" in msg:
+            return "cuda_oom"
+        if "cuda" in msg or "cudnn" in msg or "cublas" in msg or "device-side" in msg:
+            return "gpu_error"
+    return "inference_error"
+
+
 def _clear_cuda_cache_on_error(device: torch.device) -> None:
+    gc.collect()
     if device.type == "cuda" and torch.cuda.is_available():
         with torch.cuda.device(device):
             torch.cuda.empty_cache()
@@ -495,6 +516,8 @@ class RibMapXPipeline:
 
         seg_status = "unavailable"
         det_status = "unavailable"
+        seg_error_code: str | None = None
+        det_error_code: str | None = None
         seg_meta: dict[str, Any] | None = None
         det_meta: dict[str, Any] | None = None
         probs_512: np.ndarray | None = None
@@ -516,9 +539,11 @@ class RibMapXPipeline:
                 if tuple(seg_meta["original_shape"]) != (h, w):
                     raise ValueError("Segmentation original shape diverged")
                 seg_status = "ok"
-            except Exception:
+            except Exception as exc:
                 if not isolate_branch_errors:
                     raise
+                seg_error_code = _classify_runtime_error(exc)
+                _clear_cuda_cache_on_error(self.device)
                 probs_512 = None
                 native_probs = None
                 unpadded_probs = None
@@ -538,9 +563,11 @@ class RibMapXPipeline:
                 if tuple(det_meta["original_shape"]) != (h, w):
                     raise ValueError("Detection original shape diverged")
                 det_status = "ok"
-            except Exception:
+            except Exception as exc:
                 if not isolate_branch_errors:
                     raise
+                det_error_code = _classify_runtime_error(exc)
+                _clear_cuda_cache_on_error(self.det_device)
                 detections = None
                 det_meta = None
                 det_ms = None
@@ -558,7 +585,19 @@ class RibMapXPipeline:
             and seg_meta is not None
             and (return_probs or has_detections)
         ):
-            native_probs = restore_prob_mask_to_original(probs_512, seg_meta)
+            try:
+                native_probs = restore_prob_mask_to_original(probs_512, seg_meta)
+            except Exception as exc:
+                if not isolate_branch_errors:
+                    raise
+                seg_error_code = _classify_runtime_error(exc)
+                gc.collect()
+                probs_512 = None
+                native_probs = None
+                unpadded_probs = None
+                seg_meta = None
+                seg_ms = None
+                seg_status = "failed"
 
         associations: list[dict[str, Any]] = []
         if has_detections and detections is not None:
@@ -593,6 +632,8 @@ class RibMapXPipeline:
             "original_shape_hw": [h, w],
             "segmentation_status": seg_status,
             "detection_status": det_status,
+            "seg_error_code": seg_error_code,
+            "det_error_code": det_error_code,
             "segmentation_model": self.seg_label if seg_status == "ok" else None,
             "detection_model": self.det_label if det_status == "ok" else None,
             "seg_metadata": self.seg_metadata if seg_status == "ok" else None,
@@ -668,6 +709,11 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--image", type=Path, required=True, help="Input DICOM, PNG, or JPEG radiograph"
+    )
+    parser.add_argument(
+        "--image-id",
+        default=None,
+        help="Optional explicit image identifier for provenance (defaults to image filename stem)",
     )
     parser.add_argument(
         "--seg-model",
@@ -769,7 +815,7 @@ def main(argv: list[str] | None = None) -> int:
         verify_det_registry_sha=not (det_path is not None and det_path.is_dir()),
     )
     image_hw = read_radiograph(args.image)
-    payload = engine.run_inference(image_hw, image_id=args.image.stem)
+    payload = engine.run_inference(image_hw, image_id=args.image_id or args.image.stem)
     encoded = json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False)
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)

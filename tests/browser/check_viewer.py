@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+from _browser import launch_browser
 from PIL import Image
 from playwright.sync_api import Page, expect, sync_playwright
 
@@ -290,7 +291,7 @@ def main() -> None:
             parser.error("--timeout must be positive")
         expect.set_options(timeout=args.timeout)
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel="chrome", headless=True)
+        browser = launch_browser(pw)
         try:
             page = browser.new_page()
             page.set_default_timeout(args.timeout or 8000)

@@ -1,9 +1,11 @@
 """Single-workstation service. Uploads are processed in memory, one at a time."""
 
 import asyncio
+import gc
 import json
 from pathlib import Path
 
+import torch
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
@@ -13,6 +15,8 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
+
+from ribmapx import __version__
 
 from .imaging import MAX_UPLOAD, InvalidFilm, decode, presentation, sample_bytes
 from .inference import ROOT, Pipeline
@@ -65,9 +69,22 @@ def create_app(
     example: Response | None = None
     busy = asyncio.Lock()
 
+    async def health(request: Request) -> Response:
+        return JSONResponse(
+            {
+                "status": "ok",
+                "version": __version__,
+                "segmentation_ready": pipeline.model is not None,
+                "detection_ready": pipeline.det_model is not None,
+                "device": pipeline.device,
+                "detector_device": pipeline.detector_device,
+            }
+        )
+
     async def status(request: Request) -> Response:
         return JSONResponse(
             {
+                "version": __version__,
                 "sample": sample is not None,
                 "pacs": archive is not None,
                 "segmentation": pipeline.segmentation,
@@ -90,6 +107,16 @@ def create_app(
             )
         except InvalidFilm as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
+        except (MemoryError, torch.cuda.OutOfMemoryError):
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            return JSONResponse(
+                {
+                    "error": "Không đủ bộ nhớ để xử lý phim. Hãy thử ảnh nhỏ hơn hoặc chuyển sang CPU."
+                },
+                status_code=503,
+            )
         except Exception:  # noqa: BLE001 - patient-free boundary around native codecs
             return JSONResponse(
                 {"error": "Không thể xử lý phim. Kiểm tra cấu hình và thử lại."},
@@ -164,6 +191,7 @@ def create_app(
 
     return Starlette(
         routes=[
+            Route("/api/health", health),
             Route("/api/status", status),
             Route("/api/sample", demo),
             Route("/api/analyze", analyze, methods=["POST"]),

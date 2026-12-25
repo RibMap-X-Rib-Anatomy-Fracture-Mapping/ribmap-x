@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
+from _browser import launch_browser
 from check_viewer import download, drag
 from check_workbench import services
 from PIL import Image
@@ -316,7 +317,7 @@ if __name__ == "__main__":
         services(Path(folder), pipeline) as origin,
         sync_playwright() as pw,
     ):
-        browser = pw.chromium.launch(channel="chrome", headless=True)
+        browser = launch_browser(pw)
         try:
             tab = browser.new_page(
                 viewport={"width": 1440, "height": 900}, reduced_motion="reduce"

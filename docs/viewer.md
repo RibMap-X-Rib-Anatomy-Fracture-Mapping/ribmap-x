@@ -10,6 +10,14 @@ Từ thư mục gốc của repo, chạy trong PowerShell.
 .\.venv\Scripts\python.exe scripts/viewer.py
 ```
 
+Hoặc dùng **bộ khởi chạy tự động v1.0.0** (tự tạo venv tối giản, chọn CUDA/CPU, tải và xác minh SHA-256 checkpoint từ Hugging Face):
+
+```powershell
+.\scripts\run_app.ps1 -Device auto -OpenBrowser
+```
+
+Xem thêm: [Hướng dẫn triển khai & benchmark CPU/GPU](DEPLOYMENT_GUIDE.md) · [Kịch bản trình diễn cho giảng viên](DEMO_RUNBOOK.md) · [Ghi chú phát hành v1.0.0](RELEASE_NOTES.md). Endpoint kiểm tra trạng thái: `GET /api/health`.
+
 Mở [RibMap-X trên máy](http://127.0.0.1:8765/). Nếu máy chủ đã chạy, chỉ cần mở liên kết. Dừng máy chủ do bạn khởi chạy bằng Ctrl+C. Dùng `--port 8766` để mở một phiên riêng.
 
 **Máy mới có uv** có thể cài phụ thuộc và lấy một phim mẫu công khai bằng một lệnh.

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -93,17 +94,37 @@ class ModelArtifact:
 
 
 def resolve_repo_path(path: str | Path) -> Path:
-    """Resolve a path relative to CWD first, then relative to the repository root."""
+    """Resolve a path relative to CWD, ``RIBMAPX_HOME``, then repository root."""
     candidate = Path(path)
     if candidate.is_absolute() or candidate.exists():
         return candidate
+    env_home = os.environ.get("RIBMAPX_HOME")
+    if env_home:
+        home_candidate = Path(env_home) / candidate
+        if home_candidate.exists():
+            return home_candidate
     repo_candidate = REPO_ROOT / candidate
     return repo_candidate if repo_candidate.exists() else candidate
 
 
+def _resolve_default_config_path(
+    path: str | Path, default_path: Path, rel_path: str
+) -> Path:
+    target = resolve_repo_path(path)
+    if not target.exists() and Path(path) == default_path:
+        fallback = resolve_repo_path(rel_path)
+        if fallback.exists():
+            return fallback
+    return target
+
+
 def load_yaml_or_json(path: str | Path) -> dict[str, Any]:
     """Load a YAML or JSON mapping file resolved relative to CWD or repo root."""
-    target = resolve_repo_path(path)
+    target = _resolve_default_config_path(
+        path,
+        DEFAULT_LOCKED_VAL_CONFIG,
+        "configs/association/xraydar_val_locked_v1.json",
+    )
     text = target.read_text(encoding="utf-8")
     data = (
         json.loads(text) if target.suffix.lower() == ".json" else yaml.safe_load(text)
@@ -193,7 +214,11 @@ def load_locked_val_config(
     verify_digest: bool = True,
 ) -> dict[str, Any]:
     """Load the immutable validation-locked FRAC-04 snapshot."""
-    target = resolve_repo_path(path)
+    target = _resolve_default_config_path(
+        path,
+        DEFAULT_LOCKED_VAL_CONFIG,
+        "configs/association/xraydar_val_locked_v1.json",
+    )
     if verify_digest:
         verify_sha256(target, LOCKED_VAL_CONFIG_SHA256)
     data = json.loads(target.read_text(encoding="utf-8"))
@@ -241,7 +266,7 @@ def verify_segmentation_release_files(
         raise ValueError(
             "Expected SEG-S0 or fine-tuned SEG-S1 with seed 42 and the frozen real split"
         )
-    cfg_path = REPO_ROOT / (
+    cfg_path = resolve_repo_path(
         "configs/segmentation/s0.yaml"
         if experiment == "SEG-S0"
         else "configs/segmentation/s1_finetune.yaml"
@@ -350,7 +375,7 @@ def verify_detection_release_files(
     """Validate FRAC-03 detector safetensors + full config contract + SHA256SUMS."""
     spec = json.loads(config_path.read_text(encoding="utf-8"))
     meta = json.loads(experiment_path.read_text(encoding="utf-8"))
-    cfg_path = REPO_ROOT / "configs/detection/frac03.yaml"
+    cfg_path = resolve_repo_path("configs/detection/frac03.yaml")
     locked_det_cfg = load_yaml_or_json(cfg_path)
 
     if (
@@ -493,7 +518,13 @@ def resolve_model_artifact(
     cfg = (
         dict(frac04_config)
         if frac04_config is not None
-        else load_yaml_or_json(frac04_config_path)
+        else load_yaml_or_json(
+            _resolve_default_config_path(
+                frac04_config_path,
+                DEFAULT_FRAC04_CONFIG,
+                "configs/association/frac04.yaml",
+            )
+        )
     )
     section = cfg["models"][task]
 

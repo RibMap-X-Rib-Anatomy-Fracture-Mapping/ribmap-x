@@ -23,6 +23,7 @@ from ribmapx.pipeline.registry import (
     REAL_SPLIT_SHA256,
     compute_sha256,
     load_yaml_or_json,
+    resolve_repo_path,
     verify_segmentation_release_dir,
 )
 from ribmapx.preprocessing.vindr import LABELS, geometry, load_config
@@ -227,9 +228,9 @@ class Pipeline:
         """Create a viewer-only or local-checkpoint pipeline without network fetches."""
         if release is None and detector is None:
             frac04 = load_frac04_config()
-            seg_cfg = load_config(ROOT / "configs/segmentation/s0.yaml")
+            seg_cfg = load_config(resolve_repo_path("configs/segmentation/s0.yaml"))
             det_cfg = load_yaml_or_json(
-                ROOT / frac04["models"]["detection"]["F0"]["config_path"]
+                resolve_repo_path(frac04["models"]["detection"]["F0"]["config_path"])
             )
             engine = RibMapXPipeline(
                 seg_model=None,
