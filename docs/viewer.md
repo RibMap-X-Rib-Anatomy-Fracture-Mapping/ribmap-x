@@ -120,22 +120,25 @@ uv run --locked --extra viewer python scripts/viewer.py --no-seg
 
 Chọn một lệnh. Mặc định chạy CPU. `--device cuda` chỉ áp dụng cho segmentation và cần bản Torch hỗ trợ CUDA. Để xem model đang chạy, bấm **Phim mẫu** hoặc số phim cạnh logo.
 
-### Phát hiện gãy
+### Phát hiện gãy (FRAC-03 / FRAC-04)
 
-Đặt tệp ONNX đã kiểm tra ngoài Git. Chạy lại máy chủ bằng lệnh bên dưới với đường dẫn thật của bạn. Đây là ví dụ tích hợp, repo không kèm detector đã huấn luyện.
+Ứng dụng dùng trực tiếp pipeline `FRAC-04` (`RibMapXPipeline`) kết hợp detector `F1-PROJECTED` (mặc định) hoặc `F0` (Faster R-CNN ResNet-50 FPN v2 ở độ phân giải `2048×2048`), tự động khôi phục tọa độ về ảnh gốc và chạy thuật toán anatomical association + abstention (`undetermined`). Adapter ONNX thử nghiệm cũ (`--extra detector`, `--detector *.onnx`) đã bị gỡ bỏ.
 
 ```sh
-uv run --locked --extra viewer --extra detector python scripts/viewer.py --detector models/checkpoints/fracture.onnx
+# Khởi động đầy đủ với SEG-S1 + F1-PROJECTED từ Hugging Face (cần HF_TOKEN cho SEG-S1 private)
+uv run --locked --extra viewer python scripts/viewer.py --fetch-sample --device auto
+
+# Dùng ngưỡng vận hành khóa trên validation (val_fp_0.5: F1=0.20162, F0=0.40163)
+uv run --locked --extra viewer python scripts/viewer.py --seg-model SEG-S1 --det-model F1-PROJECTED --score-mode val_fp_0.5
+
+# Nạp bản phát hành cục bộ (đã kiểm tra config.json, experiment.json, SHA256SUMS)
+uv run --locked --extra viewer python scripts/viewer.py --release outputs/hf_release/rib-seg-drr-ft --detector outputs/hf_release_frac/rib-frac-det-f1-projected
+
+# Tắt nhánh detector nếu chỉ muốn xem phân đoạn
+uv run --locked --extra viewer python scripts/viewer.py --no-det
 ```
 
-| Thành phần | Hợp đồng của adapter |
-| --- | --- |
-| Đầu vào | Một tensor float32 `[1,1,512,512]` hoặc `[1,3,512,512]`. Ảnh xám clip P1/P99, scale 0–1, resize giữ tỷ lệ, pad đen căn giữa. Nếu cần ba kênh, lặp ảnh xám. Không dùng ImageNet normalization cho nhánh này. |
-| Đầu ra | Một tensor float sau lọc và NMS của detector. Hình dạng `[N,5]`, `[N,6]` hoặc thêm trục batch 1 phía trước. Từng dòng là `x1,y1,x2,y2,score[,class_id]`. Chỉ nhận một lớp gãy với `class_id=0`. |
-| Tọa độ | Pixel trên lưới 512 đã pad, gốc trên trái, `0 ≤ x1 < x2 ≤ 512` và tương tự cho y. Điểm hữu hạn từ 0 đến 1. Trả 0–100 dòng thật, không thêm dòng đệm. |
-| Kết quả | Máy chủ bỏ padding, đưa tọa độ về ảnh gốc, không đặt thêm ngưỡng. Mảng trống hợp lệ là `ok` với 0 khung. Thiếu model là `unavailable`. Sai định dạng hoặc lỗi suy luận là `failed`. |
-
-Model YOLO xuất tensor thô hoặc model cần tiền xử lý riêng phải có adapter đúng hợp đồng trước khi dùng. Thay `load_detector` trong [inference.py](../src/ribmapx/app/inference.py) khi cần. Kiểm tra lại bằng ảnh tổng hợp và dữ liệu được phép. Phim mẫu luôn dùng khung minh họa. Muốn thử đường suy luận bình thường, mở chính tệp CC0 bằng **Mở phim**.
+Mọi tệp checkpoint rời (`.pt`/`.safetensors`) truyền qua `--seg-checkpoint` hoặc `--detector` đều **bắt buộc** đi kèm `--seg-model` / `--det-model` và phải khớp SHA-256 đã ghim trong `configs/association/frac04.yaml`. Phim mẫu luôn dùng khung minh họa; muốn thử đường suy luận bình thường, mở chính tệp CC0 bằng **Mở phim**.
 
 ## Kết nối PACS qua DICOMweb
 

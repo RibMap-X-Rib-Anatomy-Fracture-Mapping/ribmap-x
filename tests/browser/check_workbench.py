@@ -249,7 +249,11 @@ def check(page: Page, root: str) -> None:
     result = json.loads(download(page, "report"))
     assert "display" not in result and "image" not in result and "indices" not in result
     assert [item["decision"] for item in result["reviews"]] == ["accepted", "rejected"]
-    assert result["boxes"] == opened.value.json()["boxes"]
+    api_body = opened.value.json()
+    assert result["associations"] == api_body["associations"]
+    assert [b["xyxy"] for b in result["boxes"]] == [
+        a["bbox_xyxy"] for a in api_body["associations"]
+    ]
     assert result["calibration"]["source"] == "FIDUCIAL"
     measurement = result["measurements"][0]
     x, y, r, b = measurement["points"]

@@ -348,6 +348,8 @@ def test_browser_lookup_matches_evaluator_at_half_pixel_ties(
     [
         [[10, 150, 9, 170, 0.2, 1]],
         [[40, 180, 50, 240, float("nan"), 1]],
+        [[10, 140, 300, 310, 1.4, 1]],
+        [[10, 140, 300, 310, -0.1, 1]],
         [[10, 140, 300, 310, 0.5, 2]],
     ],
 )
@@ -356,7 +358,26 @@ def test_bad_detections_do_not_invalidate_image(bad_rows: list[list[float]]) -> 
     pipeline.det_model = _StubDet(bad_rows)
     result = pipeline.analyze(decode(raster()))
     assert result["detection"] == "failed"
+    assert result["detection_model"] is None and result["detector_sha256"] is None
     assert result["associations"] == [] and result["boxes"] == [] and result["image"]
+
+
+def test_mismatched_detector_tensor_lengths_fail_branch() -> None:
+    class _MismatchLenDet(torch.nn.Module):
+        def forward(self, images: list[torch.Tensor]) -> list[dict[str, torch.Tensor]]:
+            return [
+                {
+                    "boxes": torch.tensor([[10.0, 20.0, 40.0, 60.0]]),
+                    "scores": torch.tensor([0.7]),
+                    "labels": torch.empty((0,), dtype=torch.int64),
+                }
+            ]
+
+    pipeline = Pipeline.local()
+    pipeline.det_model = _MismatchLenDet()
+    result = pipeline.analyze(decode(raster()))
+    assert result["detection"] == "failed"
+    assert result["associations"] == [] and result["image"]
 
 
 def test_inference_time_only_counts_successful_models(
