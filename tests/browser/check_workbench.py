@@ -112,10 +112,29 @@ def services(directory: Path, pipeline: Pipeline | None = None):
         f"http://127.0.0.1:{pacs.server_port}/dicom-web", "Bearer synthetic-only"
     )
     if pipeline is None:
+        import torch
+
+        class _SyntheticDet(torch.nn.Module):
+            def forward(
+                self, images: list[torch.Tensor]
+            ) -> list[dict[str, torch.Tensor]]:
+                return [
+                    {
+                        "boxes": torch.tensor(
+                            [
+                                [280.0, 320.0, 560.0, 480.0],
+                                [1000.0, 1080.0, 1240.0, 1320.0],
+                            ],
+                            dtype=torch.float32,
+                        ),
+                        "scores": torch.tensor([0.8, 0.6], dtype=torch.float32),
+                        "labels": torch.tensor([1, 1], dtype=torch.int64),
+                    }
+                ]
+
         pipeline = Pipeline.local()
-        pipeline.detector = lambda _: np.array(
-            [[70, 80, 140, 120, 0.8], [250, 270, 310, 330, 0.6]]
-        )
+        pipeline.det_model = _SyntheticDet()
+        pipeline.engine.det_label = "F1-PROJECTED"
         pipeline.detector_sha = "synthetic"
     app = create_app(pipeline, directory / "absent", archive=archive)
     server = uvicorn.Server(
@@ -174,7 +193,7 @@ def check(page: Page, root: str) -> None:
     ]
     expect(loc(".hit")).to_have_count(2)
     loc("#source").click()
-    expect(loc("#technical")).to_contain_text("ONNX · synthetic")
+    expect(loc("#technical")).to_contain_text("F1-PROJECTED · synthetic")
     press("Escape")
     expect(loc("#window-info")).to_have_text("W 4096 L 2048")
     # Resize without covering the toolbar. Enter restores the original width.

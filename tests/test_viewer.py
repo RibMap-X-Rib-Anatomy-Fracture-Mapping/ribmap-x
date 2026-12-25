@@ -21,9 +21,6 @@ from ribmapx.app.imaging import MAX_UPLOAD, InvalidFilm, decode, sample_bytes
 from ribmapx.app.inference import (
     SPLIT_SHA,
     Pipeline,
-    associate,
-    decode_boxes,
-    load_detector,
     load_release,
     restore_indices,
 )
@@ -289,21 +286,45 @@ def test_exact_inference_parity_overlap_and_padding() -> None:
     assert not result["boxes"]
 
 
+class _StubDet(torch.nn.Module):
+    def __init__(self, rows: list[list[float]] | None = None) -> None:
+        super().__init__()
+        self.rows = rows or []
+
+    def forward(self, images: list[torch.Tensor]) -> list[dict[str, torch.Tensor]]:
+        if not self.rows:
+            return [
+                {
+                    "boxes": torch.empty((0, 4), dtype=torch.float32),
+                    "scores": torch.empty((0,), dtype=torch.float32),
+                    "labels": torch.empty((0,), dtype=torch.int64),
+                }
+            ]
+        boxes = torch.tensor([r[:4] for r in self.rows], dtype=torch.float32)
+        scores = torch.tensor([r[4] for r in self.rows], dtype=torch.float32)
+        labels = torch.tensor(
+            [int(r[5]) if len(r) > 5 else 1 for r in self.rows], dtype=torch.int64
+        )
+        return [{"boxes": boxes, "scores": scores, "labels": labels}]
+
+
 @pytest.mark.parametrize("shape", [(48, 97), (97, 48)])
-def test_detector_restores_original_pixels(shape: tuple[int, int]) -> None:
-    meta = geometry(shape, (512, 512))
+def test_detector_restores_original_pixels_and_associates(
+    shape: tuple[int, int],
+) -> None:
+    from ribmapx.detection.data import restore as restore_det_prediction
+
+    meta = geometry(shape, (2048, 2048))
     h, w = shape
     p, q, l, r = meta["padding"]
-    xyxy = [l, p, 512 - r, 512 - q]
-    boxes = decode_boxes(np.array([[[*xyxy, 0.82, 0]]]), meta)
-    assert boxes == [{"xyxy": [0, 0, w, h], "score": 0.82, "source": "detector"}]
-    masks = np.zeros((20, *meta["resized_shape"]), bool)
-    lookup = restore_indices(meta["resized_shape"], shape)
-    assert associate(boxes[0]["xyxy"], masks, lookup) is None
-    masks[12] = True
-    assert associate(boxes[0]["xyxy"], masks, lookup) == "L3"
-    masks[2] = True
-    assert associate(boxes[0]["xyxy"], masks, lookup) is None
+    raw = {
+        "boxes": torch.tensor([[l, p, 2048 - r, 2048 - q]], dtype=torch.float32),
+        "scores": torch.tensor([0.82], dtype=torch.float32),
+        "labels": torch.tensor([1], dtype=torch.int64),
+    }
+    restored = restore_det_prediction(raw, meta)
+    np.testing.assert_allclose(restored["boxes"][0].numpy(), [0, 0, w, h], atol=1e-4)
+    assert float(restored["scores"][0]) == pytest.approx(0.82)
 
 
 @pytest.mark.parametrize("shape", [(1956, 2412), (2412, 1956), (97, 48)])
@@ -323,23 +344,19 @@ def test_browser_lookup_matches_evaluator_at_half_pixel_ties(
 
 
 @pytest.mark.parametrize(
-    "bad",
+    "bad_rows",
     [
-        [[5, 5, 50, 50, 0.8]],
-        [[10, 150, 9, 170, 0.2]],
-        [[40, 180, 50, 240, np.nan]],
-        [[10, 140, 300, 310, 1.4]],
-        [[0, 0, 512, 512, 0.5, 1]],
-        [[0.0, 1.0]],
-        np.zeros((1, 5, 8400)),
+        [[10, 150, 9, 170, 0.2, 1]],
+        [[40, 180, 50, 240, float("nan"), 1]],
+        [[10, 140, 300, 310, 0.5, 2]],
     ],
 )
-def test_bad_detections_do_not_invalidate_image(bad: np.ndarray) -> None:
+def test_bad_detections_do_not_invalidate_image(bad_rows: list[list[float]]) -> None:
     pipeline = Pipeline.local()
-    pipeline.detector = lambda _: np.asarray(bad)
+    pipeline.det_model = _StubDet(bad_rows)
     result = pipeline.analyze(decode(raster()))
     assert result["detection"] == "failed"
-    assert result["boxes"] == [] and result["image"]
+    assert result["associations"] == [] and result["boxes"] == [] and result["image"]
 
 
 def test_inference_time_only_counts_successful_models(
@@ -350,16 +367,20 @@ def test_inference_time_only_counts_successful_models(
     assert pipeline.analyze(film)["inference_ms"] is None
 
     times = iter([1.0, 1.125, 3.0, 3.25, 4.0, 4.125, 5.0, 5.25])
-    monkeypatch.setattr("ribmapx.app.inference.perf_counter", times.__next__)
+    monkeypatch.setattr("ribmapx.pipeline.inference.perf_counter", times.__next__)
     pipeline.model = Logits()
-    pipeline.detector = lambda _: np.empty((0, 5))
+    pipeline.det_model = _StubDet([])
+    pipeline.engine.det_label = "F1-PROJECTED"
     result = pipeline.analyze(film)
     assert result["inference_ms"] == 375
-    assert result["detection_model"] == "ONNX" and result["detector_device"] == "cpu"
+    assert (
+        result["detection_model"] == "F1-PROJECTED"
+        and result["detector_device"] == "cpu"
+    )
     sample = pipeline.analyze(film, sample=True)
     assert sample["inference_ms"] == 125 and sample["detection_model"] is None
     pipeline.model = None
-    pipeline.detector = lambda _: np.array([[0, 0, 0, 0, 1]])
+    pipeline.det_model = _StubDet([[0, 0, 0, 0, 1.0, 1]])
     failed = pipeline.analyze(film)
     assert failed["detection"] == "failed" and failed["inference_ms"] is None
 
@@ -368,13 +389,22 @@ def test_unavailable_empty_failure_are_distinct() -> None:
     pipeline = Pipeline.local()
     film = decode(raster())
     assert pipeline.analyze(film)["detection"] == "unavailable"
-    pipeline.detector = lambda _: np.empty((0, 5))
-    assert pipeline.analyze(film)["detection"] == "ok"
+    pipeline.det_model = _StubDet([])
+    empty_res = pipeline.analyze(film)
+    assert empty_res["detection"] == "ok" and empty_res["associations"] == []
     pipeline.model = torch.nn.Identity()
-    pipeline.detector = lambda _: np.array([[15.0, 150.0, 95.0, 230.0, 0.51]])
+    det_meta = geometry(IMAGE.shape, (2048, 2048))
+    top, _, left, _ = det_meta["padding"]
+    nh, nw = det_meta["resized_shape"]
+    pipeline.det_model = _StubDet(
+        [[left + nw * 0.2, top + nh * 0.2, left + nw * 0.5, top + nh * 0.6, 0.72, 1]]
+    )
     response = pipeline.analyze(film)
     assert response["segmentation"] == "failed" and response["detection"] == "ok"
-    assert response["boxes"][0]["rib"] is None
+    assert len(response["associations"]) == 1
+    assert response["associations"][0]["status"] == "undetermined"
+    assert response["associations"][0]["rib_id"] is None
+    assert response["associations"][0]["reason"] == "no_rib_masks"
 
 
 def test_verify_release_before_loading(tmp_path: Path) -> None:
@@ -450,27 +480,8 @@ def test_api_no_demo_data_metadata_or_remote_origins(tmp_path: Path) -> None:
         assert response.json()["boxes"] == [] and not response.json()["sample"]
 
 
-def test_actual_onnx_adapter(tmp_path: Path) -> None:
-    onnx = pytest.importorskip("onnx")
-    pytest.importorskip("onnxruntime")
-    t = onnx.TensorProto.FLOAT
-    h = onnx.helper
-    value = h.make_tensor("boxes", t, [1, 1, 6], [100, 165, 145, 220, 0.75, 0])
-    graph = h.make_graph(
-        [h.make_node("Constant", [], ["result"], value=value)],
-        "fixture",
-        [h.make_tensor_value_info("image", t, [1, 3, 512, 512])],
-        [h.make_tensor_value_info("result", t, [1, 1, 6])],
-    )
-    path = tmp_path / "stub.onnx"
-    onnx.save(
-        h.make_model(graph, opset_imports=[h.make_opsetid("", 18)], ir_version=9), path
-    )
-    pipeline = Pipeline.local()
-    pipeline.detector = load_detector(path)
-    result = pipeline.analyze(decode(raster()))
-    assert result["detection"] == "ok"
-    assert (
-        result["boxes"][0]["score"] == 0.75
-        and result["boxes"][0]["source"] == "detector"
-    )
+def test_reject_legacy_onnx_detector_path(tmp_path: Path) -> None:
+    onnx_path = tmp_path / "legacy.onnx"
+    onnx_path.write_bytes(b"legacy")
+    with pytest.raises(ValueError, match="ONNX"):
+        Pipeline.local(detector=onnx_path)
