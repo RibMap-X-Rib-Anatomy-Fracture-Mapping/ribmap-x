@@ -25,9 +25,19 @@ Tùy chọn `--fetch-sample` tải một lần [ảnh PA của Stillwaterising, 
 1. **Mở phim** hoặc thả một tệp vào cửa sổ. Chọn ảnh ngực thẳng PA hoặc AP đã được phép sử dụng. Đối chiếu chiều phải, trái với ký hiệu trên phim. Với PNG, JPEG hoặc DICOM thiếu tư thế, phần mềm không tự xác minh hướng hay bộ phận chụp.
 2. **Ảnh gốc** hiển thị ảnh xem trước không có lớp phủ. **Lớp phủ** cho phép bật riêng mask và khung. **So sánh** đặt hai chế độ trên cùng một phim. Kéo vạch để thay đổi vùng đối chiếu. Khi vùng phim đang nhận bàn phím, giữ Space để xem tạm ảnh không có lớp phủ.
 3. **Bản đồ xương sườn** có 10 cặp. R là bên phải của người bệnh, L là bên trái. Rê chuột lên số, sơ đồ hoặc vùng phim có một mask để làm nổi xương tương ứng. Chọn để giữ, nhấn Esc để bỏ chọn. Sơ đồ là hình minh họa dùng để chọn kênh. Màu cam trên sơ đồ liên kết với các khung và xương đang xem.
-4. **Vùng nghi gãy** đưa khung đã chọn vào giữa vùng xem nếu còn đủ biên. Trên phim mẫu, hai khung là ví dụ thao tác. Với phim mở từ máy, phần mềm chỉ hiện khung do detector trả về hoặc do bạn tự vẽ. Tâm khung nằm trên đúng một mask thì ứng dụng gợi ý số xương. Vị trí có thể sai khi các xương chồng lên nhau hoặc phân đoạn thiếu. Điểm detector chỉ là giá trị do model trả về, chưa qua hiệu chuẩn xác suất.
+4. **Vùng nghi gãy** đưa khung đã chọn vào giữa vùng xem nếu còn đủ biên. Tiền tố `AI` là đề xuất của mô hình, `T` là vùng tự khoanh, `M` là minh họa trên phim mẫu. **Phát hiện** là điểm của detector, **Liên kết** là điểm của xương được gán, không phải xác suất chẩn đoán. Dấu `—` nghĩa là không có điểm. Nếu FRAC-04 không xác định được xương, xem lý do thay vì coi ứng viên đầu tiên là kết quả. Với adapter ONNX cũ và vùng tự khoanh, số xương chỉ là gợi ý khi tâm khung thuộc đúng một mask.
 5. **Khoanh vùng** bằng cách kéo hoặc chọn hai góc. Vừa vẽ xong có thể kéo ngay để chỉnh. **Điều chỉnh** chỉ tác động đến ảnh hiển thị. Độ sáng, tương phản và đảo màu không thay đổi tensor đầu vào model.
 6. **Xuất kết quả** để lưu trước khi đổi phim. Chọn một xương trước khi xuất nếu cần mask nhị phân riêng. Chế độ **Trình diễn** chỉ có trên phim mẫu khi phân đoạn thành công. Có thể tạm dừng, kéo thanh thời gian hoặc nhấn Esc.
+
+**Thông tin nhanh.** Góc trái phim ghi model đã chạy thành công, thiết bị và thời gian suy luận, ví dụ `S0 · CPU · 840 ms`. Đây là tổng thời gian gọi model, không tính tải tệp và xuất ảnh. Phim mẫu giữ thời gian của lần xử lý đầu tiên. `F1` là F1-PROJECTED; `ONNX` chỉ adapter cũ. Khung AI màu cam, tự khoanh màu xanh ngọc, minh họa màu tím. Bộ đếm cạnh **Vùng nghi gãy** tính cả xác nhận và bác bỏ, không tính khung tự khoanh.
+
+Khung **Chưa xác định** không có điểm liên kết. Điểm trên màn hình và bản nháp dùng hai chữ số thập phân; JSON giữ độ chính xác gốc. Khi một mô hình không chạy được, vẫn có thể xem kết quả hợp lệ của mô hình còn lại. Khi tệp hoặc dữ liệu lớp phủ không hợp lệ, ứng dụng giữ phim trước và báo lỗi.
+
+### Chọn lớp xương
+
+Mở **Chọn lớp xương** để bật/tắt từng số, bấm R hoặc L để đổi cả bên, **Tất cả** để đổi cả hai. Viền đứt là đang bật một phần; nút mờ là kênh trống. Công tắc cạnh tiêu đề tạm ẩn cả lớp mà vẫn nhớ bộ lọc. Chọn số trên sơ đồ để hiện lại xương đó. Phim mới bắt đầu với tất cả kênh có dữ liệu. Việc ẩn một xương không đổi liên kết hoặc quyết định duyệt.
+
+Ảnh chú thích chỉ vẽ các lớp đã bật và bỏ khung bị bác bỏ. Ảnh phân đoạn riêng và `masks` trong JSON vẫn giữ toàn bộ kênh. `visible_ribs` ghi bộ lọc dùng cho ảnh chú thích. Nếu API gửi `associations` của FRAC-04, JSON giữ nguyên cả mảng này, tách biệt với `reviews` và các khung `manual`.
 
 ### Chỉnh vùng tự khoanh
 

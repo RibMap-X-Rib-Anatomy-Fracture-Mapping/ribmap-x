@@ -342,6 +342,28 @@ def test_bad_detections_do_not_invalidate_image(bad: np.ndarray) -> None:
     assert result["boxes"] == [] and result["image"]
 
 
+def test_inference_time_only_counts_successful_models(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    film = decode(raster())
+    pipeline = Pipeline.local()
+    assert pipeline.analyze(film)["inference_ms"] is None
+
+    times = iter([1.0, 1.125, 3.0, 3.25, 4.0, 4.125, 5.0, 5.25])
+    monkeypatch.setattr("ribmapx.app.inference.perf_counter", times.__next__)
+    pipeline.model = Logits()
+    pipeline.detector = lambda _: np.empty((0, 5))
+    result = pipeline.analyze(film)
+    assert result["inference_ms"] == 375
+    assert result["detection_model"] == "ONNX" and result["detector_device"] == "cpu"
+    sample = pipeline.analyze(film, sample=True)
+    assert sample["inference_ms"] == 125 and sample["detection_model"] is None
+    pipeline.model = None
+    pipeline.detector = lambda _: np.array([[0, 0, 0, 0, 1]])
+    failed = pipeline.analyze(film)
+    assert failed["detection"] == "failed" and failed["inference_ms"] is None
+
+
 def test_unavailable_empty_failure_are_distinct() -> None:
     pipeline = Pipeline.local()
     film = decode(raster())

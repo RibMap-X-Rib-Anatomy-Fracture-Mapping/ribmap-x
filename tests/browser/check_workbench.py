@@ -104,18 +104,19 @@ class DicomWeb(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def services(directory: Path):
+def services(directory: Path, pipeline: Pipeline | None = None):
     pacs = ThreadingHTTPServer(("127.0.0.1", 0), DicomWeb)
     thread = threading.Thread(target=pacs.serve_forever, daemon=True)
     thread.start()
     archive = Archive(
         f"http://127.0.0.1:{pacs.server_port}/dicom-web", "Bearer synthetic-only"
     )
-    pipeline = Pipeline.local()
-    pipeline.detector = lambda _: np.array(
-        [[70, 80, 140, 120, 0.8], [250, 270, 310, 330, 0.6]]
-    )
-    pipeline.detector_sha = "synthetic"
+    if pipeline is None:
+        pipeline = Pipeline.local()
+        pipeline.detector = lambda _: np.array(
+            [[70, 80, 140, 120, 0.8], [250, 270, 310, 330, 0.6]]
+        )
+        pipeline.detector_sha = "synthetic"
     app = create_app(pipeline, directory / "absent", archive=archive)
     server = uvicorn.Server(
         uvicorn.Config(
@@ -172,6 +173,9 @@ def check(page: Page, root: str) -> None:
         IMAGE_PATH + "/" + INSTANCE,
     ]
     expect(loc(".hit")).to_have_count(2)
+    loc("#source").click()
+    expect(loc("#technical")).to_contain_text("ONNX · synthetic")
+    press("Escape")
     expect(loc("#window-info")).to_have_text("W 4096 L 2048")
     # Resize without covering the toolbar. Enter restores the original width.
     divider = loc("#resize-panel")

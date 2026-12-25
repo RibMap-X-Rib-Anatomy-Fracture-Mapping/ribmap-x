@@ -1,5 +1,6 @@
 import { $, number } from './film.js'
 import { distance, reading } from './measurement.js'
+import { evidence, sourceName } from './findings.js'
 
 export const decisions = { accepted: 'Đã xác nhận', rejected: 'Đã bác bỏ', pending: 'Chưa duyệt' }
 const fields = {
@@ -19,8 +20,13 @@ function element(tag, text) {
 }
 function region(study, i) {
   const box = study.data.boxes[i]
-  const kind = { manual: 'Tự khoanh', detector: 'Mô hình', illustration: 'Minh họa' }[box.source]
-  return ['Vùng ' + number(i), kind, box.rib, decisions[study.reviews[i].decision]]
+  return [
+    'Vùng ' + number(i),
+    sourceName[box.source],
+    box.rib || 'Chưa xác định xương',
+    evidence(box),
+    decisions[study.reviews[i].decision],
+  ]
     .filter(Boolean)
     .join(' · ')
 }
@@ -37,7 +43,9 @@ export function summary(study) {
     draft: {
       status: 'DRAFT_NOT_FOR_CLINICAL_USE',
       warning: disclaimer,
-      fields: Object.fromEntries(Object.entries(study.draft).map(([k, v]) => [k, v.trim() ? v : null])),
+      fields: Object.fromEntries(
+        Object.entries(study.draft).map(([k, v]) => [k, v.trim() ? v : null]),
+      ),
     },
     window: study.tone
       ? {

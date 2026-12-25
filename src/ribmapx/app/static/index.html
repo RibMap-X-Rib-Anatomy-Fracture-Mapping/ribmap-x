@@ -71,6 +71,7 @@
             <div id="metadata">
               <b id="pair-current" hidden>Hiện tại</b><b id="film-title">X-quang ngực</b
               ><span id="film-info"></span><span id="window-info"></span>
+              <span id="inference-info"></span>
             </div>
             <div id="sides" hidden aria-label="Bên phải và trái theo người bệnh">
               <span>R</span><span>L</span>
@@ -313,6 +314,9 @@
             <div id="left-ribs" class="rib-side"><b>L</b></div>
             <div id="atlas-caption" aria-live="polite"></div>
           </div>
+          <details id="layers" hidden>
+            <summary>Chọn lớp xương <span id="layer-count"></span></summary>
+          </details>
           <p class="notice" id="seg-note" hidden></p>
           <label class="slider mask-slider"
             >Độ phủ<input
@@ -327,7 +331,8 @@
         </section>
         <section id="regions">
           <div class="section-head">
-            <h2><label for="show-box">Vùng nghi gãy</label><span id="count"></span></h2>
+            <h2><label for="show-box">Vùng nghi gãy</label></h2>
+            <span id="count" role="status" hidden><b id="ratio"></b><span> đã duyệt</span></span>
             <input id="show-box" name="boxes" class="switch" type="checkbox" role="switch" checked />
           </div>
           <p class="notice" id="det-note"></p>
@@ -414,7 +419,9 @@
       <section id="help" hidden>
         <p>
           Kéo ảnh để di chuyển. Cuộn để phóng to. Trên DICOM, giữ chuột phải và kéo để chỉnh
-          Window/Level. Chọn số trên sơ đồ để xem riêng từng xương. R và L theo bên của người bệnh.
+          Window/Level. Chọn số trên sơ đồ để làm nổi xương. Mở “Chọn lớp xương” để bật/tắt
+          từng số hoặc cả bên R (phải), L (trái) của người bệnh. Khung AI: mô hình, T: tự khoanh,
+          M: minh họa. Điểm phát hiện và liên kết không phải xác suất chẩn đoán.
         </p>
         <dl>
           <dt>Ảnh gốc, lớp phủ, so sánh</dt>

@@ -154,6 +154,10 @@ def check(page: Page, port: int) -> None:
     loc = page.locator
     expect(loc(".hit")).to_have_count(2)
     expect(loc("#play")).to_be_visible()
+    run_info = loc("#inference-info").inner_text().split(" · ")
+    assert run_info[0] in {"S0", "S1"} and run_info[1] in {"CPU", "GPU"}
+    assert len(run_info) == 3 and run_info[2].endswith((" ms", " s"))
+    expect(loc("#ratio")).to_have_text("0/2")
     for w, h in (
         (320, 568),
         (390, 844),
@@ -257,6 +261,10 @@ def check_touch(page: Page, port: int) -> None:
     page.touchscreen.tap(140, 382)
     page.touchscreen.tap(202, 430)
     expect(loc(".hit")).to_have_count(3)
+    expect(loc("#ratio")).to_have_text("0/2")
+    badges = loc(".hit small")
+    expect(badges.first).to_have_css("background-color", "rgb(192, 172, 255)")
+    expect(badges.last).to_have_css("background-color", "rgb(101, 228, 191)")
     controls = loc("#selection").bounding_box()
     assert controls and controls["y"] + controls["height"] < 382
     loc("#remove-box").tap()
@@ -273,12 +281,19 @@ def check_touch(page: Page, port: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument(
+        "--timeout", type=int, help="Action and assertion timeout in milliseconds"
+    )
     args = parser.parse_args()
+    if args.timeout is not None:
+        if args.timeout <= 0:
+            parser.error("--timeout must be positive")
+        expect.set_options(timeout=args.timeout)
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome", headless=True)
         try:
             page = browser.new_page()
-            page.set_default_timeout(8000)
+            page.set_default_timeout(args.timeout or 8000)
             check(page, args.port)
             touch = browser.new_page(
                 has_touch=True,
@@ -286,7 +301,7 @@ def main() -> None:
                 reduced_motion="reduce",
                 viewport={"width": 390, "height": 844},
             )
-            touch.set_default_timeout(8000)
+            touch.set_default_timeout(args.timeout or 8000)
             check_touch(touch, args.port)
         finally:
             browser.close()

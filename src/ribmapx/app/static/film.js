@@ -1,12 +1,13 @@
 import { reduced, ribs } from './atlas.js'
 import { windowedImage } from './windowing.js'
 import { paintLines } from './measurement.js'
+import { findings } from './findings.js'
 
 export const $ = (id) => document.getElementById(id)
 export const number = (i) => String(i + 1).padStart(2, '0')
 export const clamp = (x, min, max) => Math.min(max, Math.max(x, min))
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2)
-const peach = '#ffa274'
+export const frameColor = { detector: '#ffa274', manual: '#65e4bf', illustration: '#c0acff' }
 const loadPng = async (data) => {
   const img = new Image()
   img.src = 'data:image/png;base64,' + data
@@ -58,8 +59,38 @@ async function maskLayer(data) {
 }
 
 export async function decodeStudy(data, reference = false) {
-  if (reference)
-    Object.assign(data, { masks: [], labels: ribs, boxes: [], geometry: { resized_shape: [1, 1] } })
+  if (reference) Object.assign(data, { masks: [], labels: ribs, boxes: [] })
+  else data.boxes = findings(data)
+  const mismatch = 'Dữ liệu phim và lớp phủ không khớp.'
+  const segmented = !reference && data.segmentation === 'ok'
+  if (!segmented) {
+    if (!reference && !['failed', 'unavailable'].includes(data.segmentation)) throw Error(mismatch)
+    data.masks ??= []
+    if (data.labels == null || (Array.isArray(data.labels) && !data.labels.length))
+      data.labels = ribs
+    data.restore = null
+  }
+  if (
+    !Array.isArray(data.masks) ||
+    data.masks.length !== (segmented ? ribs.length : 0) ||
+    !Array.isArray(data.labels) ||
+    data.labels.length !== ribs.length ||
+    data.labels.some((name, i) => name !== ribs[i])
+  )
+    throw Error(mismatch)
+  const grid = segmented ? data.geometry?.resized_shape : [1, 1]
+  if (!Array.isArray(grid) || grid.length !== 2 || !grid.every((n) => Number.isInteger(n) && n > 0))
+    throw Error(mismatch)
+  const [h, w] = grid
+  const validAxis = (axis, length, bound) =>
+    Array.isArray(axis) &&
+    axis.length === length &&
+    axis.every((n) => Number.isInteger(n) && n >= 0 && n < bound)
+  if (
+    segmented &&
+    (!validAxis(data.restore?.x, data.width, w) || !validAxis(data.restore?.y, data.height, h))
+  )
+    throw Error(mismatch)
   const spacing = data.display?.spacing
   const tone = data.display ? windowedImage(data) : null
   const [image, masks] = await Promise.all([
@@ -69,23 +100,27 @@ export async function decodeStudy(data, reference = false) {
   if (
     image.width !== data.width ||
     image.height !== data.height ||
-    data.labels.join() !== ribs.join() ||
-    (masks.length && masks.length !== ribs.length)
+    masks.some((m) => m.layer.width !== w || m.layer.height !== h)
   )
-    throw Error('Dữ liệu phim và lớp phủ không khớp.')
-  const all = canvas(data.geometry.resized_shape[1], data.geometry.resized_shape[0])
+    throw Error(mismatch)
+  const all = canvas(w, h)
   for (const m of masks) all.getContext('2d').drawImage(m.layer, 0, 0)
   delete data.display
   delete data.image
   return { data, image, masks, all, tone, spacing }
 }
 
-export function ribAt(study, x, y) {
+export function ribAt(study, x, y, visible = null) {
   const { data, masks, all } = study
   if (!data.restore || x < 0 || x >= data.width || y < 0 || y >= data.height) return null
   const k = data.restore.y[Math.floor(y)] * all.width + data.restore.x[Math.floor(x)]
-  const matches = ribs.filter((_, i) => masks[i]?.bits[k])
-  return matches.length === 1 ? matches[0] : null
+  let hit = null
+  for (let i = 0; i < masks.length; i++) {
+    if (!masks[i].bits[k] || (visible && !visible.has(ribs[i]))) continue
+    if (hit) return null
+    hit = ribs[i]
+  }
+  return hit
 }
 
 export function thumbnail(study, box) {
@@ -99,33 +134,40 @@ export function thumbnail(study, box) {
   ctx.scale(s, s)
   ctx.translate(-(x + r) / 2, -(y + b) / 2)
   ctx.drawImage(study.image, 0, 0)
-  ctx.strokeStyle = peach
+  ctx.strokeStyle = frameColor[box.source]
   ctx.lineWidth = 2.7 / s
   ctx.strokeRect(x, y, r - x, b - y)
   return thumb
 }
 
-function frame(ctx, [x, y, r, b], s, label, bright) {
+const prefix = { detector: 'AI', manual: 'T', illustration: 'M' }
+export const badge = (source, index) => prefix[source] + number(index)
+
+function frame(ctx, [x, y, r, b], s, source, index, bright, imageWidth) {
   const w = (r - x) * s,
     h = (b - y) * s
   ctx.save()
   ctx.translate(x * s, y * s)
-  ctx.strokeStyle = peach
+  ctx.strokeStyle = frameColor[source]
   ctx.shadowColor = '#0009'
   ctx.shadowBlur = 2
   ctx.lineWidth = bright ? 2.8 : 1.8
   ctx.strokeRect(0, 0, w, h)
   ctx.shadowBlur = 0
-  ctx.fillStyle = peach
-  if (label) {
+  ctx.fillStyle = frameColor[source]
+  if (index != null) {
+    const label = badge(source, index)
     const ty = y * s < 23 ? 0 : -21
-    const tx = x * s + 29 > ctx.canvas.width ? Math.max(0, w - 29) : 0
-    ctx.fillRect(tx - 1, ty, 29, 21)
-    ctx.fillStyle = '#171616'
     ctx.font = '800 12px Manrope, sans-serif'
+    const width = Math.ceil(ctx.measureText(label).width) + 10
+    const { a, e } = ctx.getTransform()
+    const right = Math.min((imageWidth - x) * s, (ctx.canvas.width - e) / a)
+    const tx = Math.max(-x * s, Math.min(0, right - width))
+    ctx.fillRect(tx, ty, width, 21)
+    ctx.fillStyle = '#171616'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.fillText(label, tx + 13.5, ty + 10.5)
+    ctx.fillText(label, tx + width / 2, ty + 10.5)
   }
   ctx.restore()
 }
@@ -188,10 +230,11 @@ export function paint(ctx, study, v, transform, kind = 'screen') {
   ctx.rect(0, 0, s * data.width, s * data.height)
   ctx.clip()
   const rib = exporting ? null : v.hover || v.selected
-  const layer = masks[ribs.indexOf(rib)]
+  const layer = (v.touring || study.visible?.has(rib)) && masks[ribs.indexOf(rib)]
   if (masks.length && (v.mask || !photo)) {
     ctx.globalAlpha = photo ? (v.opacity / 100) * (layer ? 0.22 : 1) : 1
-    ctx.drawImage(all, 0, 0, s * data.width, s * data.height)
+    ctx.imageSmoothingEnabled = false
+    ctx.drawImage(photo && !v.touring ? study.filtered : all, 0, 0, s * data.width, s * data.height)
     if (layer) {
       ctx.globalAlpha = Math.min(1, v.opacity / 48)
       ctx.drawImage(layer.highlight, 0, 0, s * data.width, s * data.height)
@@ -212,18 +255,18 @@ export function paint(ctx, study, v, transform, kind = 'screen') {
       if (rejected && (exporting || active !== i)) return
       ctx.globalAlpha = active != null && active !== i ? 0.52 : 1
       if (rejected) ctx.setLineDash([5, 4])
-      frame(ctx, box.xyxy, s / factor, number(i), active === i)
+      frame(ctx, box.xyxy, s / factor, box.source, i, active === i, data.width)
       if (rejected) ctx.setLineDash([])
     })
     if (editing) {
       ctx.globalAlpha = 1
       const rect = v.draft ?? data.boxes[v.selectedBox].xyxy
-      frame(ctx, rect, s, number(v.selectedBox), true)
+      frame(ctx, rect, s, 'manual', v.selectedBox, true, data.width)
       handles(ctx, rect, s)
     }
   }
   ctx.globalAlpha = 1
-  if (!exporting && v.draw && v.draft) frame(ctx, v.draft, s, null, true)
+  if (!exporting && v.draw && v.draft) frame(ctx, v.draft, s, 'manual', null, true, data.width)
   if (photo && !v.touring) paintLines(ctx, study, v, s / factor, exporting)
   ctx.restore()
 }
@@ -325,7 +368,8 @@ export class Viewport {
     this.dpr = Math.min(devicePixelRatio, 2)
     c.width = Math.round(this.w * this.dpr)
     c.height = Math.round(this.h * this.dpr)
-    if (this.study && this.w && this.h) this.change(this.state.zoom, this.state.panX, this.state.panY)
+    if (this.study && this.w && this.h)
+      this.change(this.state.zoom, this.state.panX, this.state.panY)
     else this.invalidate()
   }
   transform() {
