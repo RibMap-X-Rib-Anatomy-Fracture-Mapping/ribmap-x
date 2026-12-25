@@ -5,7 +5,7 @@
 * **Author / AI Agent:** Hữu Nguyên & Antigravity Agent
 * **Protocol Version:** `docs/RibMap-X_experiment_protocol.md` **v1.1** + **FRAC-XRAYDAR-v1**
 * **Git Branch:** `feat/app-01-inference-engine` (branched from `main @ af68ce1`)
-* **Status:** `READY_FOR_HANDOFF` *(All 4 pinned HF models verified live with SHA-256; offline 429/429 tests + live CC0 equivalence + Ruff/CI checks passing)*
+* **Status:** `READY_FOR_HANDOFF` *(All 4 pinned HF models verified live with SHA-256; offline 439/439 tests + live CC0 equivalence + Ruff/`uv lock --check`/CI checks passing)*
 * **Upstream Handoffs Read:** [task1_handoff.md](task1_handoff.md), [s1_task3_handoff.md](s1_task3_handoff.md), [frac_task3_handoff.md](frac_task3_handoff.md), [pipeline_handoff.md](pipeline_handoff.md), [viewer_handoff.md](viewer_handoff.md), [app_task2_handoff.md](app_task2_handoff.md)
 * **Downstream Consumer(s):** `APP-02` (Interactive CXR Viewer), `APP-03` (Scientific & End-to-End Validation), `APP-04` (System Testing, Deployment & Release)
 
@@ -59,14 +59,17 @@
 | `src/ribmapx/pipeline/inference.py` | Updated | Single canonical inference entrypoint (`RibMapXPipeline`, `RibMapXPipeline.from_registry`, `predict_segmentation_detailed`, `run_inference`, `predict_image`, `main` CLI). Deduplicated `prepare_seg_image` via `vindr`. |
 | `src/ribmapx/pipeline/__init__.py` | Updated | Exports unified pipeline and registry public symbols. |
 | `src/ribmapx/segmentation/__init__.py` | Updated | Lazy-loads training symbols (`Trainer`, `MaskedBCESoftDiceLoss`, `seed_everything`) via `__getattr__` so runtime inference stays isolated from training code. |
-| `src/ribmapx/app/inference.py` | Updated | Thin backend adapter (`Pipeline.from_registry`, `Pipeline.from_engine`, `Pipeline.local`, `Pipeline.analyze`, `load_release`, `restore_indices`). Removed legacy ONNX `load_detector`, `decode_boxes`, and center-only `associate`. |
+| `src/ribmapx/detection/data.py` | Updated | Strengthened `restore()` to enforce tensor rank, matching `boxes`/`scores`/`labels` lengths, and `0.0 <= scores <= 1.0`. |
+| `src/ribmapx/app/inference.py` | Updated | Thin backend adapter (`Pipeline.from_registry`, `Pipeline.from_engine`, `Pipeline.local`, `Pipeline.analyze`, `load_release`, `restore_indices`). Removed legacy ONNX `load_detector`, `decode_boxes`, and center-only `associate`; filters placeholder `"segmentation"`/`"detector"` names and returns `None` consistently on failed branches. |
 | `src/ribmapx/app/server.py` | Updated | Enriched `GET /api/status` with `detection_model`, `detector_info`, and `detector_device` while keeping `detector` (`str \| null` SHA-256) backward compatible with `app.js`. |
-| `scripts/viewer.py` | Updated | Unified launcher CLI (`build_parser`, `resolve_startup_pipeline`, `main`) with `--seg-model`, `--det-model`, `--score-mode`, `--release/--seg-checkpoint`, `--detector/--det-checkpoint`, `--no-seg`, `--no-det`, `--device`, `--det-device`, `--cache-dir`, `--offline`. |
-| `pyproject.toml` | Updated | Minimal runtime core dependencies (added `torchvision`, `huggingface-hub`; moved `nibabel` to `[drr]` extra; removed legacy `onnxruntime` extra; added `[app]` and `[dev]`). |
-| `requirements_runtime.txt` | Created | Minimal deployment-only requirements file (13 runtime packages; zero training/DRR/eval/ONNX packages). |
-| `.github/workflows/ci.yml` | Updated | Installs `-e '.[viewer,drr]'` without legacy `onnx`/`onnxruntime`. |
-| `tests/test_inference_engine.py` | Created | Unit, integration (`TestClient`), FRAC-04-vs-HTTP equivalence (DICOM & PNG), CLI routing, and runtime import-isolation tests. |
-| `tests/test_viewer.py`, `tests/test_association.py`, `tests/browser/check_workbench.py` | Updated | Updated detector stubs/assertions from removed ONNX adapter to FRAC-04 `RibMapXPipeline` and pinned `SEG-S1` safetensors SHA-256. |
+| `src/ribmapx/app/static/app.js` | Updated | Reads `status?.detection_model` before legacy `'ONNX'` fallback in `modelInfo()`. |
+| `scripts/viewer.py` | Updated | Unified launcher CLI (`build_parser`, `resolve_startup_pipeline`, `main`) with `--seg-model`, `--det-model`, `--score-mode`, `--release`, `--seg-checkpoint`, `--detector/--det-checkpoint`, `--no-seg`, `--no-det`, `--device`, `--det-device`, `--cache-dir`, `--offline`, and per-branch SHA verification. |
+| `pyproject.toml`, `uv.lock` | Updated | Minimal runtime core dependencies (added `torchvision`, `huggingface-hub`; pinned `numpy>=1.26,<2`; moved `nibabel` to `[drr]` and `scipy` to `[eval]`; removed legacy `onnxruntime` extra; added `[app]` and `[dev]`; regenerated and verified `uv.lock`). |
+| `requirements_runtime.txt` | Created | Minimal deployment-only requirements file (12 runtime packages; zero training/DRR/eval/ONNX packages). |
+| `.github/workflows/ci.yml` | Updated | Installs `-e '.[viewer,drr,eval]'` without legacy `onnx`/`onnxruntime`. |
+| `docs/viewer.md` | Updated | Replaced legacy `--extra detector` / ONNX instructions with unified FRAC-04/APP-01 `SEG-S1` + `F1-PROJECTED` and `--device auto` documentation. |
+| `tests/test_inference_engine.py` | Created | Unit, integration (`TestClient` including `GET /api/status` & detector failure isolation), non-square DICOM/PNG FRAC-04-vs-HTTP equivalence + pixel-level mask parity, `401/403 -> PermissionError`, P0 cross-branch SHA isolation, deferred-upscale / 0-det fast paths, CLI routing, and runtime import-isolation tests. |
+| `tests/test_viewer.py`, `tests/test_association.py`, `tests/browser/check_workbench.py` | Updated | Updated detector stubs/assertions from removed ONNX adapter to FRAC-04 `RibMapXPipeline`, restored score `[0, 1]` and length-mismatch regression cases, pinned `SEG-S1` safetensors SHA-256, and aligned `check_workbench.py` JSON export assertions with `associations`. |
 
 ### Unified Python & HTTP API Specification (Frontend / APP-03 / APP-04 Reference)
 
@@ -193,12 +196,13 @@ PYTHONPATH=src python -m ribmapx.pipeline.inference \
 ## 5. Verification Evidence & Known Limitations
 
 * **Automated Offline Test Suite:**
-  * `PYTHONPATH=src .venv/Scripts/python.exe -m pytest -q tests` → **`429 passed, 2 warnings` in `156.60s`** (0 failed, 0 skipped), including:
-    * `tests/test_inference_engine.py`: registry aliases, locked threshold checks, HF mock download + SHA fail-closed + 401 auth error, `prepare_seg_image` exact parity with `vindr`, DICOM/PNG research-vs-HTTP equivalence (`assigned` + `undetermined: ambiguous_overlap`), CLI startup routing, and subprocess runtime import isolation check.
-    * `tests/test_viewer.py` & `tests/test_association.py`: all viewer boundary, security, DICOM VOI/W-L, PACS, partial-failure (`no_rib_masks`), timing, and FRAC-04 association/abstention tests passing.
-* **Lint, Formatting & Syntax:**
+  * `PYTHONPATH=src .venv/Scripts/python.exe -m pytest -q tests` → **`439 passed` in `147.58s`** (0 failed, 0 skipped; 0 warnings under locked `numpy==1.26.4` in CI; 2 upstream `nibabel`/NumPy-2.0 deprecation warnings on local `.venv` with `numpy 2.5.5`), including:
+    * `tests/test_inference_engine.py`: registry aliases, locked threshold checks, device type & `cuda:N` index bounds, `verify_detection_release_dir` + `SHA256SUMS` + `SEG-S0` metadata guards, HF `401/403 -> PermissionError` translation, P0 cross-branch SHA isolation, `prepare_seg_image` exact parity with `vindr`, `read_radiograph` EXIF/alpha/DICOM-magic checks, non-square (`240×360`, `360×240`) DICOM/PNG research-vs-HTTP equivalence + mask parity (`IoU >= 0.95`), `GET /api/status` contract, deferred native-mask upscale + 0-det centerline skip + zero-alloc `no_rib_masks`, CLI routing & `main()`, and subprocess runtime import isolation (zero `nibabel`, `scipy`, `onnxruntime`, `trainer`, `drr`, `evaluation`).
+    * `tests/test_viewer.py` & `tests/test_association.py`: all viewer boundary, security, DICOM VOI/W-L, PACS, detector score `[0, 1]` & tensor-length mismatch guards, partial-failure (`no_rib_masks`), timing, and FRAC-04 association/abstention tests passing.
+* **Lint, Formatting, Lockfile & Syntax:**
   * `ruff check src scripts tests` → `All checks passed!`
   * `ruff format --check src scripts tests` → `103 files already formatted`
+  * `uv lock --check` → passed (`66 packages`)
   * `python -m compileall -q src scripts tests` → exit code `0`
 * **Live Real-Model End-to-End Equivalence (Windows CPU, Python `3.12.15`, `torch 2.15.0+cpu`, `torchvision 0.29.2`, `huggingface-hub 1.33.0`):**
   * Verified live download + SHA-256 + metadata check for all 4 pinned HF models (`SEG-S1`, `SEG-S0`, `F1-PROJECTED`, `F0`) on native `1956×2412` CC0 `data/viewer/chest-pa.png`:

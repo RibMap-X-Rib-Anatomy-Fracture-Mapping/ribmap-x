@@ -18,7 +18,7 @@ Mở [RibMap-X trên máy](http://127.0.0.1:8765/). Nếu máy chủ đã chạy
 uv run --locked --extra viewer python scripts/viewer.py --fetch-sample
 ```
 
-Tùy chọn `--fetch-sample` tải một lần [ảnh PA của Stillwaterising, CC0](https://commons.wikimedia.org/wiki/File:Chest_Xray_PA_3-8-2010.png) vào `data/viewer/chest-pa.png`. Ứng dụng kiểm tra SHA-256 trước khi sử dụng. Bỏ tùy chọn này nếu chỉ muốn dùng tệp cục bộ. Ứng dụng không tải model. Ảnh và trọng số nằm ngoài Git.
+Tùy chọn `--fetch-sample` tải một lần [ảnh PA của Stillwaterising, CC0](https://commons.wikimedia.org/wiki/File:Chest_Xray_PA_3-8-2010.png) vào `data/viewer/chest-pa.png`. Ứng dụng kiểm tra SHA-256 trước khi sử dụng. Bỏ tùy chọn này nếu chỉ muốn dùng tệp cục bộ. Mặc định máy chủ tải các checkpoint đã ghim từ Hugging Face (xác minh SHA-256 một lần lúc khởi động); dùng `--offline` hoặc `--release`/`--detector` cục bộ để không tải qua mạng. Ảnh và trọng số luôn nằm ngoài Git.
 
 ## Đọc phim
 
@@ -118,7 +118,7 @@ uv run --locked --extra viewer python scripts/viewer.py --release outputs/hf_rel
 uv run --locked --extra viewer python scripts/viewer.py --no-seg
 ```
 
-Chọn một lệnh. Mặc định chạy CPU. `--device cuda` chỉ áp dụng cho segmentation và cần bản Torch hỗ trợ CUDA. Để xem model đang chạy, bấm **Phim mẫu** hoặc số phim cạnh logo.
+Chọn một lệnh. Mặc định `--device auto` (tự dùng CUDA nếu máy có GPU hỗ trợ, ngược lại chạy CPU) và áp dụng cho cả segmentation lẫn fracture detection; có thể chọn thiết bị riêng cho detector qua `--det-device`. Để xem model đang chạy, bấm **Phim mẫu** hoặc số phim cạnh logo.
 
 ### Phát hiện gãy (FRAC-03 / FRAC-04)
 

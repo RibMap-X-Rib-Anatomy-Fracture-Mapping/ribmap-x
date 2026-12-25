@@ -398,7 +398,7 @@ def test_registry_det_release_s0_metadata_and_hf_verification(
         "SHA256SUMS",
     }
 
-    # 5. SEG-S0 metadata verification.
+    # 5. SEG-S0 metadata verification (including malformed JSON type guards).
     s0_cfg_path = tmp_path / "resolved_config.yaml"
     s0_cfg_path.write_text(
         Path("configs/segmentation/s0.yaml").read_text(encoding="utf-8"),
@@ -422,6 +422,47 @@ def test_registry_det_release_s0_metadata_and_hf_verification(
     )
     with pytest.raises(ValueError, match="best.pt SHA-256 mismatch"):
         verify_seg_s0_metadata_files(s0_cfg_path, s0_meta_path, "b" * 64)
+    bad_meta_path = tmp_path / "run_metadata_null.json"
+    bad_meta_path.write_text(
+        json.dumps(
+            {
+                "experiment_id": "SEG-S0",
+                "seed": 42,
+                "split_sha256": SPLIT_SHA,
+                "checkpoint_sha256": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="best.pt SHA-256 mismatch"):
+        verify_seg_s0_metadata_files(s0_cfg_path, bad_meta_path, "a" * 64)
+
+
+@pytest.mark.parametrize("status_code", [401, 403])
+def test_hf_download_auth_error_translates_to_permission_error(
+    monkeypatch: pytest.MonkeyPatch, status_code: int
+) -> None:
+    import types
+
+    class _FakeResp:
+        def __init__(self, code: int) -> None:
+            self.status_code = code
+
+    class _FakeHttpErr(Exception):
+        def __init__(self, code: int) -> None:
+            super().__init__(f"HTTP {code}")
+            self.response = _FakeResp(code)
+
+    fake_hub = types.ModuleType("huggingface_hub")
+
+    def _raise_auth(**kwargs):
+        raise _FakeHttpErr(status_code)
+
+    fake_hub.hf_hub_download = _raise_auth
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hub)
+
+    with pytest.raises(PermissionError, match="Authentication required"):
+        resolve_model_artifact("segmentation", "SEG-S1")
 
 
 def test_p0_cross_branch_sha_isolation_local_seg_dir_still_verifies_det(
@@ -479,7 +520,42 @@ def test_memory_optimizations_and_zero_detection_fast_path(
     assert out["segmentation_status"] == "ok" and restore_calls == 0
     assert "rib_probs" not in out and "unpadded_rib_probs" in out
 
-    # 2. Det-only run uses zero-alloc associate_with_context without np.zeros((20, H, W)).
+    # 2. Dual-model run with 0 detections skips BOTH restore_prob_mask_to_original
+    # and associate_detections (no native 20-channel allocation, no centerline scan).
+    class _EmptyDet(nn.Module):
+        def forward(self, images):
+            return [
+                {
+                    "boxes": torch.empty((0, 4), dtype=torch.float32),
+                    "scores": torch.empty((0,), dtype=torch.float32),
+                    "labels": torch.empty((0,), dtype=torch.int64),
+                }
+            ]
+
+    def _fail_assoc(*args, **kwargs):
+        raise AssertionError("associate_detections must not run when 0 boxes detected")
+
+    monkeypatch.setattr("ribmapx.pipeline.inference.associate_detections", _fail_assoc)
+    dual_zero = RibMapXPipeline(
+        seg_model=_DualFixtureSeg((120, 160)),
+        seg_config=seg_cfg,
+        det_model=_EmptyDet(),
+        det_config=det_cfg,
+        matcher_config=MatcherConfig.from_mapping(frac04["association"]),
+        abstention_config=AbstentionConfig.from_mapping(frac04["abstention"]),
+    )
+    zero_out = dual_zero.run_inference(img, return_unpadded_probs=True)
+    assert zero_out["segmentation_status"] == "ok"
+    assert zero_out["detection_status"] == "ok"
+    assert zero_out["associations"] == [] and restore_calls == 0
+
+    # Placeholder "detector" label is filtered to None in app adapter.
+    zero_pipe = Pipeline.from_engine(dual_zero)
+    assert zero_pipe.detection_model is None
+    zero_api = zero_pipe.analyze(decode(_make_png_bytes((img * 255).astype(np.uint8))))
+    assert zero_api["detection"] == "ok" and zero_api["detection_model"] is None
+
+    # 3. Det-only run uses zero-alloc associate_with_context without np.zeros((20, H, W)).
     det_only = RibMapXPipeline(
         seg_model=None,
         seg_config=seg_cfg,
@@ -547,6 +623,14 @@ def test_equivalence_non_square_dicom_png_and_mask_parity(
     app = create_app(Pipeline.from_engine(engine), tmp_path / "absent")
 
     with TestClient(app, base_url="http://127.0.0.1") as client:
+        status = client.get("/api/status").json()
+        assert status["segmentation"]["name"] == "SEG-S1"
+        assert status["detection_model"] == "F1-PROJECTED"
+        assert status["detector"] == "b" * 64
+        assert status["detector_info"]["score_threshold"] == 0.50
+        assert status["detector_info"]["score_mode"] == "default"
+        assert status["device"] == "cpu" and status["detector_device"] == "cpu"
+
         for file_path, payload_bytes in ((dcm_file, dcm_bytes), (png_file, png_bytes)):
             research_pixels = read_radiograph(file_path)
             app_pixels = decode(payload_bytes).pixels
