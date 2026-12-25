@@ -374,13 +374,10 @@ class RibMapXPipeline:
         )
 
     @torch.inference_mode()
-    def predict_segmentation_detailed(
-        self,
-        image_hw: np.ndarray,
-        *,
-        restore_native: bool = True,
-    ) -> tuple[np.ndarray | None, np.ndarray, dict[str, Any]]:
-        """Run rib segmentation once, returning optional native ``(20,H,W)`` and unpadded 512 probs."""
+    def _predict_segmentation_512(
+        self, image_hw: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+        """Run rib segmentation at 512x512 without allocating native ``(20,H,W)`` yet."""
         if self.seg_model is None:
             raise RuntimeError("Segmentation model is not loaded")
         tensor, seg_meta = prepare_seg_image(image_hw, self.seg_config)
@@ -408,10 +405,23 @@ class RibMapXPipeline:
         unpadded_probs = np.clip(
             probs[:, top : top + nh, left : left + nw], 0.0, 1.0
         ).astype(np.float32, copy=True)
+        return probs, unpadded_probs, _jsonify_geometry(seg_meta)
+
+    @torch.inference_mode()
+    def predict_segmentation_detailed(
+        self,
+        image_hw: np.ndarray,
+        *,
+        restore_native: bool = True,
+    ) -> tuple[np.ndarray | None, np.ndarray, dict[str, Any]]:
+        """Run rib segmentation once, returning optional native ``(20,H,W)`` and unpadded 512 probs."""
+        probs_512, unpadded_probs, seg_meta = self._predict_segmentation_512(image_hw)
         native_probs = (
-            restore_prob_mask_to_original(probs, seg_meta) if restore_native else None
+            restore_prob_mask_to_original(probs_512, seg_meta)
+            if restore_native
+            else None
         )
-        return native_probs, unpadded_probs, _jsonify_geometry(seg_meta)
+        return native_probs, unpadded_probs, seg_meta
 
     @torch.inference_mode()
     def predict_segmentation(
@@ -487,24 +497,19 @@ class RibMapXPipeline:
         det_status = "unavailable"
         seg_meta: dict[str, Any] | None = None
         det_meta: dict[str, Any] | None = None
+        probs_512: np.ndarray | None = None
         native_probs: np.ndarray | None = None
         unpadded_probs: np.ndarray | None = None
         detections: dict[str, Tensor] | None = None
         seg_ms: float | None = None
         det_ms: float | None = None
 
-        need_native_probs = return_probs or (
-            run_detection and self.det_model is not None
-        )
-
         if run_segmentation and self.seg_model is not None:
             try:
                 _sync_if_cuda(self.device)
                 start = perf_counter()
-                native_probs, unpadded_probs, seg_meta = (
-                    self.predict_segmentation_detailed(
-                        image, restore_native=need_native_probs
-                    )
+                probs_512, unpadded_probs, seg_meta = self._predict_segmentation_512(
+                    image
                 )
                 _sync_if_cuda(self.device)
                 seg_ms = (perf_counter() - start) * 1000.0
@@ -514,6 +519,7 @@ class RibMapXPipeline:
             except Exception:
                 if not isolate_branch_errors:
                     raise
+                probs_512 = None
                 native_probs = None
                 unpadded_probs = None
                 seg_meta = None
@@ -540,12 +546,22 @@ class RibMapXPipeline:
                 det_ms = None
                 det_status = "failed"
 
-        associations: list[dict[str, Any]] = []
-        if (
+        has_detections = (
             det_status == "ok"
             and detections is not None
             and len(detections["boxes"]) > 0
+        )
+        # Defer native (20, H, W) float32 allocation until detections exist or probs requested.
+        if (
+            seg_status == "ok"
+            and probs_512 is not None
+            and seg_meta is not None
+            and (return_probs or has_detections)
         ):
+            native_probs = restore_prob_mask_to_original(probs_512, seg_meta)
+
+        associations: list[dict[str, Any]] = []
+        if has_detections and detections is not None:
             if seg_status == "ok" and native_probs is not None:
                 assoc_objs: list[AssociationResult] = associate_detections(
                     detections["boxes"],

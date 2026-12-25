@@ -287,18 +287,26 @@ def verify_seg_s0_metadata_files(
     resolved = load_yaml_or_json(resolved_config_path)
     meta = json.loads(run_metadata_path.read_text(encoding="utf-8"))
     if (
-        meta.get("experiment_id") != "SEG-S0"
+        not isinstance(meta, dict)
+        or meta.get("experiment_id") != "SEG-S0"
         or meta.get("seed") != 42
         or meta.get("split_sha256") != REAL_SPLIT_SHA256
     ):
         raise ValueError("Incompatible SEG-S0 run_metadata.json provenance")
-    best_sha = meta.get("checkpoint_sha256", {}).get("best.pt")
+    ckpts = meta.get("checkpoint_sha256")
+    best_sha = ckpts.get("best.pt") if isinstance(ckpts, dict) else None
     if not isinstance(best_sha, str) or best_sha.lower() != weights_digest.lower():
         raise ValueError("SEG-S0 run_metadata.json best.pt SHA-256 mismatch")
+    data_cfg = resolved.get("data")
+    model_cfg = resolved.get("model")
+    pre_cfg = resolved.get("preprocessing")
     if (
-        tuple(resolved.get("data", {}).get("label_order", ())) != LABELS
-        or resolved.get("model", {}).get("threshold") != 0.5
-        or resolved.get("preprocessing", {}).get("input_size") != [512, 512]
+        not isinstance(data_cfg, dict)
+        or not isinstance(model_cfg, dict)
+        or not isinstance(pre_cfg, dict)
+        or tuple(data_cfg.get("label_order", ())) != LABELS
+        or model_cfg.get("threshold") != 0.5
+        or pre_cfg.get("input_size") != [512, 512]
     ):
         raise ValueError("Incompatible SEG-S0 resolved_config.yaml contract")
     return str(meta.get("run_id") or "SEG-S0-42-001")

@@ -136,11 +136,17 @@ class Pipeline:
         if value and value.get("name"):
             self.engine.det_label = str(value["name"])
 
+    def _resolved_det_name(self) -> str | None:
+        if self.detector_info and self.detector_info.get("name"):
+            name = str(self.detector_info["name"])
+            return None if name == "detector" else name
+        return None if self.engine.det_label == "detector" else self.engine.det_label
+
     @property
     def detection_model(self) -> str | None:
         if self.engine.det_model is None:
             return None
-        return self.engine.det_label
+        return self._resolved_det_name()
 
     @property
     def detector_sha(self) -> str | None:
@@ -319,7 +325,9 @@ class Pipeline:
         else:
             boxes = []
             associations = out["associations"] if det_status == "ok" else []
-            detection_model_name = self.engine.det_label if det_status == "ok" else None
+            detection_model_name = (
+                self._resolved_det_name() if det_status == "ok" else None
+            )
             detector_device_name = (
                 str(self.engine.det_device) if det_status == "ok" else None
             )
