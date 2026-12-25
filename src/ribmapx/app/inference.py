@@ -1,152 +1,64 @@
-"""Independent segmentation and optional post-NMS fracture inference."""
+"""Thin backend adapter wrapping the unified FRAC-04/APP-01 ``RibMapXPipeline``."""
 
 from __future__ import annotations
 
-import hashlib
-import json
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from time import perf_counter
 from typing import Any
 
 import numpy as np
 import torch
 from PIL import Image
-from safetensors.torch import load_file
 
-from ribmapx.preprocessing.vindr import (
-    LABELS,
-    image_tensor,
-    load_config,
-    prepare_grayscale,
+from ribmapx.association.matcher import MatcherConfig
+from ribmapx.pipeline.inference import (
+    REPO_ROOT,
+    RibMapXPipeline,
+    load_frac04_config,
+    load_segmentation_model,
 )
+from ribmapx.pipeline.registry import (
+    DEFAULT_FRAC04_CONFIG,
+    DEFAULT_LOCKED_VAL_CONFIG,
+    REAL_SPLIT_SHA256,
+    compute_sha256,
+    verify_segmentation_release_dir,
+)
+from ribmapx.preprocessing.vindr import LABELS, geometry, load_config
+from ribmapx.uncertainty.abstention import AbstentionConfig
 
 from .imaging import Film, png, presentation
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = REPO_ROOT
 DEFAULT_RELEASE = ROOT / "outputs/hf_release/rib-seg-drr-ft"
-SPLIT_SHA = "e3d5ce8c2648b4a9966244b11bd09aea9b130aa6fec2321eb957ea1162610bb6"
-Detector = Callable[[np.ndarray], np.ndarray]
+SPLIT_SHA = REAL_SPLIT_SHA256
+
+_ILLUSTRATION_BOXES: tuple[dict[str, Any], ...] = (
+    {"xyxy": [389, 628, 660, 838], "rib": "R6", "source": "illustration"},
+    {"xyxy": [1680, 985, 1955, 1195], "rib": "L8", "source": "illustration"},
+)
 
 
 def sha256(path: Path) -> str:
-    with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+    """Compute SHA-256 hex digest of a local file."""
+    return compute_sha256(path)
 
 
-def load_release(folder: Path, device: str) -> tuple[torch.nn.Module, dict]:
-    """Read local reviewed weights only. Never deserialize a training pickle here."""
-    from ribmapx.segmentation.model import build_model
-
-    spec = json.loads((folder / "config.json").read_text(encoding="utf-8"))
-    meta = json.loads((folder / "experiment.json").read_text(encoding="utf-8"))
-    experiment = meta["experiment_id"]
-    if (
-        experiment not in {"SEG-S0", "SEG-S1"}
-        or meta["seed"] != 42
-        or meta["real_split_sha256"] != SPLIT_SHA
-    ):
-        raise ValueError("Expected S0 or fine-tuned S1 with the frozen real split")
-    cfg = load_config(
-        ROOT
-        / "configs/segmentation"
-        / ("s0.yaml" if experiment == "SEG-S0" else "s1_finetune.yaml")
+def load_release(folder: Path, device: str) -> tuple[torch.nn.Module, dict[str, Any]]:
+    """Verify and load a local safetensors segmentation release directory."""
+    experiment, run_id, cfg_path, digest = verify_segmentation_release_dir(folder)
+    model, _, _ = load_segmentation_model(
+        folder / "model.safetensors",
+        cfg_path,
+        device=device,
+        expected_sha256=digest,
     )
-    contract = {
-        "architecture": "unetplusplus",
-        "encoder": "efficientnet-b0",
-        "in_channels": 3,
-        "num_classes": 20,
-        "label_order": list(LABELS),
-        "output": "logits",
-        "activation_for_inference": "sigmoid",
-        "threshold": 0.5,
-        "input_size": [512, 512],
-        "preprocessing": cfg["preprocessing"],
-        "multi_label": True,
-        "softmax_used": False,
-        "weights_file": "model.safetensors",
-    }
-    for key, expected in contract.items():
-        if spec.get(key) != expected:
-            raise ValueError(f"Incompatible release config: {key}")
-    path = folder / "model.safetensors"
-    digest = sha256(path)
-    if digest != meta["release_checkpoint"]["safetensors_sha256"]:
-        raise ValueError("Release checksum mismatch")
-    model = build_model(cfg, pretrained=False)
-    model.load_state_dict(load_file(path, device="cpu"), strict=True)
-    return model.eval().to(device), {
+    return model, {
         "name": experiment,
-        "run": str(meta["run_id"]),
+        "run": run_id,
         "sha256": digest,
+        "source": "local",
     }
-
-
-def load_detector(path: Path) -> Detector:
-    """Adapter for a local ONNX graph with preprocessing and post-NMS contract below."""
-    import onnxruntime as ort
-
-    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
-    (input_spec,) = session.get_inputs()
-    (output_spec,) = session.get_outputs()
-    if (
-        input_spec.type != "tensor(float)"
-        or len(input_spec.shape) != 4
-        or input_spec.shape[1] not in {1, 3}
-    ):
-        raise ValueError("Expected one float32 input [1,1|3,512,512]")
-    for axis, expected in ((0, 1), (2, 512), (3, 512)):
-        size = input_spec.shape[axis]
-        if isinstance(size, int) and size != expected:
-            raise ValueError("The detector must accept a 512x512 image at batch size 1")
-
-    def predict(gray: np.ndarray) -> np.ndarray:
-        x = np.repeat(gray[None, None].astype(np.float32), input_spec.shape[1], axis=1)
-        return session.run([output_spec.name], {input_spec.name: x})[0]
-
-    return predict
-
-
-def decode_boxes(rows: np.ndarray, geometry: dict) -> list[dict]:
-    """Post-NMS xyxy in padded pixels -> original pixels. No invented score cutoff."""
-    rows = np.asarray(rows)
-    if rows.ndim == 3 and rows.shape[0] == 1:
-        rows = rows[0]
-    if (
-        rows.ndim != 2
-        or rows.shape[1] not in (5, 6)
-        or len(rows) > 100
-        or rows.dtype.kind != "f"
-        or not np.isfinite(rows).all()
-        or (rows.shape[1] == 6 and (rows[:, 5] != 0).any())
-    ):
-        raise ValueError(
-            "Expected up to 100 finite fracture-only xyxy,score[,class=0] rows"
-        )
-    h, w = geometry["original_shape"]
-    nh, nw = geometry["resized_shape"]
-    top, _, left, _ = geometry["padding"]
-    results = []
-    for x1, y1, x2, y2, score in rows[:, :5].tolist():
-        if not (0 <= score <= 1 and 0 <= x1 < x2 <= 512 and 0 <= y1 < y2 <= 512):
-            raise ValueError("Out-of-contract detection")
-        box = np.clip(
-            (np.array([x1, y1, x2, y2]) - [left, top, left, top]) / [nw, nh, nw, nh],
-            0,
-            1,
-        )
-        if box[0] >= box[2] or box[1] >= box[3]:
-            raise ValueError("Detection entirely in padding")
-        results.append(
-            {
-                "xyxy": (box * [w, h, w, h]).tolist(),
-                "score": score,
-                "source": "detector",
-            }
-        )
-    return results
 
 
 def restore_indices(
@@ -154,7 +66,8 @@ def restore_indices(
 ) -> dict[str, list[int]]:
     """Match the evaluator's Pillow NEAREST tie-breaking on both axes.
 
-    Sending two index vectors avoids allocating twenty full-resolution masks.
+    Sending two index vectors avoids allocating twenty full-resolution masks
+    in the browser canvas layer.
     """
 
     def axis(size: int, target: int) -> list[int]:
@@ -166,24 +79,129 @@ def restore_indices(
     return {"x": axis(grid[1], shape[1]), "y": axis(grid[0], shape[0])}
 
 
-def associate(
-    box: list[float], masks: np.ndarray, lookup: dict[str, list[int]]
-) -> str | None:
-    """A tentative label only if exactly one rib contains the center. Abstain on overlap."""
-    x = lookup["x"][int((box[0] + box[2]) * 0.5)]
-    y = lookup["y"][int((box[1] + box[3]) * 0.5)]
-    indices = np.flatnonzero(masks[:, y, x])
-    return LABELS[indices[0]] if len(indices) == 1 else None
-
-
 @dataclass
 class Pipeline:
-    config: dict
-    device: str = "cpu"
-    model: torch.nn.Module | None = None
-    segmentation: dict | None = None
-    detector: Detector | None = None
-    detector_sha: str | None = None
+    """Web/desktop API adapter over the single unified ``RibMapXPipeline`` engine."""
+
+    engine: RibMapXPipeline
+
+    @property
+    def config(self) -> dict[str, Any]:
+        return self.engine.seg_config
+
+    @property
+    def device(self) -> str:
+        return str(self.engine.device)
+
+    @property
+    def detector_device(self) -> str | None:
+        return (
+            str(self.engine.det_device) if self.engine.det_model is not None else None
+        )
+
+    @property
+    def model(self) -> torch.nn.Module | None:
+        return self.engine.seg_model
+
+    @model.setter
+    def model(self, value: torch.nn.Module | None) -> None:
+        self.engine.seg_model = value
+
+    @property
+    def det_model(self) -> torch.nn.Module | None:
+        return self.engine.det_model
+
+    @det_model.setter
+    def det_model(self, value: torch.nn.Module | None) -> None:
+        self.engine.det_model = value
+
+    @property
+    def segmentation(self) -> dict[str, Any] | None:
+        return self.engine.seg_metadata
+
+    @segmentation.setter
+    def segmentation(self, value: dict[str, Any] | None) -> None:
+        self.engine.seg_metadata = value
+        if value and value.get("name"):
+            self.engine.seg_label = str(value["name"])
+
+    @property
+    def detector_info(self) -> dict[str, Any] | None:
+        return self.engine.det_metadata
+
+    @detector_info.setter
+    def detector_info(self, value: dict[str, Any] | None) -> None:
+        self.engine.det_metadata = value
+        if value and value.get("name"):
+            self.engine.det_label = str(value["name"])
+
+    @property
+    def detection_model(self) -> str | None:
+        if self.engine.det_model is None:
+            return None
+        return self.engine.det_label
+
+    @property
+    def detector_sha(self) -> str | None:
+        if self.engine.det_metadata is None:
+            return None
+        sha = self.engine.det_metadata.get("sha256")
+        return str(sha) if sha else None
+
+    @detector_sha.setter
+    def detector_sha(self, value: str | None) -> None:
+        if value is None:
+            if self.engine.det_metadata is not None:
+                self.engine.det_metadata["sha256"] = None
+            return
+        if self.engine.det_metadata is None:
+            self.engine.det_metadata = {
+                "name": self.engine.det_label,
+                "sha256": value,
+            }
+        else:
+            self.engine.det_metadata["sha256"] = value
+
+    @classmethod
+    def from_engine(cls, engine: RibMapXPipeline) -> Pipeline:
+        """Wrap an already-initialized ``RibMapXPipeline``."""
+        return cls(engine=engine)
+
+    @classmethod
+    def from_registry(
+        cls,
+        seg_model: str | None = "SEG-S1",
+        det_model: str | None = "F1-PROJECTED",
+        *,
+        seg_path: str | Path | None = None,
+        det_path: str | Path | None = None,
+        score_mode: str = "default",
+        device: str | torch.device = "auto",
+        det_device: str | torch.device | None = None,
+        cache_dir: str | Path | None = None,
+        hf_token: str | None = None,
+        local_files_only: bool = False,
+        verify_registry_sha: bool = True,
+        frac04_config_path: str | Path = DEFAULT_FRAC04_CONFIG,
+        locked_val_path: str | Path = DEFAULT_LOCKED_VAL_CONFIG,
+    ) -> Pipeline:
+        """Load, verify and initialize pinned models once via the unified registry."""
+        engine = RibMapXPipeline.from_registry(
+            seg_model=seg_model,
+            det_model=det_model,
+            seg_path=seg_path,
+            det_path=det_path,
+            score_mode=score_mode,
+            device=device,
+            det_device=det_device,
+            cache_dir=cache_dir,
+            hf_token=hf_token,
+            local_files_only=local_files_only,
+            verify_registry_sha=verify_registry_sha,
+            frac04_config_path=frac04_config_path,
+            locked_val_path=locked_val_path,
+        )
+        return cls(engine=engine)
 
     @classmethod
     def local(
@@ -191,97 +209,127 @@ class Pipeline:
         release: Path | None = None,
         detector: Path | None = None,
         device: str = "cpu",
+        *,
+        seg_model: str | None = None,
+        det_model: str | None = None,
+        score_mode: str = "default",
+        det_device: str | None = None,
     ) -> Pipeline:
-        pipeline = cls(load_config(ROOT / "configs/segmentation/s0.yaml"), device)
-        if release is not None:
-            pipeline.model, pipeline.segmentation = load_release(release, device)
-        if detector is not None:
-            pipeline.detector = load_detector(detector)
-            pipeline.detector_sha = sha256(detector)
-        return pipeline
+        """Create a viewer-only or local-checkpoint pipeline without network fetches."""
+        if release is None and detector is None:
+            frac04 = load_frac04_config()
+            seg_cfg = load_config(ROOT / "configs/segmentation/s0.yaml")
+            det_cfg_path = ROOT / frac04["models"]["detection"]["F0"]["config_path"]
+            import yaml
 
-    @torch.inference_mode()
-    def segment(self, gray: np.ndarray, geometry: dict) -> np.ndarray:
-        assert self.model is not None
-        x = image_tensor(gray, self.config)[None].to(self.device)
-        logits = self.model(x)
-        if (
-            logits.shape != (1, len(LABELS), 512, 512)
-            or not torch.isfinite(logits).all()
-        ):
-            raise ValueError("Invalid segmentation output")
-        nh, nw = geometry["resized_shape"]
-        top, _, left, _ = geometry["padding"]
-        raw = logits[0, :, top : top + nh, left : left + nw]
-        return (raw.sigmoid() >= self.config["model"]["threshold"]).cpu().numpy()
+            det_cfg = yaml.safe_load(det_cfg_path.read_text(encoding="utf-8"))
+            engine = RibMapXPipeline(
+                seg_model=None,
+                seg_config=seg_cfg,
+                det_model=None,
+                det_config=det_cfg,
+                matcher_config=MatcherConfig.from_mapping(frac04["association"]),
+                abstention_config=AbstentionConfig.from_mapping(frac04["abstention"]),
+                device=device,
+                det_device=det_device,
+            )
+            return cls(engine=engine)
+
+        # Local release directories repackaged by scripts/prepare_hf_release.py verify
+        # their own config.json + experiment.json + safetensors_sha256 contract.
+        return cls.from_registry(
+            seg_model=seg_model if release is not None else None,
+            det_model=det_model if detector is not None else None,
+            seg_path=release,
+            det_path=detector,
+            score_mode=score_mode,
+            device=device,
+            det_device=det_device,
+            local_files_only=True,
+            verify_registry_sha=not (
+                (release is not None and Path(release).is_dir())
+                or (detector is not None and Path(detector).is_dir())
+            ),
+        )
 
     def analyze(self, film: Film, *, sample: bool = False) -> dict[str, Any]:
-        gray, geometry = prepare_grayscale(film.pixels, self.config)
-        h, w = film.pixels.shape
-        lookup = restore_indices(geometry["resized_shape"], (h, w))
-        masks = None
-        segmentation_status = detection_status = "unavailable"
-        boxes = []
-        # Time successful model calls only, not upload, PNG encoding or review.
-        inference_seconds = 0.0
-        if self.model is not None:
-            try:
-                start = perf_counter()
-                masks = self.segment(gray, geometry)
-                inference_seconds += perf_counter() - start
-                segmentation_status = "ok"
-            except (RuntimeError, ValueError, TypeError, AttributeError):
-                segmentation_status = "failed"
+        """Run unified inference and encode the APP-02 viewer API response envelope."""
+        h, w = int(film.pixels.shape[0]), int(film.pixels.shape[1])
+        out = self.engine.run_inference(
+            film.pixels,
+            run_segmentation=True,
+            run_detection=not sample,
+            return_unpadded_probs=True,
+            isolate_branch_errors=True,
+        )
+        seg_status = out["segmentation_status"]
+        det_status = "illustration" if sample else out["detection_status"]
+
+        mask_threshold = float(self.engine.matcher_config.mask_threshold)
+        masks_b64: list[str] = []
+        lookup: dict[str, list[int]] | None = None
+        if seg_status == "ok" and "unpadded_rib_probs" in out:
+            seg_geom = out["seg_geometry"]
+            assert seg_geom is not None
+            nh, nw = (
+                int(seg_geom["resized_shape"][0]),
+                int(seg_geom["resized_shape"][1]),
+            )
+            lookup = restore_indices((nh, nw), (h, w))
+            unpadded_bin = (out["unpadded_rib_probs"] >= mask_threshold).astype(
+                np.uint8
+            ) * 255
+            masks_b64 = [png(channel) for channel in unpadded_bin]
+            geom_payload: dict[str, Any] = {
+                "original_shape": tuple(seg_geom["original_shape"]),
+                "resized_shape": tuple(seg_geom["resized_shape"]),
+                "padding": tuple(seg_geom["padding"]),
+            }
+        else:
+            geom_payload = geometry((h, w), self.config["preprocessing"]["input_size"])
+
         if sample:
-            # UI demonstration only. No claim about the source radiograph.
-            boxes = [
-                {"xyxy": [389, 628, 660, 838], "rib": "R6", "source": "illustration"},
-                {
-                    "xyxy": [1680, 985, 1955, 1195],
-                    "rib": "L8",
-                    "source": "illustration",
-                },
-            ]
-            detection_status = "illustration"
-        elif self.detector is not None:
-            try:
-                start = perf_counter()
-                rows = self.detector(gray)
-                elapsed = perf_counter() - start
-                boxes = decode_boxes(rows, geometry)
-                for box in boxes:
-                    box["rib"] = (
-                        associate(box["xyxy"], masks, lookup)
-                        if masks is not None
-                        else None
-                    )
-                inference_seconds += elapsed
-                detection_status = "ok"
-            except Exception:  # noqa: BLE001 - isolate third-party detector failures
-                # Native runtime errors may include local paths. Never forward them.
-                boxes = []
-                detection_status = "failed"
+            boxes: list[dict[str, Any]] = [dict(b) for b in _ILLUSTRATION_BOXES]
+            associations: list[dict[str, Any]] = []
+            detection_model_name: str | None = None
+            detector_device_name: str | None = None
+            detector_meta: dict[str, Any] | None = None
+            detector_sha256: str | None = None
+        else:
+            boxes = []
+            associations = out["associations"] if det_status == "ok" else []
+            detection_model_name = self.engine.det_label if det_status == "ok" else None
+            detector_device_name = (
+                str(self.engine.det_device) if det_status == "ok" else None
+            )
+            detector_meta = self.detector_info if det_status == "ok" else None
+            detector_sha256 = self.detector_sha
+
         return {
             "sample": sample,
             **presentation(film),
+            "original_shape_hw": [h, w],
             "view": "PA" if sample else film.view,
-            "geometry": geometry,
-            "restore": lookup if masks is not None else None,
+            "geometry": geom_payload,
+            "det_geometry": None if sample else out["det_geometry"],
+            "restore": lookup,
             "mask_encoding": "unpadded PNG 0/255, resize nearest to original",
-            "segmentation": segmentation_status,
-            "detection": detection_status,
-            "segmenter": self.segmentation,
-            "inference_ms": round(inference_seconds * 1000, 2)
-            if "ok" in (segmentation_status, detection_status)
+            "segmentation": seg_status,
+            "detection": det_status,
+            "segmentation_model": self.engine.seg_label
+            if self.engine.seg_model is not None
             else None,
-            "device": self.device,
-            "detection_model": "ONNX" if detection_status == "ok" else None,
-            "detector_device": "cpu" if detection_status == "ok" else None,
-            "detector_sha256": None if sample else self.detector_sha,
+            "segmenter": self.segmentation,
+            "detection_model": detection_model_name,
+            "detector": detector_meta,
+            "detector_device": detector_device_name,
+            "detector_sha256": detector_sha256,
+            "score_threshold": None if sample else out["score_threshold"],
+            "device": str(self.engine.device),
+            "inference_ms": out["inference_ms"],
             "labels": LABELS,
-            "threshold": self.config["model"]["threshold"],
-            "masks": [png(m.astype(np.uint8) * 255) for m in masks]
-            if masks is not None
-            else [],
+            "threshold": mask_threshold,
+            "masks": masks_b64,
+            "associations": associations,
             "boxes": boxes,
         }

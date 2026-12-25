@@ -1,4 +1,6 @@
-"""Run the local RibMap-X viewer from a repository checkout."""
+"""Run the local RibMap-X server with the unified FRAC-04/APP-01 inference engine."""
+
+from __future__ import annotations
 
 import argparse
 import os
@@ -16,7 +18,7 @@ from ribmapx.app.pacs import Archive
 from ribmapx.app.server import SAMPLE_PATH, create_app
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument(
@@ -24,25 +26,139 @@ def main() -> None:
         action="store_true",
         help="Stage the checksum-pinned CC0 film once",
     )
-    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument("--release", type=Path, help="Local S0/S1 release directory")
-    group.add_argument(
-        "--no-seg", action="store_true", help="Viewer only, skip default SEG-S1"
+    parser.add_argument(
+        "--device",
+        default="auto",
+        help="Primary inference device: auto, cpu, cuda, or cuda:N",
     )
     parser.add_argument(
-        "--detector", type=Path, help="Local post-NMS fracture ONNX graph"
+        "--det-device",
+        default=None,
+        help="Optional separate device for the fracture detector",
     )
-    args = parser.parse_args()
-    release = args.release
-    if not release and not args.no_seg and DEFAULT_RELEASE.is_dir():
-        release = DEFAULT_RELEASE
+    parser.add_argument(
+        "--seg-model",
+        choices=("SEG-S1", "SEG-S0", "none"),
+        default=None,
+        help="Pinned segmentation model (default: SEG-S1)",
+    )
+    parser.add_argument(
+        "--det-model",
+        choices=("F1-PROJECTED", "F0", "none"),
+        default=None,
+        help="Pinned fracture detector (default: F1-PROJECTED)",
+    )
+    parser.add_argument(
+        "--score-mode",
+        choices=("default", "val_fp_0.5"),
+        default="default",
+        help="Locked operating threshold mode from xraydar_val_locked_v1.json",
+    )
+    seg_group = parser.add_mutually_exclusive_group()
+    seg_group.add_argument(
+        "--release",
+        "--seg-checkpoint",
+        dest="release",
+        type=Path,
+        help="Local S0/S1 release directory or verified checkpoint (.safetensors/.pt)",
+    )
+    seg_group.add_argument(
+        "--no-seg", action="store_true", help="Disable rib segmentation branch"
+    )
+    det_group = parser.add_mutually_exclusive_group()
+    det_group.add_argument(
+        "--detector",
+        "--det-checkpoint",
+        dest="detector",
+        type=Path,
+        help="Local FRAC-03 F0/F1 release directory or verified checkpoint (.safetensors/.pt)",
+    )
+    det_group.add_argument(
+        "--no-det", action="store_true", help="Disable fracture detection branch"
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Optional Hugging Face cache directory",
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Use locally cached/staged artifacts only (disable HF network fetches)",
+    )
+    return parser
+
+
+def resolve_startup_pipeline(args: argparse.Namespace) -> Pipeline:
+    """Resolve CLI flags into a single startup-verified ``Pipeline``."""
+    seg_disabled = args.no_seg or args.seg_model == "none"
+    det_disabled = args.no_det or args.det_model == "none"
+
+    seg_path: Path | None = None if seg_disabled else args.release
+    det_path: Path | None = None if det_disabled else args.detector
+
+    # Preserve legacy `--release <dir>` check_viewer.py behavior (no detector unless requested).
+    if (
+        args.release is not None
+        and args.det_model is None
+        and args.detector is None
+        and not args.no_det
+    ):
+        det_disabled = True
+
+    if seg_disabled:
+        seg_id: str | None = None
+    elif seg_path is not None or args.seg_model is not None:
+        seg_id = args.seg_model
+    elif DEFAULT_RELEASE.is_dir():
+        seg_path = DEFAULT_RELEASE
+        seg_id = None
+    else:
+        seg_id = "SEG-S1"
+
+    if det_disabled:
+        det_id: str | None = None
+    elif det_path is not None:
+        det_id = args.det_model
+    else:
+        det_id = args.det_model or "F1-PROJECTED"
+
+    if seg_id is None and seg_path is None and det_id is None and det_path is None:
+        return Pipeline.local(device=args.device, det_device=args.det_device)
+
+    verify_registry_sha = not (
+        (seg_path is not None and seg_path.is_dir())
+        or (det_path is not None and det_path.is_dir())
+    )
+    return Pipeline.from_registry(
+        seg_model=seg_id,
+        det_model=det_id,
+        seg_path=seg_path,
+        det_path=det_path,
+        score_mode=args.score_mode,
+        device=args.device,
+        det_device=args.det_device,
+        cache_dir=args.cache_dir,
+        local_files_only=args.offline,
+        verify_registry_sha=verify_registry_sha,
+    )
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
     if args.fetch_sample:
         sample_bytes(SAMPLE_PATH, fetch=True)
     torch.set_num_threads(min(4, os.cpu_count() or 1))
-    pipeline = Pipeline.local(release, args.detector, args.device)
+    pipeline = resolve_startup_pipeline(args)
     print("Segmentation:", pipeline.segmentation or "not configured", flush=True)
-    print("Detector:", pipeline.detector_sha or "not configured", flush=True)
+    print("Detector:", pipeline.detector_info or "not configured", flush=True)
+    print(
+        "Device:",
+        pipeline.device,
+        f"(detector: {pipeline.detector_device})" if pipeline.detector_device else "",
+        flush=True,
+    )
     uvicorn.run(
         create_app(pipeline, archive=Archive.configured()),
         host="127.0.0.1",

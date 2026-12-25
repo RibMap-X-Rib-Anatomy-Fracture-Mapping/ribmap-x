@@ -72,7 +72,10 @@ def create_app(
                 "pacs": archive is not None,
                 "segmentation": pipeline.segmentation,
                 "detector": pipeline.detector_sha,
+                "detection_model": pipeline.detection_model,
+                "detector_info": pipeline.detector_info,
                 "device": pipeline.device,
+                "detector_device": pipeline.detector_device,
                 "max_bytes": MAX_UPLOAD,
             }
         )
