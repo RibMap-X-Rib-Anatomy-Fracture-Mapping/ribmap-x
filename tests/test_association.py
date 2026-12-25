@@ -790,10 +790,16 @@ def test_xraydar_test_mode_negative_guards(
 
 def test_round2_fail_closed_and_json_safety() -> None:
     cfg = load_frac04_config("configs/association/frac04.yaml")
-    # P1-2: expected_weight_sha256 fails closed when .safetensors is unpinned (SEG-S1).
+    # P1-2: expected_weight_sha256 resolves pinned HF safetensors for SEG-S1 and
+    # fails closed when .safetensors is unpinned (SEG-S0 only publishes best.pt).
     seg_s1 = cfg["models"]["segmentation"]["SEG-S1"]
-    with pytest.raises(ValueError, match="No pinned safetensors_sha256"):
+    assert (
         expected_weight_sha256(seg_s1, "model.safetensors")
+        == "40a204175555ebb1f0cedbf47722c936c63d43b63f83c13c816c910a96ba3660"
+    )
+    seg_s0 = cfg["models"]["segmentation"]["SEG-S0"]
+    with pytest.raises(ValueError, match="No pinned safetensors_sha256"):
+        expected_weight_sha256(seg_s0, "model.safetensors")
 
     # P2: NaN/Inf bbox serializes cleanly with json.dumps(..., allow_nan=False).
     masks = _empty_masks(64, 64)

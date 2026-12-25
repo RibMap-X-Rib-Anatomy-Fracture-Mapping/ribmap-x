@@ -256,14 +256,19 @@ holdout result is claimed.** See the handoff before running production.
 | [docs/viewer.md](viewer.md) | Vietnamese startup, controls, formats, model integration and export instructions. |
 | [docs/viewer_handoff.md](viewer_handoff.md) | Release hashes, data boundaries, verification and next steps. |
 | [docs/app_task2_handoff.md](app_task2_handoff.md) | APP-02 viewer API expectations, local checks and APP-01 integration boundary. |
+| [docs/app_task1_handoff.md](app_task1_handoff.md) | APP-01 unified inference engine, HF pinned model registry, HTTP API spec, equivalence checks and minimal runtime dependencies. |
+| `src/ribmapx/pipeline/registry.py` | Pinned Hugging Face/local model artifact resolver (`ModelArtifact`, `resolve_model_artifact`), fail-closed SHA-256 + release metadata verification, locked operating thresholds (`resolve_operating_threshold`), and `auto`/`cpu`/`cuda` device resolution. |
+| `src/ribmapx/pipeline/inference.py` | Single canonical runtime/research inference engine (`RibMapXPipeline`, `from_registry`, `predict_segmentation_detailed`, `run_inference`, `predict_image`, CLI `python -m ribmapx.pipeline.inference`) sharing `vindr` preprocessing. |
 | `src/ribmapx/app/static/layers.js`, `findings.js` | Per-film independent layer filters; FRAC-04 association and detector display, including abstention. |
 | `tests/browser/check_associations.py` | Synthetic PNG/JPEG, FRAC-04 matcher, both API representations, empty channels, partial failures, overlap, review, draft and export in Chrome. |
-| `scripts/viewer.py` | CLI for localhost with optional `--fetch-sample`, `--release`, `--no-seg`, `--device`, `--detector` and `--port`. |
+| `scripts/viewer.py` | Unified localhost launcher (`--seg-model`, `--det-model`, `--score-mode`, `--release/--seg-checkpoint`, `--detector/--det-checkpoint`, `--no-seg`, `--no-det`, `--device`, `--det-device`, `--cache-dir`, `--offline`, `--fetch-sample`, `--port`). |
 | `src/ribmapx/preprocessing/vindr.py` | Shared `dicom_pixels`, `prepare_grayscale` and `image_tensor`. The existing training API is unchanged. |
 | `src/ribmapx/app/imaging.py`, `display.py` | `decode`, `Film`, `sample_bytes`, `png`, `preview`, `presentation`, `dicom_display` and `spacing` for bounded decoding, pinned example, modality and VOI tables and calibration metadata. |
 | `src/ribmapx/app/pacs.py` | Optional `Archive.configured()`, `search(query)` and `retrieve(handle)` for a fixed read-only DICOMweb endpoint. No live server is needed for tests. |
-| `src/ribmapx/app/inference.py` | `Pipeline.local`, `Pipeline.analyze`, `load_release`, `load_detector`, `decode_boxes`, `restore_indices` and `associate`. Separate segmentation and detection with model/device metadata and successful-call timing. |
-| `src/ribmapx/app/server.py` | `create_app(pipeline, sample_path, *, archive=None)` serves local assets, status, sample, analysis, prior-only decoding and PACS search/retrieve. |
+| `src/ribmapx/app/inference.py` | Thin backend adapter (`Pipeline.from_registry`, `Pipeline.from_engine`, `Pipeline.local`, `Pipeline.analyze`, `load_release`, `restore_indices`) delegating directly to `RibMapXPipeline` (legacy ONNX & center-only association removed). |
+| `src/ribmapx/app/server.py` | `create_app(pipeline, sample_path, *, archive=None)` serves local assets, enriched `/api/status`, `/api/sample`, `/api/analyze`, `/api/reference` and `/api/pacs/*`. |
+| `requirements_runtime.txt` | Minimal runtime deployment dependency list (inference engine + Starlette/Uvicorn backend only; no training/DRR/eval/ONNX packages). |
+| `tests/test_inference_engine.py` | Unit, integration (`TestClient`), FRAC-04-vs-HTTP equivalence (DICOM/PNG), CLI routing, and runtime import-isolation tests. |
 | `src/ribmapx/app/static/` | `index.html`, `desk.css`, `mark.svg`, local Manrope files and OFL. `app.js` handles interactions, `film.js` renders and exports, `atlas.js` draws an illustrative rib selector, `motion.js` controls the sample tour. |
 | `src/ribmapx/app/static/annotations.js`, `measurement.js` | `BoxHistory` keeps one history for geometry, lines, calibration and review decisions. `handleAt`, `adjustBox`, `distance`, `calibrated` and `paintLines` operate in original coordinates. |
 | `src/ribmapx/app/static/windowing.js`, `tone.js`, `comparison.js` | VOI functions, per-film display controls and linked or independent viewports. |

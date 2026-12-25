@@ -16,12 +16,17 @@ models:
     SEG-S0:
       hf_repo: ribmap-x-team/rib-seg-no-drr
       hf_revision: 7f1ae11a2f54e14c52eb5da8765a95bc916a16e6
+      hf_filename: best.pt
+      run_id: SEG-S0-42-001
       config_path: configs/segmentation/s0.yaml
       checkpoint_sha256: 5194474bae21cb75775ad7980c8291fe11edbf6f9c6f86328063410527712eb6
       mask_threshold: 0.50
     SEG-S1:
       hf_repo: ribmap-x-team/rib-seg-drr-ft
       hf_revision: 28a3dd4c6cb47fb5022f6031c2227f8e145c3029
+      hf_filename: model.safetensors
+      run_id: SEG-S1-42-001
+      safetensors_sha256: 40a204175555ebb1f0cedbf47722c936c63d43b63f83c13c816c910a96ba3660
       config_path: configs/segmentation/s1_finetune.yaml
       checkpoint_sha256: 14c1bbe553091b0199f046e359e28425a0b84e3d9eedcb88c901bb9f396a6af8
       mask_threshold: 0.50
@@ -34,10 +39,12 @@ models:
       diagnostic_only: true
   detection:
     default: F0
+    app_default: F1-PROJECTED
     F0:
       hf_repo: ribmap-x-team/rib-frac-det-f0
       hf_revision: 46e75daf519bb6fa961cedcd99d2c1aac9d176a9
       hf_filename: model.safetensors
+      run_id: XRAYDAR-DET-F0-42-001
       safetensors_sha256: 2986375d9424b4d662a2eed8dc66e3c32bdbb6c9b92c7dee1b3627d1d40328ca
       config_path: configs/detection/frac03.yaml
       checkpoint_sha256: 6b926e25acc2839742a79c4d65d4c687c5d0b1dad3bff905589d3823e41e60ed
@@ -46,6 +53,7 @@ models:
       hf_repo: ribmap-x-team/rib-frac-det-f1-projected
       hf_revision: 7e85030abf6555418ede050cd6d0e0616dfa74f2
       hf_filename: model.safetensors
+      run_id: XRAYDAR-DET-F1-PROJECTED-42-001
       safetensors_sha256: ded4bf9d446efca0fe33c680a5d81d0f1e32bb2e4271f51fcf938e70ab728f52
       config_path: configs/detection/frac03.yaml
       checkpoint_sha256: a7df69e44f5a380b90ea70d0507e63c225716a073b594ce841bcdcc8cde9af99
