@@ -110,11 +110,18 @@ def restore(prediction: dict[str, Tensor], meta: dict) -> dict[str, Tensor]:
     top, _, left, _ = meta["padding"]
     boxes = prediction["boxes"].detach().cpu().float().clone()
     scores = prediction["scores"].detach().cpu().float()
+    labels = prediction["labels"].detach().cpu()
     if (
-        not torch.isfinite(boxes).all()
+        boxes.ndim != 2
+        or boxes.shape[1] != 4
+        or scores.ndim != 1
+        or labels.ndim != 1
+        or not (len(boxes) == len(scores) == len(labels))
+        or not torch.isfinite(boxes).all()
         or not torch.isfinite(scores).all()
+        or not ((scores >= 0.0) & (scores <= 1.0)).all()
         or not (boxes[:, 2:] > boxes[:, :2]).all()
-        or not (prediction["labels"] == 1).all()
+        or not (labels == 1).all()
     ):
         raise ValueError("Invalid detector output")
     boxes[:, 0::2].sub_(left).mul_(w / nw).clamp_(0, w)

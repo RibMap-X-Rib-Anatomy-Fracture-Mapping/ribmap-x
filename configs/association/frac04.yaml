@@ -39,6 +39,7 @@ models:
       diagnostic_only: true
   detection:
     default: F0
+    app_default: F1-PROJECTED
     F0:
       hf_repo: ribmap-x-team/rib-frac-det-f0
       hf_revision: 46e75daf519bb6fa961cedcd99d2c1aac9d176a9

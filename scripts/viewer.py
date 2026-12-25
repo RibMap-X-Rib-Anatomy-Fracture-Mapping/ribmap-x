@@ -57,10 +57,16 @@ def build_parser() -> argparse.ArgumentParser:
     seg_group = parser.add_mutually_exclusive_group()
     seg_group.add_argument(
         "--release",
-        "--seg-checkpoint",
-        dest="release",
         type=Path,
-        help="Local S0/S1 release directory or verified checkpoint (.safetensors/.pt)",
+        help=(
+            "Local S0/S1 release directory (preserves legacy viewer-only check behavior "
+            "without a detector unless --det-model or --detector is also supplied)"
+        ),
+    )
+    seg_group.add_argument(
+        "--seg-checkpoint",
+        type=Path,
+        help="Local verified segmentation checkpoint file (.safetensors/.pt); requires --seg-model",
     )
     seg_group.add_argument(
         "--no-seg", action="store_true", help="Disable rib segmentation branch"
@@ -71,7 +77,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--det-checkpoint",
         dest="detector",
         type=Path,
-        help="Local FRAC-03 F0/F1 release directory or verified checkpoint (.safetensors/.pt)",
+        help=(
+            "Local FRAC-03 F0/F1 release directory or verified checkpoint (.safetensors/.pt; "
+            "standalone checkpoint files require --det-model)"
+        ),
     )
     det_group.add_argument(
         "--no-det", action="store_true", help="Disable fracture detection branch"
@@ -95,12 +104,16 @@ def resolve_startup_pipeline(args: argparse.Namespace) -> Pipeline:
     seg_disabled = args.no_seg or args.seg_model == "none"
     det_disabled = args.no_det or args.det_model == "none"
 
-    seg_path: Path | None = None if seg_disabled else args.release
+    seg_path: Path | None = (
+        None if seg_disabled else (args.release or args.seg_checkpoint)
+    )
     det_path: Path | None = None if det_disabled else args.detector
 
-    # Preserve legacy `--release <dir>` check_viewer.py behavior (no detector unless requested).
+    # Preserve legacy `--release <dir>` check_viewer.py behavior ONLY for explicit
+    # release directories when no detector flag was passed.
     if (
         args.release is not None
+        and args.release.is_dir()
         and args.det_model is None
         and args.detector is None
         and not args.no_det
@@ -127,10 +140,13 @@ def resolve_startup_pipeline(args: argparse.Namespace) -> Pipeline:
     if seg_id is None and seg_path is None and det_id is None and det_path is None:
         return Pipeline.local(device=args.device, det_device=args.det_device)
 
-    verify_registry_sha = not (
-        (seg_path is not None and seg_path.is_dir())
-        or (det_path is not None and det_path.is_dir())
-    )
+    # Per-branch SHA verification: NEVER disable registry SHA on HF fetches or
+    # standalone checkpoint files; only relax registry SHA for a branch that
+    # explicitly points at a locally repackaged release directory (whose own
+    # config.json + experiment.json + model.safetensors digest is still verified).
+    verify_seg_registry_sha = not (seg_path is not None and seg_path.is_dir())
+    verify_det_registry_sha = not (det_path is not None and det_path.is_dir())
+
     return Pipeline.from_registry(
         seg_model=seg_id,
         det_model=det_id,
@@ -141,7 +157,8 @@ def resolve_startup_pipeline(args: argparse.Namespace) -> Pipeline:
         det_device=args.det_device,
         cache_dir=args.cache_dir,
         local_files_only=args.offline,
-        verify_registry_sha=verify_registry_sha,
+        verify_seg_registry_sha=verify_seg_registry_sha,
+        verify_det_registry_sha=verify_det_registry_sha,
     )
 
 

@@ -13,6 +13,7 @@ pixel grid** before anatomical association and fail-closed abstention.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 from collections.abc import Mapping
 from pathlib import Path
@@ -22,13 +23,14 @@ from typing import Any
 import cv2
 import numpy as np
 import torch
-import yaml
+from PIL import Image
 from torch import Tensor, nn
 
 from ribmapx.association.matcher import (
     AssociationResult,
     MatcherConfig,
     associate_detections,
+    associate_with_context,
 )
 from ribmapx.detection.data import prepare as prepare_det_image
 from ribmapx.detection.data import restore as restore_det_prediction
@@ -38,6 +40,8 @@ from ribmapx.pipeline.registry import (
     DEFAULT_LOCKED_VAL_CONFIG,
     REPO_ROOT,
     ModelArtifact,
+    expected_weight_sha256,
+    load_yaml_or_json,
     resolve_device,
     resolve_model_artifact,
     resolve_operating_threshold,
@@ -45,44 +49,19 @@ from ribmapx.pipeline.registry import (
     verify_sha256,
 )
 from ribmapx.preprocessing.vindr import (
-    Source,
+    MAX_BYTES,
+    MAX_PIXELS,
+    dicom_pixels,
     image_tensor,
     prepare_grayscale,
-    read_image,
 )
 from ribmapx.segmentation.model import RIB_LABELS, build_model
 from ribmapx.uncertainty.abstention import AbstentionConfig
 
 
-def expected_weight_sha256(
-    entry: Mapping[str, Any], checkpoint_path: str | Path
-) -> str:
-    """Select the pinned SHA-256 matching the checkpoint format (fail closed)."""
-    suffix = Path(checkpoint_path).suffix.lower()
-    key = "safetensors_sha256" if suffix == ".safetensors" else "checkpoint_sha256"
-    digest = entry.get(key)
-    if not isinstance(digest, str) or not digest.strip():
-        raise ValueError(
-            f"No pinned {key} for {suffix or 'checkpoint'} weight {checkpoint_path!r}"
-        )
-    return digest.strip()
-
-
 def verify_file_sha256(path: str | Path, expected_sha256: str | None) -> str:
     """Compute SHA-256 of ``path`` and fail closed when ``expected_sha256`` mismatches."""
     return verify_sha256(path, expected_sha256)
-
-
-def _load_yaml_or_json(path: str | Path) -> dict[str, Any]:
-    target = resolve_repo_path(path)
-    text = target.read_text(encoding="utf-8")
-    if target.suffix.lower() == ".json":
-        data = json.loads(text)
-    else:
-        data = yaml.safe_load(text)
-    if not isinstance(data, dict):
-        raise TypeError(f"Expected mapping config in {target}")
-    return data
 
 
 def _extract_state_dict(
@@ -113,7 +92,7 @@ def load_frac04_config(
     path: str | Path = DEFAULT_FRAC04_CONFIG,
 ) -> dict[str, Any]:
     """Load and validate locked FRAC-04 configuration."""
-    cfg = _load_yaml_or_json(path)
+    cfg = load_yaml_or_json(path)
     if tuple(cfg["labels"]["order"]) != RIB_LABELS:
         raise ValueError("FRAC-04 requires canonical label order R1..R10, L1..L10")
     MatcherConfig.from_mapping(cfg["association"])
@@ -131,7 +110,7 @@ def load_segmentation_model(
     """Load locked U-Net++/EfficientNet-B0 segmentation checkpoint (strict=True)."""
     ckpt_path = Path(checkpoint_path)
     digest = verify_file_sha256(ckpt_path, expected_sha256)
-    config = _load_yaml_or_json(config_path)
+    config = load_yaml_or_json(config_path)
     state_dict, _ = _extract_state_dict(ckpt_path)
     model = build_model(config, pretrained=False)
     model.load_state_dict(state_dict, strict=True)
@@ -149,7 +128,7 @@ def load_detection_model(
     """Load locked FRAC-03 Faster R-CNN detector checkpoint (strict=True)."""
     ckpt_path = Path(checkpoint_path)
     digest = verify_file_sha256(ckpt_path, expected_sha256)
-    config = _load_yaml_or_json(config_path)
+    config = load_yaml_or_json(config_path)
     state_dict, _ = _extract_state_dict(ckpt_path)
     model = FractureDetector(config, pretrained=False)
     model.load_state_dict(state_dict, strict=True)
@@ -195,10 +174,42 @@ def restore_prob_mask_to_original(
 def read_radiograph(
     path: str | Path, *, expected_sha256: str | None = None
 ) -> np.ndarray:
-    """Read a PNG, JPEG or single-frame monochrome DICOM radiograph with optional SHA check."""
+    """Read a PNG, JPEG or single-frame monochrome DICOM radiograph with safety checks.
+
+    Matches ``ribmapx.app.imaging.decode`` orientation and transparency guards:
+    detects DICOM via Part 10 magic bytes (or extension), restricts raster inputs
+    to single-frame PNG/JPEG, rejects EXIF orientation tag 274 != 1, and rejects
+    non-opaque alpha/palette transparency.
+    """
     target = Path(path).resolve()
     verify_file_sha256(target, expected_sha256)
-    return read_image(Source(target.parent), target.name)
+    size = target.stat().st_size
+    if size == 0 or size > MAX_BYTES:
+        raise ValueError(f"Radiograph file size out of bounds ({size} bytes): {target}")
+    raw = target.read_bytes()
+    is_dicom = raw[128:132] == b"DICM" or target.suffix.lower() in {".dcm", ".dicom"}
+    if is_dicom:
+        import pydicom
+
+        ds = pydicom.dcmread(io.BytesIO(raw))
+        image = dicom_pixels(ds)
+    else:
+        with Image.open(io.BytesIO(raw), formats=("PNG", "JPEG")) as im:
+            if im.width * im.height > MAX_PIXELS:
+                raise ValueError("Image exceeds pixel limit")
+            if getattr(im, "n_frames", 1) != 1 or im.getexif().get(274, 1) != 1:
+                raise ValueError(
+                    "Multi-frame or EXIF-rotated radiographs are not supported"
+                )
+            if "transparency" in im.info or (
+                "A" in im.getbands() and im.getchannel("A").getextrema() != (255, 255)
+            ):
+                raise ValueError("Non-opaque transparency requires explicit handling")
+            mono = im if im.mode in {"I", "I;16", "F", "L"} else im.convert("L")
+            image = np.asarray(mono, dtype=np.float32)
+    if image.ndim != 2 or not np.isfinite(image).all():
+        raise ValueError("Expected finite grayscale image")
+    return image
 
 
 def _sync_if_cuda(device: torch.device) -> None:
@@ -206,9 +217,10 @@ def _sync_if_cuda(device: torch.device) -> None:
         torch.cuda.synchronize(device)
 
 
-def _release_cuda_cache(device: torch.device) -> None:
+def _clear_cuda_cache_on_error(device: torch.device) -> None:
     if device.type == "cuda" and torch.cuda.is_available():
-        torch.cuda.empty_cache()
+        with torch.cuda.device(device):
+            torch.cuda.empty_cache()
 
 
 class RibMapXPipeline:
@@ -272,7 +284,8 @@ class RibMapXPipeline:
         cache_dir: str | Path | None = None,
         hf_token: str | None = None,
         local_files_only: bool = False,
-        verify_registry_sha: bool = True,
+        verify_seg_registry_sha: bool = True,
+        verify_det_registry_sha: bool = True,
         frac04_config_path: str | Path = DEFAULT_FRAC04_CONFIG,
         locked_val_path: str | Path = DEFAULT_LOCKED_VAL_CONFIG,
     ) -> RibMapXPipeline:
@@ -282,7 +295,7 @@ class RibMapXPipeline:
         det_dev = resolve_device(det_device) if det_device is not None else seg_dev
 
         loaded_seg: nn.Module | None = None
-        loaded_seg_cfg: dict[str, Any] = _load_yaml_or_json(
+        loaded_seg_cfg: dict[str, Any] = load_yaml_or_json(
             cfg["models"]["segmentation"]["SEG-S1"]["config_path"]
         )
         seg_label = "segmentation"
@@ -296,7 +309,7 @@ class RibMapXPipeline:
                 cache_dir=cache_dir,
                 hf_token=hf_token,
                 local_files_only=local_files_only,
-                verify_registry_sha=verify_registry_sha,
+                verify_registry_sha=verify_seg_registry_sha,
             )
             loaded_seg, loaded_seg_cfg, _ = load_segmentation_model(
                 seg_artifact.checkpoint_path,
@@ -308,7 +321,7 @@ class RibMapXPipeline:
             seg_meta = seg_artifact.to_metadata()
 
         loaded_det: nn.Module | None = None
-        loaded_det_cfg: dict[str, Any] = _load_yaml_or_json(
+        loaded_det_cfg: dict[str, Any] = load_yaml_or_json(
             cfg["models"]["detection"]["F0"]["config_path"]
         )
         det_label = "detector"
@@ -323,7 +336,7 @@ class RibMapXPipeline:
                 cache_dir=cache_dir,
                 hf_token=hf_token,
                 local_files_only=local_files_only,
-                verify_registry_sha=verify_registry_sha,
+                verify_registry_sha=verify_det_registry_sha,
             )
             loaded_det, loaded_det_cfg, _ = load_detection_model(
                 det_artifact.checkpoint_path,
@@ -362,13 +375,17 @@ class RibMapXPipeline:
 
     @torch.inference_mode()
     def predict_segmentation_detailed(
-        self, image_hw: np.ndarray
-    ) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-        """Run rib segmentation once, returning native ``(20,H,W)`` and unpadded 512 probs."""
+        self,
+        image_hw: np.ndarray,
+        *,
+        restore_native: bool = True,
+    ) -> tuple[np.ndarray | None, np.ndarray, dict[str, Any]]:
+        """Run rib segmentation once, returning optional native ``(20,H,W)`` and unpadded 512 probs."""
         if self.seg_model is None:
             raise RuntimeError("Segmentation model is not loaded")
         tensor, seg_meta = prepare_seg_image(image_hw, self.seg_config)
-        batch = tensor.unsqueeze(0).to(self.device)
+        batch: Tensor | None = tensor.unsqueeze(0).to(self.device)
+        logits: Tensor | None = None
         try:
             logits = self.seg_model(batch)
             if (
@@ -379,15 +396,21 @@ class RibMapXPipeline:
                     f"Invalid segmentation output shape/values: {tuple(logits.shape)}"
                 )
             probs = torch.sigmoid(logits)[0].detach().cpu().float().numpy()
-        finally:
-            del batch
-            _release_cuda_cache(self.device)
+        except RuntimeError:
+            del logits, batch
+            _clear_cuda_cache_on_error(self.device)
+            raise
+        else:
+            del logits, batch
+
         nh, nw = (int(v) for v in seg_meta["resized_shape"])
         top, _, left, _ = (int(v) for v in seg_meta["padding"])
         unpadded_probs = np.clip(
             probs[:, top : top + nh, left : left + nw], 0.0, 1.0
         ).astype(np.float32, copy=True)
-        native_probs = restore_prob_mask_to_original(probs, seg_meta)
+        native_probs = (
+            restore_prob_mask_to_original(probs, seg_meta) if restore_native else None
+        )
         return native_probs, unpadded_probs, _jsonify_geometry(seg_meta)
 
     @torch.inference_mode()
@@ -395,7 +418,10 @@ class RibMapXPipeline:
         self, image_hw: np.ndarray
     ) -> tuple[np.ndarray, dict[str, Any]]:
         """Run rib segmentation and return native-resolution probabilities ``(20, H, W)``."""
-        native_probs, _, seg_meta = self.predict_segmentation_detailed(image_hw)
+        native_probs, _, seg_meta = self.predict_segmentation_detailed(
+            image_hw, restore_native=True
+        )
+        assert native_probs is not None
         return native_probs, seg_meta
 
     @torch.inference_mode()
@@ -411,13 +437,18 @@ class RibMapXPipeline:
         tensor, _, det_meta = prepare_det_image(
             np.asarray(image_hw, dtype=np.float32), (), (), self.det_config, train=False
         )
-        device_tensor = tensor.to(self.det_device)
+        device_tensor: Tensor | None = tensor.to(self.det_device)
+        raw: dict[str, Tensor] | None = None
         try:
             raw = self.det_model([device_tensor])[0]
             restored = restore_det_prediction(raw, det_meta)
-        finally:
-            del device_tensor
-            _release_cuda_cache(self.det_device)
+        except RuntimeError:
+            del raw, device_tensor
+            _clear_cuda_cache_on_error(self.det_device)
+            raise
+        else:
+            del raw, device_tensor
+
         if score_threshold > 0.0:
             keep = restored["scores"] >= score_threshold
             restored = {
@@ -462,12 +493,18 @@ class RibMapXPipeline:
         seg_ms: float | None = None
         det_ms: float | None = None
 
+        need_native_probs = return_probs or (
+            run_detection and self.det_model is not None
+        )
+
         if run_segmentation and self.seg_model is not None:
             try:
                 _sync_if_cuda(self.device)
                 start = perf_counter()
                 native_probs, unpadded_probs, seg_meta = (
-                    self.predict_segmentation_detailed(image)
+                    self.predict_segmentation_detailed(
+                        image, restore_native=need_native_probs
+                    )
                 )
                 _sync_if_cuda(self.device)
                 seg_ms = (perf_counter() - start) * 1000.0
@@ -504,21 +541,32 @@ class RibMapXPipeline:
                 det_status = "failed"
 
         associations: list[dict[str, Any]] = []
-        if det_status == "ok" and detections is not None:
-            rib_input = (
-                native_probs
-                if seg_status == "ok" and native_probs is not None
-                else np.zeros((len(RIB_LABELS), h, w), dtype=np.float32)
-            )
-            assoc_objs: list[AssociationResult] = associate_detections(
-                detections["boxes"],
-                detections["scores"],
-                rib_input,
-                matcher_config=self.matcher_config,
-                abstention_config=self.abstention_config,
-                image_shape_hw=(h, w),
-                use_abstention=use_abstention,
-            )
+        if (
+            det_status == "ok"
+            and detections is not None
+            and len(detections["boxes"]) > 0
+        ):
+            if seg_status == "ok" and native_probs is not None:
+                assoc_objs: list[AssociationResult] = associate_detections(
+                    detections["boxes"],
+                    detections["scores"],
+                    native_probs,
+                    matcher_config=self.matcher_config,
+                    abstention_config=self.abstention_config,
+                    image_shape_hw=(h, w),
+                    use_abstention=use_abstention,
+                )
+            else:
+                # Zero-allocation abstention path when rib masks are absent/failed.
+                assoc_objs = associate_with_context(
+                    detections["boxes"],
+                    detections["scores"],
+                    (),
+                    (h, w),
+                    matcher_config=self.matcher_config,
+                    abstention_config=self.abstention_config,
+                    use_abstention=use_abstention,
+                )
             associations = [a.to_dict() for a in assoc_objs]
 
         successful_timings = [t for t in (seg_ms, det_ms) if t is not None]
@@ -529,14 +577,12 @@ class RibMapXPipeline:
             "original_shape_hw": [h, w],
             "segmentation_status": seg_status,
             "detection_status": det_status,
-            "segmentation_model": self.seg_label
-            if self.seg_model is not None
-            else None,
-            "detection_model": self.det_label if self.det_model is not None else None,
+            "segmentation_model": self.seg_label if seg_status == "ok" else None,
+            "detection_model": self.det_label if det_status == "ok" else None,
+            "seg_metadata": self.seg_metadata if seg_status == "ok" else None,
+            "det_metadata": self.det_metadata if det_status == "ok" else None,
             "device": str(self.device),
-            "detector_device": str(self.det_device)
-            if self.det_model is not None
-            else None,
+            "detector_device": str(self.det_device) if det_status == "ok" else None,
             "score_threshold": effective_threshold if det_status == "ok" else None,
             "mask_threshold": float(self.matcher_config.mask_threshold),
             "labels": list(RIB_LABELS),
@@ -563,6 +609,10 @@ class RibMapXPipeline:
         return_probs: bool = False,
     ) -> dict[str, Any]:
         """Run both models strictly (FRAC-04 API) and associate detections with 20 ribs."""
+        if self.seg_model is None or self.det_model is None:
+            raise RuntimeError(
+                "predict_image requires both segmentation and detection models loaded"
+            )
         out = self.run_inference(
             image_hw,
             image_id=image_id,
@@ -573,10 +623,6 @@ class RibMapXPipeline:
             return_probs=return_probs,
             isolate_branch_errors=False,
         )
-        if out["segmentation_status"] != "ok" or out["detection_status"] != "ok":
-            raise RuntimeError(
-                "predict_image requires both segmentation and detection models loaded"
-            )
         result: dict[str, Any] = {
             "image_id": out["image_id"],
             "original_shape_hw": out["original_shape_hw"],
@@ -609,15 +655,15 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--seg-model",
-        default="SEG-S1",
+        default=None,
         choices=("SEG-S1", "SEG-S0", "none"),
-        help="Pinned segmentation model ID or 'none'",
+        help="Pinned segmentation model ID or 'none' (default: SEG-S1 unless --seg-path is a release dir)",
     )
     parser.add_argument(
         "--det-model",
-        default="F1-PROJECTED",
+        default=None,
         choices=("F1-PROJECTED", "F0", "none"),
-        help="Pinned fracture detector ID or 'none'",
+        help="Pinned fracture detector ID or 'none' (default: F1-PROJECTED unless --det-path is a release dir)",
     )
     parser.add_argument(
         "--seg-path",
@@ -669,18 +715,42 @@ def _build_cli_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_cli_parser().parse_args(argv)
-    seg_id = None if args.seg_model == "none" else args.seg_model
-    det_id = None if args.det_model == "none" else args.det_model
+    seg_disabled = args.seg_model == "none"
+    det_disabled = args.det_model == "none"
+
+    seg_path = None if seg_disabled else args.seg_path
+    det_path = None if det_disabled else args.det_path
+    seg_id = (
+        None
+        if seg_disabled
+        else (
+            args.seg_model
+            if args.seg_model is not None or seg_path is not None
+            else "SEG-S1"
+        )
+    )
+    det_id = (
+        None
+        if det_disabled
+        else (
+            args.det_model
+            if args.det_model is not None or det_path is not None
+            else "F1-PROJECTED"
+        )
+    )
+
     engine = RibMapXPipeline.from_registry(
         seg_model=seg_id,
         det_model=det_id,
-        seg_path=args.seg_path,
-        det_path=args.det_path,
+        seg_path=seg_path,
+        det_path=det_path,
         score_mode=args.score_mode,
         device=args.device,
         det_device=args.det_device,
         cache_dir=args.cache_dir,
         local_files_only=args.offline,
+        verify_seg_registry_sha=not (seg_path is not None and seg_path.is_dir()),
+        verify_det_registry_sha=not (det_path is not None and det_path.is_dir()),
     )
     image_hw = read_radiograph(args.image)
     payload = engine.run_inference(image_hw, image_id=args.image.stem)

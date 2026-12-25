@@ -219,8 +219,8 @@ function modelInfo(d = {}) {
   const segmenter = d.segmentation_model || d.segmenter?.name || status?.segmentation?.name
   const meta = d.segmenter ?? status?.segmentation
   const seg = meta?.name === segmenter ? meta : null
-  const detector = d.detection_model || (status?.detector ? 'ONNX' : null)
-  const digest = d.detector_sha256 || (detector === 'ONNX' ? status?.detector : null)
+  const detector = d.detection_model || status?.detection_model || (status?.detector ? 'ONNX' : null)
+  const digest = d.detector_sha256 || (detector ? status?.detector : null)
   const device = d.device || status?.device
   const devices = new Set()
   function addDevice(value) {

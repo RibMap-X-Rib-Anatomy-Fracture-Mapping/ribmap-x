@@ -22,6 +22,7 @@ from ribmapx.pipeline.registry import (
     DEFAULT_LOCKED_VAL_CONFIG,
     REAL_SPLIT_SHA256,
     compute_sha256,
+    load_yaml_or_json,
     verify_segmentation_release_dir,
 )
 from ribmapx.preprocessing.vindr import LABELS, geometry, load_config
@@ -181,7 +182,8 @@ class Pipeline:
         cache_dir: str | Path | None = None,
         hf_token: str | None = None,
         local_files_only: bool = False,
-        verify_registry_sha: bool = True,
+        verify_seg_registry_sha: bool = True,
+        verify_det_registry_sha: bool = True,
         frac04_config_path: str | Path = DEFAULT_FRAC04_CONFIG,
         locked_val_path: str | Path = DEFAULT_LOCKED_VAL_CONFIG,
     ) -> Pipeline:
@@ -197,7 +199,8 @@ class Pipeline:
             cache_dir=cache_dir,
             hf_token=hf_token,
             local_files_only=local_files_only,
-            verify_registry_sha=verify_registry_sha,
+            verify_seg_registry_sha=verify_seg_registry_sha,
+            verify_det_registry_sha=verify_det_registry_sha,
             frac04_config_path=frac04_config_path,
             locked_val_path=locked_val_path,
         )
@@ -219,10 +222,9 @@ class Pipeline:
         if release is None and detector is None:
             frac04 = load_frac04_config()
             seg_cfg = load_config(ROOT / "configs/segmentation/s0.yaml")
-            det_cfg_path = ROOT / frac04["models"]["detection"]["F0"]["config_path"]
-            import yaml
-
-            det_cfg = yaml.safe_load(det_cfg_path.read_text(encoding="utf-8"))
+            det_cfg = load_yaml_or_json(
+                ROOT / frac04["models"]["detection"]["F0"]["config_path"]
+            )
             engine = RibMapXPipeline(
                 seg_model=None,
                 seg_config=seg_cfg,
@@ -235,8 +237,9 @@ class Pipeline:
             )
             return cls(engine=engine)
 
-        # Local release directories repackaged by scripts/prepare_hf_release.py verify
-        # their own config.json + experiment.json + safetensors_sha256 contract.
+        # Independent per-branch SHA verification: standalone checkpoint files ALWAYS
+        # enforce pinned registry SHA-256; only a local release directory on THAT
+        # specific branch may use its internal verified experiment.json digest.
         return cls.from_registry(
             seg_model=seg_model if release is not None else None,
             det_model=det_model if detector is not None else None,
@@ -246,9 +249,11 @@ class Pipeline:
             device=device,
             det_device=det_device,
             local_files_only=True,
-            verify_registry_sha=not (
-                (release is not None and Path(release).is_dir())
-                or (detector is not None and Path(detector).is_dir())
+            verify_seg_registry_sha=not (
+                release is not None and Path(release).is_dir()
+            ),
+            verify_det_registry_sha=not (
+                detector is not None and Path(detector).is_dir()
             ),
         )
 
@@ -286,7 +291,23 @@ class Pipeline:
                 "padding": tuple(seg_geom["padding"]),
             }
         else:
-            geom_payload = geometry((h, w), self.config["preprocessing"]["input_size"])
+            input_size = self.config.get("preprocessing", {}).get(
+                "input_size", (512, 512)
+            )
+            geom_payload = geometry((h, w), input_size)
+
+        if seg_status == "ok":
+            seg_model_name = (
+                str(self.segmentation["name"])
+                if self.segmentation and self.segmentation.get("name")
+                else (
+                    self.engine.seg_label
+                    if self.engine.seg_label != "segmentation"
+                    else None
+                )
+            )
+        else:
+            seg_model_name = None
 
         if sample:
             boxes: list[dict[str, Any]] = [dict(b) for b in _ILLUSTRATION_BOXES]
@@ -303,7 +324,7 @@ class Pipeline:
                 str(self.engine.det_device) if det_status == "ok" else None
             )
             detector_meta = self.detector_info if det_status == "ok" else None
-            detector_sha256 = self.detector_sha
+            detector_sha256 = self.detector_sha if det_status == "ok" else None
 
         return {
             "sample": sample,
@@ -316,10 +337,8 @@ class Pipeline:
             "mask_encoding": "unpadded PNG 0/255, resize nearest to original",
             "segmentation": seg_status,
             "detection": det_status,
-            "segmentation_model": self.engine.seg_label
-            if self.engine.seg_model is not None
-            else None,
-            "segmenter": self.segmentation,
+            "segmentation_model": seg_model_name,
+            "segmenter": self.segmentation if seg_status == "ok" else None,
             "detection_model": detection_model_name,
             "detector": detector_meta,
             "detector_device": detector_device_name,

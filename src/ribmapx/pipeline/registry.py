@@ -43,6 +43,22 @@ _DET_ALIASES: dict[str, str] = {
     "DET-F1": "F1-PROJECTED",
     "DET-F1-PROJECTED": "F1-PROJECTED",
 }
+_DET_MODEL_CONTRACT_KEYS: tuple[str, ...] = (
+    "architecture",
+    "weights",
+    "weights_sha256",
+    "input_size",
+    "anchor_sizes",
+    "aspect_ratios",
+    "trainable_resnet_stages",
+    "batch_norm",
+    "rpn_pre_nms",
+    "rpn_post_nms",
+    "rpn_nms",
+    "box_nms",
+    "max_detections",
+    "score_floor",
+)
 
 ModelTask = Literal["segmentation", "detection"]
 ArtifactSource = Literal["local", "huggingface"]
@@ -85,6 +101,18 @@ def resolve_repo_path(path: str | Path) -> Path:
     return repo_candidate if repo_candidate.exists() else candidate
 
 
+def load_yaml_or_json(path: str | Path) -> dict[str, Any]:
+    """Load a YAML or JSON mapping file resolved relative to CWD or repo root."""
+    target = resolve_repo_path(path)
+    text = target.read_text(encoding="utf-8")
+    data = (
+        json.loads(text) if target.suffix.lower() == ".json" else yaml.safe_load(text)
+    )
+    if not isinstance(data, dict):
+        raise TypeError(f"Expected mapping config in {target}")
+    return data
+
+
 def compute_sha256(path: str | Path) -> str:
     """Compute hex SHA-256 of an existing file."""
     target = Path(path)
@@ -105,6 +133,20 @@ def verify_sha256(path: str | Path, expected_sha256: str | None) -> str:
     return digest
 
 
+def expected_weight_sha256(
+    entry: Mapping[str, Any], checkpoint_path: str | Path
+) -> str:
+    """Select the pinned SHA-256 matching the checkpoint format (fail closed)."""
+    suffix = Path(checkpoint_path).suffix.lower()
+    key = "safetensors_sha256" if suffix == ".safetensors" else "checkpoint_sha256"
+    digest = entry.get(key)
+    if not isinstance(digest, str) or not digest.strip():
+        raise ValueError(
+            f"No pinned {key} for {suffix or 'checkpoint'} weight {checkpoint_path!r}"
+        )
+    return digest.strip()
+
+
 def normalize_model_id(task: ModelTask, model_id: str) -> str:
     """Canonicalize model aliases (e.g. ``DET-F1-PROJECTED`` -> ``F1-PROJECTED``)."""
     key = model_id.strip().upper()
@@ -118,7 +160,7 @@ def normalize_model_id(task: ModelTask, model_id: str) -> str:
 
 
 def resolve_device(device: str | torch.device = "auto") -> torch.device:
-    """Resolve ``auto``/``cpu``/``cuda`` into a validated ``torch.device``."""
+    """Resolve ``auto``/``cpu``/``cuda[:N]`` into a validated ``torch.device``."""
     if isinstance(device, torch.device):
         target = device
     else:
@@ -127,10 +169,21 @@ def resolve_device(device: str | torch.device = "auto") -> torch.device:
             target = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         else:
             target = torch.device(raw)
-    if target.type == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError(
-            "CUDA device requested, but torch.cuda.is_available() is False."
+    if target.type not in {"cpu", "cuda"}:
+        raise ValueError(
+            f"Unsupported device type {target.type!r}. Supported: 'cpu', 'cuda'."
         )
+    if target.type == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError(
+                "CUDA device requested, but torch.cuda.is_available() is False."
+            )
+        if target.index is not None:
+            count = torch.cuda.device_count()
+            if not (0 <= target.index < count):
+                raise RuntimeError(
+                    f"CUDA device index {target.index} out of range (available: {count})."
+                )
     return target
 
 
@@ -173,18 +226,12 @@ def resolve_operating_threshold(
     return value
 
 
-def _load_yaml_config(path: str | Path) -> dict[str, Any]:
-    target = resolve_repo_path(path)
-    data = yaml.safe_load(target.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise TypeError(f"Expected YAML mapping in {target}")
-    return data
-
-
-def verify_segmentation_release_dir(folder: Path) -> tuple[str, str, Path, str]:
-    """Validate a local/HF segmentation release directory (safetensors + metadata)."""
-    spec = json.loads((folder / "config.json").read_text(encoding="utf-8"))
-    meta = json.loads((folder / "experiment.json").read_text(encoding="utf-8"))
+def verify_segmentation_release_files(
+    weights_path: Path, config_path: Path, experiment_path: Path
+) -> tuple[str, str, Path, str]:
+    """Validate segmentation safetensors weights + config.json + experiment.json."""
+    spec = json.loads(config_path.read_text(encoding="utf-8"))
+    meta = json.loads(experiment_path.read_text(encoding="utf-8"))
     experiment = meta.get("experiment_id")
     if (
         experiment not in {"SEG-S0", "SEG-S1"}
@@ -199,7 +246,7 @@ def verify_segmentation_release_dir(folder: Path) -> tuple[str, str, Path, str]:
         if experiment == "SEG-S0"
         else "configs/segmentation/s1_finetune.yaml"
     )
-    cfg = _load_yaml_config(cfg_path)
+    cfg = load_yaml_or_json(cfg_path)
     contract = {
         "architecture": "unetplusplus",
         "encoder": "efficientnet-b0",
@@ -218,29 +265,98 @@ def verify_segmentation_release_dir(folder: Path) -> tuple[str, str, Path, str]:
     for key, expected in contract.items():
         if spec.get(key) != expected:
             raise ValueError(f"Incompatible release config: {key}")
-    weights_path = folder / "model.safetensors"
     expected_sha = meta["release_checkpoint"]["safetensors_sha256"]
     digest = verify_sha256(weights_path, expected_sha)
     run_id = str(meta.get("run_id") or experiment)
     return experiment, run_id, cfg_path, digest
 
 
-def verify_detection_release_dir(folder: Path) -> tuple[str, str, Path, str]:
-    """Validate a local/HF FRAC-03 detector release directory."""
-    spec = json.loads((folder / "config.json").read_text(encoding="utf-8"))
-    meta = json.loads((folder / "experiment.json").read_text(encoding="utf-8"))
+def verify_segmentation_release_dir(folder: Path) -> tuple[str, str, Path, str]:
+    """Validate a local/HF segmentation release directory (safetensors + metadata)."""
+    return verify_segmentation_release_files(
+        folder / "model.safetensors",
+        folder / "config.json",
+        folder / "experiment.json",
+    )
+
+
+def verify_seg_s0_metadata_files(
+    resolved_config_path: Path, run_metadata_path: Path, weights_digest: str
+) -> str:
+    """Validate SEG-S0 HF metadata (resolved_config.yaml + run_metadata.json)."""
+    resolved = load_yaml_or_json(resolved_config_path)
+    meta = json.loads(run_metadata_path.read_text(encoding="utf-8"))
     if (
-        spec.get("experiment") != "DET"
-        or spec.get("seed") != 42
-        or spec.get("class_names") != ["rib_fracture"]
+        meta.get("experiment_id") != "SEG-S0"
+        or meta.get("seed") != 42
+        or meta.get("split_sha256") != REAL_SPLIT_SHA256
+    ):
+        raise ValueError("Incompatible SEG-S0 run_metadata.json provenance")
+    best_sha = meta.get("checkpoint_sha256", {}).get("best.pt")
+    if not isinstance(best_sha, str) or best_sha.lower() != weights_digest.lower():
+        raise ValueError("SEG-S0 run_metadata.json best.pt SHA-256 mismatch")
+    if (
+        tuple(resolved.get("data", {}).get("label_order", ())) != LABELS
+        or resolved.get("model", {}).get("threshold") != 0.5
+        or resolved.get("preprocessing", {}).get("input_size") != [512, 512]
+    ):
+        raise ValueError("Incompatible SEG-S0 resolved_config.yaml contract")
+    return str(meta.get("run_id") or "SEG-S0-42-001")
+
+
+def _verify_sha256sums(
+    sums_path: Path,
+    files: Mapping[str, Path],
+    *,
+    required_entries: tuple[str, ...] = (
+        "model.safetensors",
+        "config.json",
+        "experiment.json",
+    ),
+) -> None:
+    parsed: dict[str, str] = {}
+    for raw_line in sums_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) != 2 or len(parts[0]) != 64:
+            raise ValueError(f"Malformed SHA256SUMS entry: {raw_line!r}")
+        parsed[parts[1]] = parts[0].lower()
+    for name in required_entries:
+        if name not in parsed:
+            raise ValueError(f"SHA256SUMS missing required entry: {name}")
+    for name, path in files.items():
+        if name in parsed:
+            verify_sha256(path, parsed[name])
+
+
+def verify_detection_release_files(
+    weights_path: Path,
+    config_path: Path,
+    experiment_path: Path,
+    *,
+    sha256sums_path: Path | None = None,
+    frac04_config: Mapping[str, Any] | None = None,
+) -> tuple[str, str, Path, str]:
+    """Validate FRAC-03 detector safetensors + full config contract + SHA256SUMS."""
+    spec = json.loads(config_path.read_text(encoding="utf-8"))
+    meta = json.loads(experiment_path.read_text(encoding="utf-8"))
+    cfg_path = REPO_ROOT / "configs/detection/frac03.yaml"
+    locked_det_cfg = load_yaml_or_json(cfg_path)
+
+    if (
+        spec.get("experiment") != locked_det_cfg["experiment"]
+        or spec.get("seed") != locked_det_cfg["seed"]
+        or spec.get("class_names") != locked_det_cfg["class_names"]
     ):
         raise ValueError("Incompatible detector release config metadata")
+
     model_cfg = spec.get("model", {})
-    if (
-        model_cfg.get("architecture") != "fasterrcnn_resnet50_fpn_v2"
-        or model_cfg.get("input_size") != 2048
-    ):
-        raise ValueError("Incompatible detector architecture or input_size")
+    expected_model_cfg = locked_det_cfg["model"]
+    for key in _DET_MODEL_CONTRACT_KEYS:
+        if model_cfg.get(key) != expected_model_cfg[key]:
+            raise ValueError(f"Incompatible detector release config: model.{key}")
 
     run_id = str(meta.get("training", {}).get("run_id") or "")
     repo_id = str(meta.get("repo_id") or "")
@@ -250,39 +366,56 @@ def verify_detection_release_dir(folder: Path) -> tuple[str, str, Path, str]:
         model_id = "F0"
     else:
         raise ValueError(
-            f"Cannot identify detector model_id from release metadata ({folder})"
+            f"Cannot identify detector model_id from release metadata ({experiment_path})"
         )
 
-    weights_path = folder / "model.safetensors"
     expected_sha = meta.get("safetensors_sha256")
     if not isinstance(expected_sha, str) or not expected_sha.strip():
         raise ValueError("Missing safetensors_sha256 in detector experiment.json")
     digest = verify_sha256(weights_path, expected_sha)
 
-    sums_path = folder / "SHA256SUMS"
-    if sums_path.is_file():
-        for line in sums_path.read_text(encoding="utf-8").splitlines():
-            parts = line.strip().split()
-            if (
-                len(parts) == 2
-                and parts[1] == "model.safetensors"
-                and parts[0].lower() != digest.lower()
-            ):
-                raise ValueError("SHA256SUMS mismatch for model.safetensors")
+    registry_cfg = (
+        dict(frac04_config)
+        if frac04_config is not None
+        else load_yaml_or_json(DEFAULT_FRAC04_CONFIG)
+    )
+    det_entry = registry_cfg["models"]["detection"].get(model_id, {})
+    pinned_source_sha = det_entry.get("checkpoint_sha256")
+    source_sha = meta.get("source_checkpoint_sha256")
+    if pinned_source_sha and (
+        not isinstance(source_sha, str)
+        or source_sha.lower() != str(pinned_source_sha).lower()
+    ):
+        raise ValueError(
+            f"Detector source_checkpoint_sha256 mismatch for {model_id}: "
+            f"got {source_sha!r}, expected {pinned_source_sha!r}"
+        )
 
-    cfg_path = REPO_ROOT / "configs/detection/frac03.yaml"
+    if sha256sums_path is not None:
+        _verify_sha256sums(
+            sha256sums_path,
+            {
+                "model.safetensors": weights_path,
+                "config.json": config_path,
+                "experiment.json": experiment_path,
+            },
+        )
+
     return model_id, run_id or model_id, cfg_path, digest
 
 
-def _expected_registry_sha256(entry: Mapping[str, Any], weight_path: Path) -> str:
-    suffix = weight_path.suffix.lower()
-    key = "safetensors_sha256" if suffix == ".safetensors" else "checkpoint_sha256"
-    digest = entry.get(key)
-    if not isinstance(digest, str) or not digest.strip():
-        raise ValueError(
-            f"No pinned {key} for {suffix or 'checkpoint'} weight {weight_path!r}"
-        )
-    return digest.strip()
+def verify_detection_release_dir(
+    folder: Path, *, frac04_config: Mapping[str, Any] | None = None
+) -> tuple[str, str, Path, str]:
+    """Validate a local/HF FRAC-03 detector release directory."""
+    sums_path = folder / "SHA256SUMS"
+    return verify_detection_release_files(
+        folder / "model.safetensors",
+        folder / "config.json",
+        folder / "experiment.json",
+        sha256sums_path=sums_path if sums_path.is_file() else None,
+        frac04_config=frac04_config,
+    )
 
 
 def _download_hf_file(
@@ -335,11 +468,24 @@ def resolve_model_artifact(
     local_files_only: bool = False,
     verify_registry_sha: bool = True,
 ) -> ModelArtifact:
-    """Resolve and verify a segmentation or detection artifact (local or HF Hub)."""
+    """Resolve and verify a segmentation or detection artifact (local or HF Hub).
+
+    Fail-closed rules:
+    - Hugging Face fetches ALWAYS enforce pinned registry SHA-256 and metadata
+      verification regardless of ``verify_registry_sha``.
+    - Standalone local checkpoint files (``.pt``/``.safetensors``) ALWAYS require
+      an explicit ``model_id`` and ALWAYS enforce pinned registry SHA-256.
+    - Local release directories always verify their internal ``config.json`` +
+      ``experiment.json`` + ``model.safetensors`` digest; setting
+      ``verify_registry_sha=False`` only allows locally repackaged directories
+      (e.g. ``outputs/hf_release/rib-seg-no-drr``) and strips HF ``repo_id``/
+      ``revision`` attribution whenever the digest differs from the pinned Hub
+      artifact.
+    """
     cfg = (
         dict(frac04_config)
         if frac04_config is not None
-        else _load_yaml_config(frac04_config_path)
+        else load_yaml_or_json(frac04_config_path)
     )
     section = cfg["models"][task]
 
@@ -357,7 +503,7 @@ def resolve_model_artifact(
                 )
             else:
                 detected_id, run_id, cfg_path, digest = verify_detection_release_dir(
-                    path
+                    path, frac04_config=cfg
                 )
             if model_id is not None:
                 expected_id = normalize_model_id(task, model_id)
@@ -367,16 +513,18 @@ def resolve_model_artifact(
                     )
             entry = section.get(detected_id, {})
             weights_path = path / "model.safetensors"
-            if verify_registry_sha and entry.get("safetensors_sha256"):
-                # Allow locally repackaged releases (e.g. SEG-S0 via prepare_hf_release.py)
-                # only when verify_registry_sha=False or no registry safetensors_sha256 is pinned.
-                verify_sha256(weights_path, entry["safetensors_sha256"])
+            pinned_st_sha = entry.get("safetensors_sha256")
+            if verify_registry_sha and pinned_st_sha:
+                verify_sha256(weights_path, pinned_st_sha)
+            matches_pinned = bool(
+                pinned_st_sha and digest.lower() == str(pinned_st_sha).lower()
+            )
             return ModelArtifact(
                 model_id=detected_id,
                 task=task,
                 run_id=run_id,
-                repo_id=entry.get("hf_repo"),
-                revision=entry.get("hf_revision"),
+                repo_id=entry.get("hf_repo") if matches_pinned else None,
+                revision=entry.get("hf_revision") if matches_pinned else None,
                 filename=weights_path.name,
                 checkpoint_path=weights_path,
                 config_path=cfg_path,
@@ -386,13 +534,13 @@ def resolve_model_artifact(
 
         if not path.is_file():
             raise FileNotFoundError(f"Model checkpoint not found: {path}")
-        canonical = normalize_model_id(
-            task, model_id if model_id is not None else section["default"]
-        )
+        if model_id is None:
+            raise ValueError(
+                f"Specify {task} model_id explicitly when loading standalone checkpoint {path.name!r}."
+            )
+        canonical = normalize_model_id(task, model_id)
         entry = section[canonical]
-        expected_sha = (
-            _expected_registry_sha256(entry, path) if verify_registry_sha else None
-        )
+        expected_sha = expected_weight_sha256(entry, path)
         digest = verify_sha256(path, expected_sha)
         return ModelArtifact(
             model_id=canonical,
@@ -407,9 +555,10 @@ def resolve_model_artifact(
             source="local",
         )
 
-    # Hugging Face pinned download path.
+    # Hugging Face pinned download path (always fail-closed).
+    default_key = section.get("app_default") or section["default"]
     canonical = normalize_model_id(
-        task, model_id if model_id is not None else section["default"]
+        task, model_id if model_id is not None else default_key
     )
     entry = section[canonical]
     repo_id = entry.get("hf_repo")
@@ -427,13 +576,10 @@ def resolve_model_artifact(
         token=hf_token,
         local_files_only=local_files_only,
     )
-    expected_sha = (
-        _expected_registry_sha256(entry, weights_path) if verify_registry_sha else None
-    )
+    expected_sha = expected_weight_sha256(entry, weights_path)
     digest = verify_sha256(weights_path, expected_sha)
 
-    # For packaged safetensors releases on HF, also fetch and verify metadata files
-    # so config/label/preprocessing contracts are checked against the pinned revision.
+    run_id = str(entry.get("run_id") or canonical)
     if filename == "model.safetensors":
         cfg_file = _download_hf_file(
             repo_id=repo_id,
@@ -443,7 +589,7 @@ def resolve_model_artifact(
             token=hf_token,
             local_files_only=local_files_only,
         )
-        _download_hf_file(
+        exp_file = _download_hf_file(
             repo_id=repo_id,
             revision=revision,
             filename="experiment.json",
@@ -451,21 +597,54 @@ def resolve_model_artifact(
             token=hf_token,
             local_files_only=local_files_only,
         )
-        snapshot_dir = cfg_file.parent
-        if (
-            (snapshot_dir / "model.safetensors").is_file()
-            and (snapshot_dir / "config.json").is_file()
-            and (snapshot_dir / "experiment.json").is_file()
-        ):
-            if task == "segmentation":
-                verify_segmentation_release_dir(snapshot_dir)
-            else:
-                verify_detection_release_dir(snapshot_dir)
+        if task == "segmentation":
+            detected_id, run_id, _, _ = verify_segmentation_release_files(
+                weights_path, cfg_file, exp_file
+            )
+        else:
+            sums_file = _download_hf_file(
+                repo_id=repo_id,
+                revision=revision,
+                filename="SHA256SUMS",
+                cache_dir=cache_dir,
+                token=hf_token,
+                local_files_only=local_files_only,
+            )
+            detected_id, run_id, _, _ = verify_detection_release_files(
+                weights_path,
+                cfg_file,
+                exp_file,
+                sha256sums_path=sums_file,
+                frac04_config=cfg,
+            )
+        if detected_id != canonical:
+            raise ValueError(
+                f"Hugging Face repo {repo_id}@{revision} metadata resolved to "
+                f"{detected_id}, expected {canonical}"
+            )
+    elif task == "segmentation" and canonical == "SEG-S0":
+        resolved_cfg_file = _download_hf_file(
+            repo_id=repo_id,
+            revision=revision,
+            filename="resolved_config.yaml",
+            cache_dir=cache_dir,
+            token=hf_token,
+            local_files_only=local_files_only,
+        )
+        run_meta_file = _download_hf_file(
+            repo_id=repo_id,
+            revision=revision,
+            filename="run_metadata.json",
+            cache_dir=cache_dir,
+            token=hf_token,
+            local_files_only=local_files_only,
+        )
+        run_id = verify_seg_s0_metadata_files(resolved_cfg_file, run_meta_file, digest)
 
     return ModelArtifact(
         model_id=canonical,
         task=task,
-        run_id=str(entry.get("run_id") or canonical),
+        run_id=run_id,
         repo_id=repo_id,
         revision=revision,
         filename=filename,
