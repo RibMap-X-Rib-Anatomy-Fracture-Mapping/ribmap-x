@@ -159,7 +159,9 @@
 
 ---
 
-## 7. Đóng gói, Container, Bảo mật & Ma trận Kiểm thử
+## 7. Bản đo lịch sử ngày 25/12/2026
+
+> Bảng này mô tả phiên bản trước khi bổ sung đủ tài liệu và sửa PR. Dùng [biên bản kiểm thử hệ thống](APP04_SYSTEM_TEST_REPORT.md) cho bản ứng viên hiện tại. Đặc biệt, số tệp, SHA của ZIP, số test và chi phí xuất mask liên kết có thể thay đổi.
 
 | Hạng mục kiểm thử | Kết quả trực tiếp |
 |---|---|

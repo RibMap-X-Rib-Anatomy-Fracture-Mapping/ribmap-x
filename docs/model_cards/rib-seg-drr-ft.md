@@ -37,11 +37,12 @@ Results from the locked Protocol v1.1 ablation evaluation (`docs/eval_ablation_h
 | **Macro IoU** | `0.3599` | **`0.5512`** | **`+0.1913`** |
 | **Precision** | `0.5911` | `0.7366` | `+0.1455` |
 | **Recall** | `0.4485` | `0.6571` | `+0.2086` |
-| **HD95** (`512x512` px) | `53.3614` | `27.4659` | `-25.8955` |
-| **ASSD** (`512x512` px) | `16.1871` | `6.0908` | `-10.0963` |
+| **HD95** (historical, scale unverified) | `53.3614` | `27.4659` | `-25.8955` |
+| **ASSD** (historical, scale unverified) | `16.1871` | `6.0908` | `-10.0963` |
 | **Rib ID Recall** | `0.1776` | **`0.6071`** | **`+0.4296`** |
 
-- **Paired Bootstrap (`2,000` image-level resamples, `N = 49`):** `Delta Macro Dice = +0.1926`, **95% CI `[+0.1650, +0.2186]`**, `p < 0.0005` (`0/2000` resamples `<= 0`).
+- **Paired Bootstrap (`2,000` image-level resamples, `N = 49`):** `Delta Macro Dice = +0.1926`, **95% CI `[+0.1650, +0.2186]`**. The reported count was `0/2000` resamples with Δ ≤ 0. This tail count does not establish a calibrated two-sided p-value.
+- **Distance scale.** The old summary used a 512-grid label. The current code restores native pixels. Keep the two distances out of comparisons until the archived evaluation output and producing code establish their units.
 - **Evaluation provenance:** `ablation_report.json` SHA-256 `be313d74a671c3caf179e7ad53d0c1724b0687bac61663318eab41fb2c9ddab5`, `s1_holdout/evaluation_full.json` SHA-256 `fcbe5b627c01fd676c5931c34eb28ccf07fffdc900a79a1f24f32f7c2810bd72`.
 
 ## Unified Inference Usage (RibMap-X v1.0.0)
@@ -66,6 +67,6 @@ Or launch the interactive workstation: `ribmapx-viewer --seg-model SEG-S1 --det-
 - **Keep this repository Private.** Redistribution terms for VinDr-RibCXR, RibSeg v2, and RibFrac derivatives must be confirmed before any public release.
 - **Single-seed limitation:** Only seed `42` was trained per Protocol v1.1; the paired bootstrap quantifies test-set sampling variability (`N = 49`), not training stochasticity across seeds.
 - **No patient IDs in VinDr-RibCXR holdout manifest:** Internal split and bootstrap resampling operate at the `image_id` level; multi-image patient correlation cannot be excluded.
-- **Protocol/commit drift:** `SEG-S0-42-001` ran under Protocol v1.0 (`2964c21`), whereas `SEG-S1-42-001` ran under v1.1 (`cf3c83e`) with identical `s0.yaml` / `s1_finetune.yaml` real-data hyperparameters. Stage-B metadata did not record a Git commit SHA.
-- **Weak S0 baseline & domain shift:** `SEG-S0` scored `0.4871` Macro Dice (`0.1776` Rib ID Recall), and on DRR-domain `val/val` (`11` CTs), Stage-B `SEG-S1` retains lower rib-ID transfer (`35.71%`) than pre-FT Stage-A `SEG-S1-PRETRAIN` (`80.77%`).
+- **Protocol/commit drift:** `SEG-S0-42-001` ran under Protocol v1.0 (`2964c21`), whereas `SEG-S1-42-001` ran under v1.1 (`cf3c83e`) with identical `s0.yaml` / `s1_finetune.yaml` real-data hyperparameters. Stage B ran for 55 epochs. Its training `finetune/run_metadata.json` records `environment.git.commit_sha=cf3c83e7b36d2d74801d8c3d1b08296e821d4a32`.
+- **Weak S0 baseline & domain shift:** `SEG-S0` scored `0.4871` Macro Dice (`0.1776` Rib ID Recall), and on DRR-domain `val/val` (`11` CTs), Stage-B `SEG-S1` retains lower rib-ID transfer (`5/14` assigned correctly, `14/77` coverage) than pre-FT Stage-A `SEG-S1-PRETRAIN` (`42/52` assigned correctly, `52/77` coverage) using reference boxes.
 - Do not upload patient images, DICOM tags, or credentials to this repository.

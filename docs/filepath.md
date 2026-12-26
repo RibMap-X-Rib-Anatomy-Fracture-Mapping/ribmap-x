@@ -282,19 +282,21 @@ holdout result is claimed.** See the handoff before running production.
 | --- | --- |
 | `README.md` | Root repository overview, official Protocol v1.1 & FRAC-04 results, 1-command quickstart, benchmark snapshot & doc map. |
 | `src/ribmapx/detection/__init__.py` | Explicit package marker for runtime wheel/bundle installs. |
-| `src/ribmapx/app/cli.py` | Packaged viewer CLI entrypoint (`--host`, `--port`, `--device`, `--seg-model`, `--det-model`, `--score-mode`, `--offline`). |
+| `src/ribmapx/app/cli.py` | `startup_models` resolves explicit options, verified bundle and Hub defaults for setup and viewer. Packaged viewer CLI (`--host`, `--port`, `--device`, `--seg-model`, `--det-model`, `--score-mode`, `--offline`). |
 | `src/ribmapx/app/deploy.py`, `scripts/bootstrap_app.py` | Environment check (`inspect_environment`), fail-closed HF/local artifact verifier (`prepare_artifacts`), `--check-env`, `--prepare-only`, `--open-browser`. |
-| `src/ribmapx/app/bundle.py`, `scripts/build_release_bundle.py` | Stdlib-only minimal runtime bundle builder (`56` files, `DEPLOYMENT_MANIFEST.json`) and cleanliness verifier. |
-| `scripts/run_app.ps1`, `scripts/run_app.sh` | Cross-platform 1-command clean-env setup (auto CPU/CUDA), artifact verification, and launch. |
-| `scripts/benchmark_runtime.py` | Zero-extra-dep CPU/GPU latency, HTTP API, 64-bit RSS RAM & CUDA VRAM benchmark tool. |
+| `src/ribmapx/app/bundle.py`, `scripts/build_release_bundle.py` | `build_release_bundle`, `verify_bundle_cleanliness` and `deployment_manifest` stage and check exact payloads. Only the code-only build uses just the standard library. |
+| `scripts/run_app.ps1`, `scripts/run_app.sh`, `scripts/runtime_env.py`, `runtime_versions.json` | `select_backend`, `provision`, isolated venv, optional offline wheelhouse, pinned Torch/TorchVision and NMS check before launch. |
+| `app/server.py`, `app/inference.py`, `app/static/`, `pipeline/inference.py`, `pipeline/registry.py` under `src/ribmapx/` | HTTP failure and recovery, registry provenance, candidate evidence in `association_masks_native`, export controls and print status. |
+| `scripts/benchmark_runtime.py` | Direct and ASGI latency, RSS and CUDA memory. Reject incomplete branch results, including warm-up and parity snapshots. |
 | `scripts/audit_repo_privacy.py` | Tracked-file medical data, checkpoint, archive, secret & LF line-ending auditor. |
 | `scripts/sync_hf_model_cards.py`, `docs/model_cards/*.md` | Canonical HF model cards + live `--audit`, `--validate-local`, and `--create-pr` sync tool. |
 | `Dockerfile`, `.dockerignore` | Multi-stage non-root (`uid 10001`) minimal runtime container with `/api/health` healthcheck. |
 | `tests/test_app04_system_resilience.py`, `tests/test_app04_deployment.py` | Corrupt/unsupported/oversized inputs, CUDA/OOM/HTTP 503 fault injection, PHI/security headers, bundle isolation & model-card validation tests. |
 | `tests/browser/_browser.py`, `tests/browser/check_release_e2e.py` | Shared Chrome/Chromium launcher + offline invariance & `--live` real-model E2E checks. |
-| `docs/APP04_BENCHMARK_REPORT.md`, `docs/app04_benchmark_summary.json` | Thesis-ready isolated CPU vs RTX 5060 GPU benchmark report, 20-rib Dice parity & structured aggregate JSON summary. |
+| `docs/APP04_SYSTEM_TEST_REPORT.md`, `docs/app04_release_checks.json` | Review fixes, requirement matrix and compact CPU/GPU measurements for PR #23. |
+| `docs/APP04_BENCHMARK_REPORT.md`, `docs/app04_benchmark_summary.json` | Earlier isolated CPU vs RTX 5060 GPU benchmark report, 20-rib Dice parity & structured aggregate JSON summary. |
 | `docs/DEPLOYMENT_GUIDE.md`, `docs/DEMO_RUNBOOK.md`, `docs/RELEASE_NOTES.md`, `docs/HF_GOVERNANCE_AND_MODEL_CARDS.md`, `docs/app_task4_handoff.md` | Deployment guide, instructor demo script, `v1.0.0` release notes, HF governance report & APP-04 handoff. |
 
-The two local `outputs/hf_release/` directories, the public sample under
+The local segmentation and detector exports, the public sample under
 `data/viewer/` and any recordings under `outputs/viewer/` stay outside Git.
 See [the registry](HANDOFF_INDEX.md) for observed local checksums.

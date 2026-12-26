@@ -4,6 +4,8 @@ Dùng trên một máy nghiên cứu. Mở một phim thẳng, xem phân đoạn
 
 ## Chạy trên máy này
 
+Từ gói phát hành, ưu tiên launcher. Gói đầy đủ chọn model trong manifest đã kiểm tra. Khi cài lần đầu không có mạng, cần Python, thư mục wheel tương thích và các trọng số đi kèm. Xem [hướng dẫn triển khai](DEPLOYMENT_GUIDE.md).
+
 Từ thư mục gốc của repo, chạy trong PowerShell.
 
 ```powershell
@@ -44,6 +46,10 @@ Khung **Chưa xác định** không có điểm liên kết. Điểm trên màn 
 ### Chọn lớp xương
 
 Mở **Chọn lớp xương** để bật/tắt từng số, bấm R hoặc L để đổi cả bên, **Tất cả** để đổi cả hai. Viền đứt là đang bật một phần; nút mờ là kênh trống. Công tắc cạnh tiêu đề tạm ẩn cả lớp mà vẫn nhớ bộ lọc. Chọn số trên sơ đồ để hiện lại xương đó. Phim mới bắt đầu với tất cả kênh có dữ liệu. Việc ẩn một xương không đổi liên kết hoặc quyết định duyệt.
+
+**Hai cách xuất mask.** Mask nhị phân theo kênh lấy ngưỡng trên lưới đã cắt đệm rồi dùng `restore.x/y` để chọn điểm gần nhất. Với sườn trong danh sách ứng viên, chọn đúng sườn rồi xuất **Mask dùng để liên kết**. Dữ liệu `association_masks_native` trong JSON chứa PNG 0/255 theo số sườn, nội suy song tuyến tính xác suất trước khi lấy ngưỡng ở kích thước gốc. Dùng mask này để kiểm tra `intersection_pixels`. Hai cách có thể khác nhau ở rìa.
+
+**Khi có lỗi.** Nếu một nhánh thành công, xem cảnh báo của nhánh còn lại trước khi in. Nếu mọi nhánh đã bật đều hỏng, máy chủ trả 500 hoặc 503 và màn hình giữ phim trước. Kiểm tra lại tên phiên và trạng thái trước khi xuất. Tránh ghi định danh vào ghi chú. Ảnh có thể có chữ nhận diện đã in sẵn trên pixel.
 
 Ảnh chú thích chỉ vẽ các lớp đã bật và bỏ khung bị bác bỏ. Ảnh phân đoạn riêng và `masks` trong JSON vẫn giữ toàn bộ kênh. `visible_ribs` ghi bộ lọc dùng cho ảnh chú thích. Nếu API gửi `associations` của FRAC-04, JSON giữ nguyên cả mảng này, tách biệt với `reviews` và các khung `manual`.
 
@@ -118,7 +124,7 @@ assert r6.shape == (result["height"], result["width"])
 
 ### Phân đoạn
 
-Thư mục mặc định là `outputs/hf_release/rib-seg-drr-ft/`. Bản phát hành nội bộ phải có đủ `config.json`, `experiment.json` và `model.safetensors`. Máy chủ kiểm tra thứ tự kênh, cấu hình, seed, split và checksum rồi nạp nghiêm ngặt toàn bộ trọng số. Chỉ dùng bộ tệp đã xác minh từ nhóm. Không nhận checkpoint pickle qua giao diện. Khi không có thư mục mặc định, ứng dụng vẫn xem phim và khoanh vùng được. Một bản phát hành hỏng sẽ chặn khởi động để người vận hành biết lỗi.
+Thư mục mặc định là `outputs/hf_release/rib-seg-drr-ft/`. Bản phát hành nội bộ phải có đủ `config.json`, `experiment.json` và `model.safetensors`. Máy chủ kiểm tra thứ tự kênh, cấu hình, seed, split và checksum rồi nạp nghiêm ngặt toàn bộ trọng số. Chỉ dùng bộ tệp đã xác minh từ nhóm. Không nhận checkpoint pickle qua giao diện. Nếu thiếu model cục bộ, mặc định ứng dụng tìm trọng số trên Hub hoặc trong cache. Để chỉ xem phim và khoanh vùng, dùng `--no-seg --no-det`. Một bản phát hành hỏng sẽ chặn khởi động để người vận hành biết lỗi.
 
 ```sh
 uv run --locked --extra viewer python scripts/viewer.py --release outputs/hf_release/rib-seg-drr-ft
@@ -139,12 +145,14 @@ uv run --locked --extra viewer python scripts/viewer.py --fetch-sample --device 
 # Dùng ngưỡng vận hành khóa trên validation (val_fp_0.5: F1=0.20162, F0=0.40163)
 uv run --locked --extra viewer python scripts/viewer.py --seg-model SEG-S1 --det-model F1-PROJECTED --score-mode val_fp_0.5
 
-# Nạp bản phát hành cục bộ (đã kiểm tra config.json, experiment.json, SHA256SUMS)
+# Nạp bản phát hành cục bộ (kiểm tra config.json, experiment.json và SHA-256 của trọng số)
 uv run --locked --extra viewer python scripts/viewer.py --release outputs/hf_release/rib-seg-drr-ft --detector outputs/hf_release_frac/rib-frac-det-f1-projected
 
 # Tắt nhánh detector nếu chỉ muốn xem phân đoạn
 uv run --locked --extra viewer python scripts/viewer.py --no-det
 ```
+
+Thư mục nghiên cứu truyền tay có thể chỉ khớp metadata đi kèm (`local_metadata`). Chỉ `registry` xác nhận SHA khớp danh mục. Nếu truyền riêng `--release <thư-mục>` thì chỉ chạy phân đoạn. Muốn chạy cả hai, truyền thêm `--detector` hoặc chọn `--det-model`.
 
 Mọi tệp checkpoint rời (`.pt`/`.safetensors`) truyền qua `--seg-checkpoint` hoặc `--detector` đều **bắt buộc** đi kèm `--seg-model` / `--det-model` và phải khớp SHA-256 đã ghim trong `configs/association/frac04.yaml`. Phim mẫu luôn dùng khung minh họa; muốn thử đường suy luận bình thường, mở chính tệp CC0 bằng **Mở phim**.
 

@@ -38,11 +38,12 @@ Results from the locked Protocol v1.1 ablation evaluation (`docs/eval_ablation_h
 | **Macro IoU** | `0.3599` | **`0.5512`** | `+0.1913` |
 | **Precision** | `0.5911` | `0.7366` | `+0.1455` |
 | **Recall** | `0.4485` | `0.6571` | `+0.2086` |
-| **HD95** (`512x512` px) | `53.3614` | `27.4659` | `-25.8955` |
-| **ASSD** (`512x512` px) | `16.1871` | `6.0908` | `-10.0963` |
+| **HD95** (historical, scale unverified) | `53.3614` | `27.4659` | `-25.8955` |
+| **ASSD** (historical, scale unverified) | `16.1871` | `6.0908` | `-10.0963` |
 | **Rib ID Recall** | `0.1776` | **`0.6071`** | `+0.4296` |
 
-- **Paired Bootstrap (`2,000` image-level resamples, `N = 49`):** `Delta Macro Dice = +0.1926`, **95% CI `[+0.1650, +0.2186]`**, `p < 0.0005` (`0/2000` resamples `<= 0`).
+- **Paired Bootstrap (`2,000` image-level resamples, `N = 49`):** `Delta Macro Dice = +0.1926`, **95% CI `[+0.1650, +0.2186]`**. The reported count was `0/2000` resamples with Δ ≤ 0. This tail count does not establish a calibrated two-sided p-value.
+- **Distance scale.** The old summary used a 512-grid label. The current code restores native pixels. Keep the two distances out of comparisons until the archived evaluation output and producing code establish their units.
 - **Evaluation provenance:** `s0_holdout/evaluation_full.json` SHA-256 `a99bd54c7bb842f9dfe0d1b36c2bdff3e07df782cd1310d8f6a9eef8e820f9ca`, `ablation_report.json` SHA-256 `be313d74a671c3caf179e7ad53d0c1724b0687bac61663318eab41fb2c9ddab5`.
 
 ## Unified Inference Usage (RibMap-X v1.0.0)
