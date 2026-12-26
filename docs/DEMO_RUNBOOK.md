@@ -34,15 +34,16 @@
   - Server chỉ lắng nghe loopback `127.0.0.1:8765`, không ghi file bệnh nhân ra ổ đĩa.
 - Mở nhanh `http://127.0.0.1:8765/api/health` → `{"status":"ok","version":"1.0.0","segmentation_ready":true,"detection_ready":true,...}`.
 
-### Phần B — Phim mẫu CC0, Tour tương tác & Bản đồ 20 xương sườn (`2 phút`)
-- Trang chủ tự nạp phim mẫu CC0 với 2 khung **minh họa (`M01`, `M02`)** (tách biệt rõ khỏi kết quả AI).
-- Bấm **Trình diễn** để tua nhanh tính năng; nhấn **Esc** để dừng.
+### Phần B — Màn hình khởi động sạch & nạp tập nhiều ảnh (`2 phút`)
+- Trình duyệt mở **màn hình khởi động sạch chuẩn release** (không tự nạp ảnh mẫu hay khung minh họa), hiển thị trạng thái thực tế của máy chủ (`v1.0.0`, phân đoạn, detector, thiết bị CPU/GPU, xử lý RAM cục bộ).
+- Bấm **Mở cả thư mục** hoặc kéo thả nhiều tệp X-quang vào cửa sổ để mở **bảng Tập phim** bên trái (hoặc chuyển sang thanh ngang bên dưới).
+- Bấm **Phân tích tất cả** để chạy tuần tự toàn bộ tập (tránh xung đột GPU/RAM), chuyển qua lại tức thì bằng `PageUp / PageDown` hoặc click thẻ, lọc `Nghi gãy` / `Chờ` / `Lỗi`, và thử nút **ẩn tên tệp cục bộ**.
 - Chỉ ra **quy ước giải phẫu chuẩn PA**: `R1–R10` (bên phải bệnh nhân = bên trái ảnh), `L1–L10` (bên trái bệnh nhân = bên phải ảnh).
 - Mở **Chọn lớp xương**: bật/tắt từng xương hoặc cả bên `R`/`L`, rê chuột lên `R6` và `R7` để chứng minh **20 kênh sigmoid độc lập, bảo toàn vùng chồng lấp giải phẫu (không dùng Softmax/Argmax)**.
 - Chuyển chế độ `1` (**Ảnh gốc**) / `2` (**Lớp phủ**) / `3` (**So sánh** kéo vạch).
 
 ### Phần C — Suy luận thực tế End-to-End bằng một Inference Entrypoint duy nhất (`2.5 phút`)
-- Mở lại đúng tệp CC0 đã xác minh ở bước chuẩn bị bằng nút **+ Mở phim** (đi qua `POST /api/analyze` thực tế — **không** trả 2 khung minh họa!).
+- Mở tệp X-quang cần trình diễn bằng **+ Mở phim (`O`)** (mọi lượt tải đều đi qua `POST /api/analyze` thực tế; endpoint `/api/sample` đã bị gỡ khỏi bản release).
 - Chỉ ra thanh thông tin góc trái: `S1 · F1 · GPU/CPU · <thời gian thực tế>`, `20/20` kênh xương sườn được phân đoạn.
 - Nhấn nút **Thông tin phiên đọc** (cạnh logo) để show: `SEG-S1` (`run_id`, `SHA-256`), `F1-PROJECTED` (`SHA-256`), thiết bị chạy.
 - Với cấu hình mặc định, lượt tải lên này cho 0 box. Để minh họa thao tác với một dự đoán, chuyển cả cặp model lẫn chế độ ngưỡng và mở cổng `8766`.

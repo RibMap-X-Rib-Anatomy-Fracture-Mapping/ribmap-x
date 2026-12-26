@@ -1,4 +1,4 @@
-"""APP-04 end-to-end browser verification: coordinate invariance, resize, errors & live mode."""
+"""APP-04 end-to-end browser verification: release empty state, batch queue, consistency & live mode."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import argparse
 import base64
 import io
 import json
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -26,6 +27,8 @@ SAMPLE = Path(__file__).resolve().parents[2] / "data/viewer/chest-pa.png"
 
 class _ConsistencyPipeline(Pipeline):
     def analyze(self, film: Film, *, sample: bool = False) -> dict:
+        if sample:
+            raise ValueError("Demo/sample mode is disabled")
         h, w = film.pixels.shape
         masks = np.zeros((20, h, w), dtype=np.uint8)
         masks[5, int(h * 0.22) : int(h * 0.52), int(w * 0.12) : int(w * 0.44)] = 1
@@ -77,6 +80,171 @@ def _film_screen_point(
     )
 
 
+def _check_release_empty_state(page: Page) -> None:
+    loc = page.locator
+    expect(loc("#empty")).to_be_visible()
+    expect(loc("#empty-status .status-chip").first).to_be_visible()
+    expect(loc("#results-panel")).to_be_hidden()
+    expect(loc("#filmstrip")).to_be_hidden()
+    for removed in ("#play", "#tour", "#demo"):
+        assert loc(removed).count() == 0, f"Demo element leaked: {removed}"
+    assert page.evaluate("fetch('/api/sample').then(r => r.status)") == 404
+
+
+def _check_batch_ux(page: Page, png_bytes: bytes, dcm_raw: bytes) -> None:
+    loc = page.locator
+    press = page.keyboard.press
+
+    # Reset cleanly to the release empty state
+    if not loc("#filmstrip").is_visible():
+        loc("#toggle-queue").click()
+    loc("#batch-clear").click()
+    if loc("#confirm").is_visible():
+        loc("#leave").click()
+    expect(loc("#empty")).to_be_visible()
+
+    # Upload 3 films at once (2 PNGs + 1 synthetic DICOM)
+    analyze_hits = 0
+
+    def count_analyze(req) -> None:
+        nonlocal analyze_hits
+        if "/api/analyze" in req.url:
+            analyze_hits += 1
+
+    page.on("request", count_analyze)
+    loc("#file").set_input_files(
+        [
+            {
+                "name": "SECRET_CASE_01.png",
+                "mimeType": "image/png",
+                "buffer": png_bytes,
+            },
+            {
+                "name": "SECRET_CASE_02.png",
+                "mimeType": "image/png",
+                "buffer": png_bytes,
+            },
+            {
+                "name": "SECRET_CASE_03.dcm",
+                "mimeType": "application/dicom",
+                "buffer": dcm_raw,
+            },
+        ]
+    )
+    expect(loc("#filmstrip")).to_be_visible()
+    expect(loc(".study-card")).to_have_count(3)
+    expect(loc("#batch-counter")).to_have_text("1 / 3")
+    expect(loc("#source")).to_have_text("Phim 01")
+    expect(loc("#batch-run")).to_contain_text("Phân tích (2)")
+    expect(loc(".hit")).to_have_count(2)
+    assert analyze_hits == 1, f"Expected 1 initial analyze call, got {analyze_hits}"
+
+    # Add manual box & draft note on Phim 01
+    loc("#draw").click()
+    x1, y1 = _film_screen_point(page, 260, 90, 360, 240)
+    x2, y2 = _film_screen_point(page, 310, 140, 360, 240)
+    drag(page, round(x1), round(y1), round(x2 - x1), round(y2 - y1))
+    expect(loc(".hit")).to_have_count(3)
+    loc("#draft-open").click()
+    loc("#draft-fields textarea").nth(3).fill("batch-film-1-note")
+    loc("#close-draft").click()
+
+    # Switch to Phim 02 -> analyzes fresh with zero leak of Phim 01 edits/draft
+    press("PageDown")
+    expect(loc("#source")).to_have_text("Phim 02")
+    expect(loc("#batch-counter")).to_have_text("2 / 3")
+    expect(loc(".hit")).to_have_count(2)
+    loc("#draft-open").click()
+    expect(loc("#draft-fields textarea").nth(3)).to_have_value("")
+    loc("#close-draft").click()
+    assert analyze_hits == 2
+
+    # Switch back to Phim 01 -> instant cache hit (0 new /api/analyze requests) + edits preserved
+    press("PageUp")
+    expect(loc("#source")).to_have_text("Phim 01")
+    expect(loc(".hit")).to_have_count(3)
+    loc("#draft-open").click()
+    expect(loc("#draft-fields textarea").nth(3)).to_have_value("batch-film-1-note")
+    loc("#close-draft").click()
+    assert analyze_hits == 2, (
+        f"Expected cached switch with 0 API calls, got {analyze_hits}"
+    )
+
+    # Batch run finishes remaining queued Phim 03 (DICOM)
+    loc("#batch-run").click()
+    expect(loc("#batch-summary")).to_contain_text("3 phim · sẵn sàng")
+    expect(loc("#batch-run")).to_be_hidden()
+
+    # Filter & search
+    loc(".filter-chips button[data-filter='flagged']").click()
+    expect(loc(".study-card")).to_have_count(3)
+    loc(".filter-chips button[data-filter='error']").click()
+    expect(loc(".study-card")).to_have_count(0)
+    expect(loc("#filmstrip-empty")).to_be_visible()
+    loc(".filter-chips button[data-filter='all']").click()
+    expect(loc(".study-card")).to_have_count(3)
+
+    # Privacy toggle hides local filenames
+    expect(loc(".study-name").first).to_contain_text("SECRET_CASE_01.png")
+    loc("#batch-privacy").click()
+    expect(loc(".study-name").first).to_have_text("film-01")
+    loc("#batch-privacy").click()
+
+    # Switch dock left <-> bottom & check responsive zero horizontal overflow
+    loc("#batch-dock").click()
+    expect(loc("body")).to_have_class(
+        re.compile(r"(?=.*\bdock-bottom\b)(?=.*\bhas-filmstrip\b)")
+    )
+    for vw, vh in ((1440, 900), (1120, 760), (900, 760), (390, 844)):
+        page.set_viewport_size({"width": vw, "height": vh})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (
+            vw,
+            vh,
+        )
+    page.set_viewport_size({"width": 1440, "height": 900})
+    loc("#batch-dock").click()
+    expect(loc("body")).to_have_class(
+        re.compile(r"(?=.*\bdock-left\b)(?=.*\bhas-filmstrip\b)")
+    )
+
+    # Set Phim 02 as Prior from the batch card (reference-only, no AI on prior)
+    with page.expect_response("**/api/reference") as prior_resp:
+        loc(".study-card[data-id='2'] .study-prior-btn").click()
+    assert prior_resp.value.status == 200
+    assert "boxes" not in prior_resp.value.json()
+    expect(loc("#prior")).to_be_visible()
+    loc("#drop-prior").click()
+
+    # Batch export JSON & CSV must NOT contain local filenames
+    batch_json_raw = download(page, "export-batch-json").decode("utf-8")
+    assert "SECRET_CASE_" not in batch_json_raw
+    batch_json = json.loads(batch_json_raw)
+    assert batch_json["count"] == 3 and batch_json["analyzed_count"] == 3
+    assert [f["film_id"] for f in batch_json["films"]] == [
+        "film-01",
+        "film-02",
+        "film-03",
+    ]
+
+    batch_csv = download(page, "export-batch-csv").decode("utf-8-sig")
+    assert "SECRET_CASE_" not in batch_csv
+    assert "film-01" in batch_csv and "film-03" in batch_csv
+
+    # Dirty confirm guard on removing Phim 01
+    loc(".study-card[data-id='1'] .study-remove").click()
+    expect(loc("#confirm")).to_be_visible()
+    loc("#stay").click()
+    expect(loc(".study-card")).to_have_count(3)
+
+    # Collapse / expand filmstrip with Q
+    press("q")
+    expect(loc("#filmstrip")).to_be_hidden()
+    press("q")
+    expect(loc("#filmstrip")).to_be_visible()
+
+    page.remove_listener("request", count_analyze)
+
+
 def _check_offline_consistency(page: Page, root: str) -> None:
     errors: list[str] = []
     page.on("pageerror", lambda err: errors.append(str(err)))
@@ -84,9 +252,10 @@ def _check_offline_consistency(page: Page, root: str) -> None:
     loc = page.locator
     press = page.keyboard.press
 
-    # 1. Verify /api/health returns 200 OK in browser origin
+    # 1. Verify /api/health and demo-free release empty state
     health = page.evaluate("fetch('/api/health').then(r => r.json())")
     assert health["status"] == "ok" and health["version"] == "1.0.0"
+    _check_release_empty_state(page)
 
     # 2. Upload non-square PNG (360 x 240)
     w, h = 360, 240
@@ -100,7 +269,6 @@ def _check_offline_consistency(page: Page, root: str) -> None:
         )
     expect(loc(".hit")).to_have_count(2)
 
-    # Capture baseline exports
     base_json = json.loads(download(page, "report"))
     base_seg_bytes = download(page, "segmented")
     base_comp = Image.open(io.BytesIO(download(page, "composite")))
@@ -148,7 +316,6 @@ def _check_offline_consistency(page: Page, root: str) -> None:
     assert zoom_json["associations"] == base_json["associations"]
     assert zoom_json["restore"] == base_json["restore"]
 
-    # Reset and draw a manual box, verifying native pixel bounds stay inside [0,w]x[0,h]
     press("0")
     loc("#draw").click()
     x1, y1 = _film_screen_point(page, 260, 90, w, h)
@@ -192,16 +359,15 @@ def _check_offline_consistency(page: Page, root: str) -> None:
             vh,
         )
     press("f")
-    expect(loc("body")).to_have_class("focus")
-    # Exit focus mode before accessing the right-panel #export button
+    expect(loc("body")).to_have_class(re.compile(r"\bfocus\b"))
     press("f")
-    expect(loc("body")).not_to_have_class("focus")
+    expect(loc("body")).not_to_have_class(re.compile(r"\bfocus\b"))
     resize_json = json.loads(download(page, "report"))
     assert resize_json["masks"] == base_json["masks"]
     assert resize_json["associations"] == base_json["associations"]
     page.set_viewport_size({"width": 1440, "height": 900})
 
-    # 6. DICOM Window/Level invariance (MONOCHROME1 + PixelSpacing)
+    # 6. DICOM Window/Level invariance + zero cross-film draft leak
     dcm_raw = synthetic()
     with page.expect_response("**/api/analyze"):
         loc("#file").set_input_files(
@@ -250,13 +416,15 @@ def _check_offline_consistency(page: Page, root: str) -> None:
         expect(loc("#toast")).to_contain_text(msg)
         expect(loc("#window-info")).to_have_text("W 1024 L 1024")
 
+    # 8. Full multi-image batch queue UX
+    _check_batch_ux(page, png_bytes, dcm_raw)
     assert not errors, errors
 
 
 def _check_live(page: Page, port: int, *, expect_ai: bool) -> None:
     import urllib.request
 
-    assert SAMPLE.is_file(), f"Missing CC0 sample at {SAMPLE}"
+    assert SAMPLE.is_file(), f"Missing radiograph at {SAMPLE}"
     root = f"http://127.0.0.1:{port}/"
     errors: list[str] = []
     page.on("pageerror", lambda err: errors.append(str(err)))
@@ -265,9 +433,8 @@ def _check_live(page: Page, port: int, *, expect_ai: bool) -> None:
     health = page.evaluate("fetch('/api/health').then(r => r.json())")
     assert health["status"] == "ok" and health["segmentation_ready"] is True
     assert health["detection_ready"] is True
-    expect(page.locator("#play")).to_be_visible()
+    _check_release_empty_state(page)
 
-    # Upload CC0 film via real /api/analyze route (not /api/sample illustration)
     start = page.evaluate("performance.now()")
     with page.expect_response("**/api/analyze") as resp_info:
         page.locator("#file").set_input_files(SAMPLE)
@@ -275,16 +442,13 @@ def _check_live(page: Page, port: int, *, expect_ai: bool) -> None:
     expect(page.locator("#loader")).to_be_hidden()
     expect(page.locator("#source")).to_have_text("Phim 01")
     expect(page.locator("#film")).to_be_visible()
-    # Include upload, the API and frontend decoding. Two frames give the browser
-    # an opportunity to paint after the loader disappears.
     elapsed = page.evaluate(
         """start => new Promise(resolve => requestAnimationFrame(() =>
             requestAnimationFrame(() => resolve(performance.now() - start))))""",
         start,
     )
-    print(f"CC0 upload to visible canvas (including automation): {elapsed:.1f} ms")
+    print(f"Upload to visible canvas (including automation): {elapsed:.1f} ms")
 
-    # Fetch the exact same /api/analyze response outside CDP inspector cache
     req = urllib.request.Request(
         f"{root}api/analyze",
         data=SAMPLE.read_bytes(),
@@ -337,7 +501,6 @@ def _check_live(page: Page, port: int, *, expect_ai: bool) -> None:
         assert pixels == row["rib_candidates"][0]["intersection_pixels"]
         page.locator("#clear-selection").click()
 
-    # Contrast + Zoom + Resize invariance on real 1956x2412 radiograph
     page.locator("#plus").click()
     page.locator("#tune").click()
     page.locator("#contrast").fill("160")

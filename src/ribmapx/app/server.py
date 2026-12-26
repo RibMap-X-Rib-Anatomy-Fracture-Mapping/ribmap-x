@@ -19,7 +19,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from ribmapx import __version__
 from ribmapx.pipeline.registry import runtime_home
 
-from .imaging import MAX_UPLOAD, InvalidFilm, decode, presentation, sample_bytes
+from .imaging import MAX_UPLOAD, InvalidFilm, decode, presentation
 from .inference import Pipeline
 from .pacs import Archive
 
@@ -75,9 +75,7 @@ def create_app(
     *,
     archive: Archive | None = None,
 ) -> Starlette:
-    sample = sample_bytes(sample_path or default_sample_path())
-    # Only the public, checksum-verified sample is cacheable.
-    example: Response | None = None
+    del sample_path  # Accepted for signature compatibility; sample mode is disabled.
     busy = asyncio.Lock()
 
     async def health(request: Request) -> Response:
@@ -96,7 +94,7 @@ def create_app(
         return JSONResponse(
             {
                 "version": __version__,
-                "sample": sample is not None,
+                "sample": False,
                 "pacs": archive is not None,
                 "segmentation": pipeline.segmentation,
                 "detector": pipeline.detector_sha,
@@ -108,12 +106,12 @@ def create_app(
             }
         )
 
-    def process(data: bytes, is_sample: bool, reference: bool = False) -> Response:
+    def process(data: bytes, reference: bool = False) -> Response:
         try:
             film = decode(data)
             if reference:
                 return JSONResponse(presentation(film))
-            result = pipeline.analyze(film, sample=is_sample)
+            result = pipeline.analyze(film)
             states = {result.get("segmentation"), result.get("detection")}
             if "failed" in states and "ok" not in states:
                 codes = {result.get("seg_error_code"), result.get("det_error_code")}
@@ -154,18 +152,6 @@ def create_app(
                 status_code=500,
             )
 
-    async def demo(request: Request) -> Response:
-        nonlocal example
-        if not sample:
-            return JSONResponse({"error": "Chưa có phim mẫu."}, status_code=404)
-        async with busy:
-            if example is None:
-                response = await run_in_threadpool(process, sample, True)
-                if response.status_code != 200:
-                    return response
-                example = response
-            return example
-
     async def analyze(request: Request) -> Response:
         if request.headers.get("content-type") != "application/octet-stream":
             return JSONResponse({"error": "Vui lòng mở một tệp ảnh."}, status_code=415)
@@ -184,7 +170,7 @@ def create_app(
                     return too_large
                 payload.extend(chunk)
             return await run_in_threadpool(
-                process, bytes(payload), False, request.url.path == "/api/reference"
+                process, bytes(payload), request.url.path == "/api/reference"
             )
 
     def remote(command: str, payload: bytes) -> Response:
@@ -196,7 +182,7 @@ def create_app(
                     {"results": archive.search(values["query"].strip())}
                 )
             raw = archive.retrieve(values["handle"])
-            return process(raw, False, command == "reference")
+            return process(raw, command == "reference")
         except InvalidFilm as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
         except Exception:  # noqa: BLE001 - never propagate PACS payloads, URLs or authorization
@@ -227,7 +213,6 @@ def create_app(
         routes=[
             Route("/api/health", health),
             Route("/api/status", status),
-            Route("/api/sample", demo),
             Route("/api/analyze", analyze, methods=["POST"]),
             Route("/api/reference", analyze, methods=["POST"]),
             Route("/api/pacs/{command}", pacs, methods=["POST"]),

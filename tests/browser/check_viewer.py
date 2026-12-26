@@ -1,4 +1,4 @@
-"""Optional live Chrome acceptance check against the CC0 sample and local S1 release.
+"""Optional live Chrome acceptance check against the local S1/S0 release (demo-free UX).
 
 Run separately from the offline pytest suite. No screenshots or downloads are kept.
 """
@@ -7,6 +7,7 @@ import argparse
 import base64
 import io
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -49,14 +50,14 @@ def check_edits(page: Page) -> None:
     expect(undo).to_be_enabled()
     expect(redo).to_be_disabled()
     start = rect()
-    # Deleting the only box after an export must still trigger the unsaved warning.
+    # Deleting the only box after an export must still trigger the unsaved warning on remove.
     press("Delete")
     expect(boxes).to_have_count(0)
-    loc("#file").set_input_files(SAMPLE)
+    loc("#toggle-queue").click()
+    loc(".study-remove").first.click()
     expect(loc("#confirm")).to_be_visible()
-    press("Control+z")
-    expect(boxes).to_have_count(0)
     loc("#stay").click()
+    loc("#toggle-queue").click()
     press("Control+z")
     expect(loc("#toast")).to_be_hidden()
     assert rect() == start
@@ -96,7 +97,6 @@ def check_edits(page: Page) -> None:
     assert rect() == [x + 1, y, r + 1, b - 1]
     press("Control+z")
     press("Control+z")
-    # Cancel a move and a partial new rectangle without undoing a completed edit.
     for key in ("Escape", "Control+z"):
         page.mouse.move(390, 350)
         page.mouse.down()
@@ -139,7 +139,7 @@ def check_edits(page: Page) -> None:
 
 def check(page: Page, port: int) -> None:
     sample = sample_bytes(SAMPLE)
-    assert sample, "Use --fetch-sample before running the browser smoke test."
+    assert sample, "Stage chest-pa.png before running the live browser smoke test."
     root = f"http://127.0.0.1:{port}/"
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
@@ -153,12 +153,21 @@ def check(page: Page, port: int) -> None:
     )
     page.goto(root)
     loc = page.locator
-    expect(loc(".hit")).to_have_count(2)
-    expect(loc("#play")).to_be_visible()
+    # Release empty state: no demo/sample UI or /api/sample endpoint
+    expect(loc("#empty")).to_be_visible()
+    expect(loc("body")).to_have_class(re.compile(r"\bempty-state\b"))
+    for removed in ("#play", "#tour", "#demo"):
+        assert loc(removed).count() == 0, f"Demo element leaked: {removed}"
+    assert page.evaluate("fetch('/api/sample').then(r => r.status)") == 404
+
+    # Upload via real user route
+    loc("#file").set_input_files(SAMPLE)
+    expect(loc("#source")).to_have_text("Phim 01")
+    expect(loc(".hit")).to_have_count(0)
     run_info = loc("#inference-info").inner_text().split(" · ")
     assert run_info[0] in {"S0", "S1"} and run_info[1] in {"CPU", "GPU"}
-    assert len(run_info) == 3 and run_info[2].endswith((" ms", " s"))
-    expect(loc("#ratio")).to_have_text("0/2")
+    assert len(run_info) >= 3 and run_info[-1].endswith((" ms", " s"))
+
     for w, h in (
         (320, 568),
         (390, 844),
@@ -170,20 +179,15 @@ def check(page: Page, port: int) -> None:
     ):
         page.set_viewport_size({"width": w, "height": h})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), w
-    loc("#play").click()
-    loc("#pause").click()
-    loc("#scrub").press("End")
-    expect(loc("#caption")).to_contain_text("Đối chiếu")
-    loc("#stop").click()
+
     sixth = loc("#right-ribs button").nth(5)
     sixth.hover()
     expect(loc("#atlas-caption")).to_have_text("R6")
     sixth.click()
     mask = Image.open(io.BytesIO(download(page, "binary"))).convert("L")
     report = json.loads(download(page, "report"))
-    assert report["sample"] and "image" not in report
+    assert not report["sample"] and "image" not in report
     assert len(report["masks"]) == 20
-    assert {b["source"] for b in report["boxes"]} == {"illustration"}
     original = Image.open(io.BytesIO(sample))
     raw = Image.open(io.BytesIO(base64.b64decode(report["masks"][5])))
     expected = raw.resize(original.size, Image.Resampling.NEAREST)
@@ -191,13 +195,7 @@ def check(page: Page, port: int) -> None:
     for option in ("composite", "segmented"):
         with Image.open(io.BytesIO(download(page, option))) as exported:
             assert exported.size == original.size
-    loc(".hit").last.click()
-    expect(loc("#scale")).to_have_text("270%")
-    expect(loc("#sides")).to_be_hidden()
-    page.keyboard.press("Delete")
-    expect(loc(".hit")).to_have_count(2)
-    expect(loc("#remove-box")).to_be_hidden()
-    expect(loc("#history")).to_be_hidden()
+
     loc("[data-mode=compare]").click()
     slider = loc("#split input")
     rect = slider.bounding_box()
@@ -210,20 +208,16 @@ def check(page: Page, port: int) -> None:
     assert moved and abs(moved["x"] - rect["x"] - 100) < 3
     loc("#reset").click()
     expect(loc("#scale")).to_have_text("100%")
-    # Upload identical bytes via the ordinary user route. No demo boxes may leak.
-    loc("#file").set_input_files(SAMPLE)
-    expect(loc("#source")).to_have_text("Phim 01")
-    expect(loc(".hit")).to_have_count(0)
-    expect(loc("#play")).to_be_hidden()
-    expect(loc("#det-note")).to_contain_text("Chưa kết nối")
+
     check_edits(page)
     for key in ("b", "Enter", "ArrowUp", "ArrowUp", "ArrowLeft", "ArrowLeft", "Enter"):
         page.keyboard.press(key)
     expect(loc(".hit")).to_have_count(2)
+
+    # Corrupt single file must keep Phim 01 and its manual edits intact.
     loc("#file").set_input_files(
         {"name": "broken.jpg", "mimeType": "image/jpeg", "buffer": b"invalid"}
     )
-    loc("#leave").click()
     expect(loc("#toast")).to_contain_text("phim trước")
     expect(loc(".hit")).to_have_count(2)
     page.keyboard.press("Control+z")
@@ -239,21 +233,27 @@ def check(page: Page, port: int) -> None:
     assert len(result["boxes"]) == 2 and all(
         b["source"] == "manual" for b in result["boxes"]
     )
-    # A successful switch to a new film must discard all history and selection.
+
+    # Adding a second film creates a batch queue and isolates Phim 02 from Phim 01.
     loc("#file").set_input_files(SAMPLE)
     expect(loc("#source")).to_have_text("Phim 02")
-    page.keyboard.press("Control+z")
-    page.keyboard.press("Control+y")
+    expect(loc("#batch-counter")).to_have_text("2 / 2")
     expect(loc(".hit")).to_have_count(0)
     expect(loc("#selection")).to_be_hidden()
     expect(loc("#history")).to_be_hidden()
+    # Switching back to Phim 01 restores its cached edits instantly.
+    loc("#prev-film").click()
+    expect(loc("#source")).to_have_text("Phim 01")
+    expect(loc(".hit")).to_have_count(2)
     assert not errors, errors
 
 
 def check_touch(page: Page, port: int) -> None:
     page.goto(f"http://127.0.0.1:{port}/")
     loc = page.locator
-    expect(loc(".hit")).to_have_count(2)
+    expect(loc("#empty")).to_be_visible()
+    loc("#file").set_input_files(SAMPLE)
+    expect(loc("#source")).to_have_text("Phim 01")
     loc("#draw").tap()
     page.touchscreen.tap(160, 250)
     loc("#cancel-draw").tap()
@@ -261,19 +261,18 @@ def check_touch(page: Page, port: int) -> None:
     loc("#draw").tap()
     page.touchscreen.tap(140, 382)
     page.touchscreen.tap(202, 430)
-    expect(loc(".hit")).to_have_count(3)
-    expect(loc("#ratio")).to_have_text("0/2")
-    badges = loc(".hit small")
-    expect(badges.first).to_have_css("background-color", "rgb(192, 172, 255)")
-    expect(badges.last).to_have_css("background-color", "rgb(101, 228, 191)")
+    expect(loc(".hit")).to_have_count(1)
+    expect(loc(".hit small").first).to_have_css(
+        "background-color", "rgb(101, 228, 191)"
+    )
     controls = loc("#selection").bounding_box()
     assert controls and controls["y"] + controls["height"] < 382
     loc("#remove-box").tap()
-    expect(loc(".hit")).to_have_count(2)
+    expect(loc(".hit")).to_have_count(0)
     loc("#undo-edit").tap()
-    expect(loc(".hit")).to_have_count(3)
+    expect(loc(".hit")).to_have_count(1)
     loc("#redo-edit").tap()
-    expect(loc(".hit")).to_have_count(2)
+    expect(loc(".hit")).to_have_count(0)
     for width in (320, 390, 650, 901, 1024, 1280):
         page.set_viewport_size({"width": width, "height": 844})
         assert loc(".toolbar").evaluate("el => el.scrollWidth <= el.clientWidth")

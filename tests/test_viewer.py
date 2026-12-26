@@ -398,8 +398,11 @@ def test_inference_time_only_counts_successful_models(
         result["detection_model"] == "F1-PROJECTED"
         and result["detector_device"] == "cpu"
     )
-    sample = pipeline.analyze(film, sample=True)
-    assert sample["inference_ms"] == 125 and sample["detection_model"] is None
+    with pytest.raises(ValueError, match="disabled"):
+        pipeline.analyze(film, sample=True)
+    pipeline.det_model = None
+    seg_only = pipeline.analyze(film)
+    assert seg_only["inference_ms"] == 125 and seg_only["detection_model"] is None
     pipeline.model = None
     pipeline.det_model = _StubDet([[0, 0, 0, 0, 1.0, 1]])
     failed = pipeline.analyze(film)

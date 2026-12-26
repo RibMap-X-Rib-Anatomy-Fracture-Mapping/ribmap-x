@@ -7,7 +7,7 @@ export const $ = (id) => document.getElementById(id)
 export const number = (i) => String(i + 1).padStart(2, '0')
 export const clamp = (x, min, max) => Math.min(max, Math.max(x, min))
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2)
-export const frameColor = { detector: '#ffa274', manual: '#65e4bf', illustration: '#c0acff' }
+export const frameColor = { detector: '#ffa274', manual: '#65e4bf' }
 const loadPng = async (data) => {
   const img = new Image()
   img.src = 'data:image/png;base64,' + data
@@ -140,7 +140,7 @@ export function thumbnail(study, box) {
   return thumb
 }
 
-const prefix = { detector: 'AI', manual: 'T', illustration: 'M' }
+const prefix = { detector: 'AI', manual: 'T' }
 export const badge = (source, index) => prefix[source] + number(index)
 
 function frame(ctx, [x, y, r, b], s, source, index, bright, imageWidth) {
@@ -230,11 +230,11 @@ export function paint(ctx, study, v, transform, kind = 'screen') {
   ctx.rect(0, 0, s * data.width, s * data.height)
   ctx.clip()
   const rib = exporting ? null : v.hover || v.selected
-  const layer = (v.touring || study.visible?.has(rib)) && masks[ribs.indexOf(rib)]
+  const layer = study.visible?.has(rib) && masks[ribs.indexOf(rib)]
   if (masks.length && (v.mask || !photo)) {
     ctx.globalAlpha = photo ? (v.opacity / 100) * (layer ? 0.22 : 1) : 1
     ctx.imageSmoothingEnabled = false
-    ctx.drawImage(photo && !v.touring ? study.filtered : all, 0, 0, s * data.width, s * data.height)
+    ctx.drawImage(photo ? study.filtered : all, 0, 0, s * data.width, s * data.height)
     if (layer) {
       ctx.globalAlpha = Math.min(1, v.opacity / 48)
       ctx.drawImage(layer.highlight, 0, 0, s * data.width, s * data.height)
@@ -267,21 +267,21 @@ export function paint(ctx, study, v, transform, kind = 'screen') {
   }
   ctx.globalAlpha = 1
   if (!exporting && v.draw && v.draft) frame(ctx, v.draft, s, 'manual', null, true, data.width)
-  if (photo && !v.touring) paintLines(ctx, study, v, s / factor, exporting)
+  if (photo) paintLines(ctx, study, v, s / factor, exporting)
   ctx.restore()
 }
 
 export function exportedImage(study, state, kind) {
-  const { width: w, height: h, sample, boxes } = study.data
+  const { width: w, height: h, boxes } = study.data
   const fontSize = clamp(Math.round(w / 70), 10, 48)
-  const notes = sample ? 'PHIM MẪU  /  KHUNG MINH HỌA' : 'NGHIÊN CỨU  /  KHÔNG DÙNG ĐỂ CHẨN ĐOÁN'
+  const notes = 'NGHIÊN CỨU  /  KHÔNG DÙNG ĐỂ CHẨN ĐOÁN'
   const c = canvas(w, h),
     ctx = c.getContext('2d')
   paint(ctx, study, state, { x: 0, y: 0, s: 1, w, h }, kind)
   ctx.font = '700 ' + fontSize + 'px Manrope, sans-serif'
   const text =
     kind === 'segmented'
-      ? 'SEGMENTATION  /  ' + (sample ? 'PHIM MẪU' : 'NGHIÊN CỨU')
+      ? 'SEGMENTATION  /  NGHIÊN CỨU'
       : notes +
         (state.boxes && boxes.some((b) => b.source === 'manual') ? '  /  CÓ VÙNG TỰ KHOANH' : '')
   ctx.fillStyle = '#080808de'
@@ -343,7 +343,6 @@ export function defaults() {
     lineDraft: null,
     measure: false,
     windowTool: false,
-    touring: false,
     hoverBox: null,
     draw: false,
     peek: false,

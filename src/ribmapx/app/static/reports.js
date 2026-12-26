@@ -108,7 +108,6 @@ function analysisStatus(d) {
     ok: 'đã chạy',
     unavailable: 'chưa chạy',
     failed: 'thất bại',
-    illustration: 'minh họa, không chạy detector',
   }
   const lines = [
     ['Phân đoạn', d.segmentation_model, status[d.segmentation], d.seg_error_code],
@@ -131,7 +130,7 @@ export function printDraft(study) {
     ...analysisStatus(d),
     element(
       'p',
-      [d.sample ? 'Phim mẫu' : 'X-quang ngực', d.format, d.view, d.width + ' × ' + d.height + ' px']
+      ['X-quang ngực', d.format, d.view, d.width + ' × ' + d.height + ' px']
         .filter(Boolean)
         .join(' · '),
     ),

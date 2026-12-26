@@ -294,14 +294,15 @@ def check(page: Page, root: str, pipeline: Intersections) -> None:
     top = round(42 * scale)
     stripe = shot[top - 19 : top - 2, right - 32 : right - 1]
     assert np.any(np.all(stripe == [255, 162, 116], axis=2), axis=0).sum() >= 28
+    # Demo/illustration payloads must be rejected in release builds.
     upload(
         sample=True,
         detection="illustration",
         associations=[],
         boxes=[{"source": "illustration", "xyxy": [40, 42, 66, 70], "rib": "R6"}],
     )
-    expect(rows.first.locator("small")).to_have_text("M01")
-    expect(loc("#play")).to_be_hidden()
+    expect(loc("#toast")).to_contain_text("phân tích")
+    expect(rows.first.locator("small")).to_have_text("AI01")
     # A network outage and an HTML gateway error must not look like a bad model payload.
     page.route(
         "**/api/analyze",
@@ -318,7 +319,7 @@ def check(page: Page, root: str, pipeline: Intersections) -> None:
     page.route("**/api/analyze", lambda route: route.abort(), times=1)
     loc("#file").set_input_files(file)
     expect(loc("#toast")).to_contain_text("Kiểm tra kết nối")
-    expect(rows.first.locator("small")).to_have_text("M01")
+    expect(rows.first.locator("small")).to_have_text("AI01")
     assert not errors, errors
 
 

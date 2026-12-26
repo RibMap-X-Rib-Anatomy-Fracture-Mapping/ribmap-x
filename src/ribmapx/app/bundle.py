@@ -120,7 +120,7 @@ _STATIC_FILES = {
     "manrope-vietnamese.woff2",
     "mark.svg",
     "measurement.js",
-    "motion.js",
+    "queue.js",
     "reports.js",
     "tone.js",
     "windowing.js",

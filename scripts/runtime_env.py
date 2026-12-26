@@ -142,8 +142,6 @@ def main() -> int:
     if args.offline:
         os.environ.update(HF_HUB_OFFLINE="1", UV_OFFLINE="1", PIP_NO_INDEX="1")
         forward.append("--offline")
-    elif not args.no_fetch_sample:
-        forward.append("--fetch-sample")
     try:
         backend = select_backend(args.device, args.torch_cuda)
         python = provision(backend, args.venv_dir, args.offline, args.wheelhouse)

@@ -13,9 +13,7 @@ import {
   frameColor,
   badge,
 } from './film.js'
-import { makeTour } from './motion.js'
 import { BoxHistory, handleAt, adjustBox } from './annotations.js'
-
 import { comparison } from './comparison.js'
 import { library, requestFilm } from './library.js'
 import { toneControls } from './tone.js'
@@ -24,18 +22,54 @@ import { calibrated, lineHit, reading } from './measurement.js'
 import { decisions, summary, renderNotes, toggleDraft, printDraft } from './reports.js'
 import { evidence, sourceName } from './findings.js'
 import { maskControls } from './layers.js'
+import {
+  StudyQueue,
+  filterBatchFiles,
+  extractDroppedFiles,
+  createThumbnailFromFile,
+  createThumbnailFromCanvas,
+  formatBytes,
+  summarizeStudyMeta,
+  buildBatchJson,
+  buildBatchCsv,
+} from './queue.js'
 
 const v = defaults()
+const queue = new StudyQueue()
 let status,
   study,
   busy = false,
   edits,
-  openPending,
+  confirmAction = null,
   noticeTimer,
-  sequence = 0
+  lastStudy = null,
+  queueOpen = false,
+  queueFilter = 'all',
+  queueSearch = '',
+  batchRunning = false,
+  batchStopRequested = false,
+  priorityNextId = null,
+  dockMode = readPref('ribmapx_dock', 'left') === 'bottom' ? 'bottom' : 'left',
+  hideNames = readPref('ribmapx_hide_names', '0') === '1'
+
+function readPref(key, fallback) {
+  try {
+    return localStorage.getItem(key) ?? fallback
+  } catch {
+    return fallback
+  }
+}
+function writePref(key, value) {
+  try {
+    localStorage.setItem(key, value)
+  } catch {
+    /* ignore storage errors in restricted contexts */
+  }
+}
+
 const view = new Viewport($('film'), v, () => {
   $('scale').textContent = Math.round(v.zoom * 100) + '%'
-  $('sides').hidden = !study?.data.sample || v.zoom > 1.001 || pair.active()
+  $('sides').hidden = !study || v.zoom > 1.001 || pair.active()
   pair.track()
   levels.labels()
   $('tune').classList.toggle(
@@ -46,9 +80,8 @@ const view = new Viewport($('film'), v, () => {
       v.contrast !== 100 ||
       !!(study?.tone && study.tone.setting !== study.tone.options[0]),
   )
-  $('minus').disabled = busy || v.zoom <= 1
-  $('plus').disabled = busy || v.zoom >= 8
-  // Keep touch controls clear of a box at the lower edge, including after a zoom.
+  $('minus').disabled = busy || !study || v.zoom <= 1
+  $('plus').disabled = busy || !study || v.zoom >= 8
   const rect =
     v.lineDraft ?? study?.lines[v.line] ?? v.draft ?? study?.data.boxes[v.selectedBox]?.xyxy
   const { y, s, h } = view.transform()
@@ -63,20 +96,41 @@ const pair = comparison(
 const levels = toneControls(view, pair, toggleWindow, notice)
 const atlas = makeAtlas(hoverRib, selectRib)
 const layers = maskControls(() => {
+  if (!study) return
   showLayers()
   v.mask = study.visible.size > 0
   if (v.mask) v.opacity ||= 40
   if (v.selected && !study.visible.has(v.selected) && v.selectedBox == null) resetSelection(false)
   sync()
 })
-const tour = makeTour(view, atlas, sync)
 const sheet = $('sheet')
+
+function applyDock() {
+  document.body.classList.toggle('dock-left', dockMode === 'left')
+  document.body.classList.toggle('dock-bottom', dockMode === 'bottom')
+  document.body.classList.toggle('has-filmstrip', queueOpen && queue.length > 0 && !!study)
+  $('filmstrip').hidden = !(queueOpen && queue.length > 0 && !!study)
+  $('toggle-queue').setAttribute('aria-pressed', String(queueOpen))
+  $('batch-dock').title =
+    dockMode === 'left' ? 'Chuyển danh sách xuống dưới' : 'Chuyển danh sách sang bên trái'
+  window.dispatchEvent(new Event('resize'))
+}
+applyDock()
+
 function setupPanelSize() {
   const handle = $('resize-panel')
   const panel = $('results-panel')
   const main = panel.parentElement
   let desired
-  const maxWidth = () => Math.max(326, Math.min(620, main.clientWidth - 750))
+  const maxWidth = () => {
+    const stripW =
+      document.body.classList.contains('has-filmstrip') &&
+      dockMode === 'left' &&
+      main.clientWidth >= 1120
+        ? 236
+        : 0
+    return Math.max(326, Math.min(620, main.clientWidth - stripW - 750))
+  }
   function resize() {
     if (desired == null || main.clientWidth < 1120) main.style.removeProperty('--rail')
     else main.style.setProperty('--rail', clamp(desired, 326, maxWidth()) + 'px')
@@ -111,6 +165,7 @@ function setupPanelSize() {
   resize()
 }
 setupPanelSize()
+
 for (const [menu, anchor] of [
   ['tool-menu', 'more-tools'],
   ['adjust', 'tune'],
@@ -132,19 +187,19 @@ for (const [menu, anchor] of [
   new ResizeObserver(position).observe(el)
   window.addEventListener('resize', position)
 }
+
 const modes = [...document.querySelectorAll('[data-mode]')]
 const split = $('split').querySelector('input')
 const side = (r) => (r?.startsWith('R') ? 'phải' : 'trái')
 const label = (r) => (r ? 'Xương sườn ' + r.slice(1) + ' bên ' + side(r) : 'Chưa xác định xương')
 const canInteract = () => !!study && !busy && !sheet.open
 const marking = () => v.measure || v.draw
-const lineSelected = () => v.line != null && v.mode === 'overlay' && !v.peek && !tour.active()
+const lineSelected = () => v.line != null && v.mode === 'overlay' && !v.peek
 const reviewable = () =>
   v.selectedBox != null &&
   study?.reviews[v.selectedBox]?.decision &&
   v.mode === 'overlay' &&
   !v.peek &&
-  !tour.active() &&
   !v.windowTool
 const editable = () =>
   v.mode === 'overlay' &&
@@ -152,7 +207,6 @@ const editable = () =>
   !v.peek &&
   !marking() &&
   !v.windowTool &&
-  !tour.active() &&
   study?.data.boxes[v.selectedBox]?.source === 'manual'
 const pressed = (el, yes) => el.setAttribute('aria-pressed', String(yes))
 
@@ -171,7 +225,6 @@ function notice(message, undo) {
 }
 
 function dialog(id, title) {
-  tour.stop()
   $('sheet-title').textContent = title
   for (const panel of sheet.querySelectorAll('section')) panel.hidden = panel.id !== id
   sheet.showModal()
@@ -183,17 +236,29 @@ sheet.addEventListener('click', (e) => {
     sheet.close()
 })
 sheet.onclose = () => {
-  if (!sheet.open) openPending = null
+  if (!sheet.open) confirmAction = null
 }
+function askConfirm(message, onProceed) {
+  $('confirm-text').textContent = message
+  confirmAction = onProceed
+  dialog('confirm', 'Xác nhận thao tác')
+}
+$('leave').onclick = () => {
+  const action = confirmAction
+  sheet.close()
+  action?.()
+}
+$('stay').onclick = () => sheet.close()
+
 $('guide').onclick = () => dialog('help', 'Hướng dẫn đọc phim')
 $('source').onclick = $('detail').onclick = () => {
-  $('description').textContent = study?.data.sample
-    ? 'Phim mẫu công khai. Hai khung màu tím do nhóm đặt để minh họa, không phải kết quả phát hiện gãy xương.'
-    : 'Chỉ mở phim ngực thẳng đã được phép sử dụng. Phiên làm việc sẽ kết thúc khi đóng trang.'
+  $('description').textContent =
+    'Chỉ mở phim ngực thẳng đã được phép sử dụng. Phiên làm việc lưu trong bộ nhớ trình duyệt và kết thúc khi đóng trang.'
   const list = $('technical')
   list.replaceChildren()
   const { seg, segmenter, detector, digest, devices } = modelInfo(study?.data)
   const info = [
+    ['Phiên bản', status?.version ? 'v' + status.version : '—'],
     ['PACS', status?.pacs ? 'DICOMweb · Chỉ đọc' : 'Chưa cấu hình'],
     ['Phân đoạn', seg?.run || segmenter || 'Chưa kết nối'],
     [
@@ -202,12 +267,16 @@ $('source').onclick = $('detail').onclick = () => {
     ],
     ['Xử lý', 'Cục bộ · ' + (devices.join(' · ') || '—')],
   ]
+  if (queue.length > 0) info.push(['Tập phim', `${queue.stats().ready}/${queue.length} đã phân tích`])
   if (study)
     info.unshift(['Định dạng', study.data.format + ' · ' + (study.data.view || 'Chưa rõ tư thế')])
   if (study?.data.score_threshold != null)
     info.push(['Ngưỡng phát hiện', study.data.score_threshold.toFixed(5)])
-  if (study) info.push(['Mask xuất', 'Ngưỡng trước, khôi phục bằng điểm gần nhất'],
-    ['Mask liên kết', 'Nội suy xác suất trước khi lấy ngưỡng'])
+  if (study)
+    info.push(
+      ['Mask xuất', 'Ngưỡng trước, khôi phục bằng điểm gần nhất'],
+      ['Mask liên kết', 'Nội suy xác suất trước khi lấy ngưỡng'],
+    )
   if (seg?.sha256) info.push(['SHA-256 · ' + segmenter, seg.sha256.slice(0, 12) + '…'])
   for (const [key, value] of info) {
     const dt = document.createElement('dt'),
@@ -219,11 +288,47 @@ $('source').onclick = $('detail').onclick = () => {
   dialog('about', 'Thông tin phiên đọc')
 }
 
+function renderEmptyStatus() {
+  const box = $('empty-status')
+  box.replaceChildren()
+  if (!status) {
+    const chip = document.createElement('span')
+    chip.className = 'status-chip warn'
+    chip.innerHTML = '<i></i>'
+    chip.append(document.createTextNode('Không kết nối được máy chủ cục bộ'))
+    box.append(chip)
+    return
+  }
+  const segName = status.segmentation?.name
+  const detName = status.detection_model || (status.detector ? 'Detector' : null)
+  const deviceLabel = status.device
+    ? String(status.device).toUpperCase().startsWith('CUDA')
+      ? 'GPU · ' + String(status.device).toUpperCase()
+      : String(status.device).toUpperCase()
+    : 'CPU'
+  const items = [
+    [status.version ? 'v' + status.version : 'RibMap-X', 'ok'],
+    [segName ? 'Phân đoạn: ' + segName : 'Chưa gắn phân đoạn', segName ? 'ok' : 'warn'],
+    [detName ? 'Phát hiện: ' + detName : 'Chưa gắn detector', detName ? 'ok' : 'warn'],
+    [deviceLabel, 'ok'],
+    ['Xử lý cục bộ (RAM)', 'ok'],
+  ]
+  for (const [text, tone] of items) {
+    const chip = document.createElement('span')
+    chip.className = 'status-chip ' + tone
+    const dot = document.createElement('i')
+    dot.setAttribute('aria-hidden', 'true')
+    chip.append(dot, document.createTextNode(text))
+    box.append(chip)
+  }
+  $('pick-pacs').hidden = !status.pacs
+}
+
 function modelInfo(d = {}) {
   const segmenter = d.segmentation_model || d.segmenter?.name || status?.segmentation?.name
   const meta = d.segmenter ?? status?.segmentation
   const seg = meta?.name === segmenter ? meta : null
-  const detector = d.detection_model || status?.detection_model || (status?.detector ? 'ONNX' : null)
+  const detector = d.detection_model || status?.detection_model || (status?.detector ? 'Detector' : null)
   const digest = d.detector_sha256 || (detector ? status?.detector : null)
   const device = d.device || status?.device
   const devices = new Set()
@@ -280,7 +385,6 @@ function refreshResults() {
   $('results').replaceChildren()
   reviewProgress()
   $('det-note').textContent = {
-    illustration: 'Khung minh họa trên phim mẫu.',
     ok: boxes.some((b) => b.source === 'detector')
       ? 'Đối chiếu từng vùng với ảnh gốc.'
       : 'Mô hình không đánh dấu vùng nào. Không loại trừ gãy xương.',
@@ -300,7 +404,6 @@ function refreshResults() {
   $('show-mask').disabled = $('opacity').disabled = !study.availableCount
   $('show-box').disabled = !boxes.length
   $('add-box').hidden = !!boxes.length
-  $('play').hidden = !d.sample || !study.availableCount || boxes[1]?.source !== 'illustration'
   const available = study.masks.map((m) => m.count > 0)
   if (d.masks.length && available.some((x) => !x)) {
     $('seg-note').textContent = study.availableCount
@@ -354,6 +457,9 @@ function refreshResults() {
     }
     $('results').append(row)
   })
+  const current = queue.active
+  if (current && current.study === study) current.meta = summarizeStudyMeta(current.study)
+  renderFilmstrip()
 }
 
 function sync() {
@@ -399,7 +505,6 @@ function sync() {
     !overlay ||
     marking() ||
     v.windowTool ||
-    tour.active() ||
     (!v.selected && v.selectedBox == null && v.line == null)
   const box = study.data.boxes[v.selectedBox]
   $('selection-label').textContent = lineSelected()
@@ -414,10 +519,10 @@ function sync() {
   pressed($('reject'), study.reviews[v.selectedBox]?.decision === 'rejected')
   $('remove-box').hidden = $('edit-hint').hidden = !editable()
   $('remove-line').hidden = $('calibrate').hidden = !lineSelected()
-  $('history').hidden = tour.active() || (!edits.past.length && !edits.future.length)
-  $('undo-edit').disabled = busy || !edits.past.length
-  $('redo-edit').disabled = busy || !edits.future.length
-  $('metadata').hidden = tour.active()
+  $('history').hidden = !edits || (!edits.past.length && !edits.future.length)
+  $('undo-edit').disabled = busy || !edits?.past.length
+  $('redo-edit').disabled = busy || !edits?.future.length
+  $('metadata').hidden = false
   focus()
 }
 function focus() {
@@ -435,7 +540,7 @@ function focus() {
 }
 
 function hoverRib(rib) {
-  if (!study || tour.active() || marking() || v.windowTool) return
+  if (!study || marking() || v.windowTool) return
   if (rib && !study.masks[ribs.indexOf(rib)]?.count) return
   if (v.hover === rib && v.hoverBox === null) return
   v.hover = rib
@@ -443,7 +548,7 @@ function hoverRib(rib) {
   focus()
 }
 function hoverBox(i) {
-  if (!study || tour.active() || marking() || v.windowTool || v.hoverBox === i) return
+  if (!study || marking() || v.windowTool || v.hoverBox === i) return
   v.hoverBox = i
   v.hover = i == null ? null : study.data.boxes[i]?.rib
   focus()
@@ -780,12 +885,12 @@ function updatedBoxes(i) {
   film.focus({ preventScroll: true })
 }
 function removeBox(i) {
-  if (!canInteract() || tour.active() || !edits.edit(i, null)) return
+  if (!canInteract() || !edits.edit(i, null)) return
   updatedBoxes(null)
   notice('Đã xóa vùng ' + number(i), () => stepHistory(false))
 }
 function stepHistory(redo) {
-  if (!canInteract() || tour.active()) return
+  if (!canInteract()) return
   if (corner || drag?.handle || drag?.lineEnd != null || (marking() && drag)) {
     if (!redo) cancelDraft()
     return
@@ -811,7 +916,7 @@ $('remove-box').onclick = () => {
 
 const film = $('film'),
   pointers = new Map()
-let drag, pinch, corner, keyPoint, hoverTimer, lastStudy
+let drag, pinch, corner, keyPoint, hoverTimer
 function coordinates(e) {
   const r = film.getBoundingClientRect()
   return [e.clientX - r.left, e.clientY - r.top]
@@ -918,7 +1023,7 @@ film.onpointerdown = (e) => {
   }
 }
 film.onpointermove = (e) => {
-  if (!canInteract() || tour.active()) return
+  if (!canInteract()) return
   clearTimeout(hoverTimer)
   const p = coordinates(e)
   if (pointers.has(e.pointerId)) pointers.set(e.pointerId, p)
@@ -1051,7 +1156,6 @@ film.addEventListener(
     if (!canInteract() || e.ctrlKey) return
     e.preventDefault()
     if (drag) return
-    tour.stop()
     view.zoomAt(v.zoom * Math.exp(-clamp(e.deltaY, -180, 180) * 0.0018), ...coordinates(e))
   },
   { passive: false },
@@ -1078,34 +1182,58 @@ function drawByKeyboard(e) {
   }
   sync()
 }
+
+function stepFilm(delta) {
+  if (busy || queue.length <= 1) return
+  const list = queue.filtered(queueFilter, queueSearch, { hideNames })
+  const pool = list.length ? list : queue.items
+  const idx = pool.findIndex((item) => item.id === queue.activeId)
+  const target = pool[((idx === -1 ? 0 : idx) + delta + pool.length) % pool.length]
+  if (target && target.id !== queue.activeId) activateItem(target.id)
+}
+
 document.addEventListener('keydown', (e) => {
-  if (
-    e.defaultPrevented ||
-    e.isComposing ||
-    e.altKey ||
-    !canInteract() ||
-    e.target.isContentEditable
-  )
-    return
+  if (e.defaultPrevented || e.isComposing || e.target.isContentEditable || sheet.open) return
   const key = e.key.toLowerCase()
+  if (document.querySelector(':popover-open') || e.target.matches('input, textarea, select')) return
+
+  // Global shortcuts that also work from the empty state
+  if (!e.metaKey && !e.ctrlKey && !e.altKey && key === 'o' && !e.repeat && !busy) {
+    e.preventDefault()
+    pick(false, status?.pacs)
+    return
+  }
+  if (!e.metaKey && !e.ctrlKey && !e.altKey && key === 'q' && !e.repeat && queue.length > 0 && study) {
+    e.preventDefault()
+    queueOpen = !queueOpen
+    applyDock()
+    return
+  }
+  if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.repeat) {
+    e.preventDefault()
+    stepFilm(e.key === 'ArrowRight' ? 1 : -1)
+    return
+  }
+  if (e.altKey || !canInteract()) return
   if (key === 'escape' && e.target.closest('#draft-editor')) {
     openDraft(false)
     return
   }
-  if (tour.active()) {
-    if (e.key === 'Escape') tour.stop()
-    if (e.code === 'Space') {
-      e.preventDefault()
-      tour.pause()
-    }
-    return
-  }
-  if (document.querySelector(':popover-open') || e.target.matches('input, textarea, select')) return
   if (e.metaKey || e.ctrlKey) {
     if (key === 'z' || (key === 'y' && !e.shiftKey)) {
       e.preventDefault()
       if (!e.repeat && !v.peek) stepHistory(key === 'y' || e.shiftKey)
     }
+    return
+  }
+  if (key === 'pageup' || key === ',') {
+    e.preventDefault()
+    if (!e.repeat) stepFilm(-1)
+    return
+  }
+  if (key === 'pagedown' || key === '.') {
+    e.preventDefault()
+    if (!e.repeat) stepFilm(1)
     return
   }
   if (key === 'delete' || key === 'backspace') {
@@ -1194,7 +1322,7 @@ window.onblur = () => {
   sync()
 }
 window.onbeforeunload = (e) => {
-  if (edits?.dirty) {
+  if (queue.items.some((item) => item.edits?.dirty)) {
     e.preventDefault()
     e.returnValue = true
   }
@@ -1202,14 +1330,13 @@ window.onbeforeunload = (e) => {
 
 function openDraft(open) {
   if (!canInteract()) return
-  tour.stop()
   toggleDraft(study, open)
   if (!open) film.focus({ preventScroll: true })
 }
 $('draft-open').onclick = () => openDraft(true)
 $('close-draft').onclick = () => openDraft(false)
 $('print').onclick = () => printDraft(study)
-const pick = library(dialog, (file, previous) => (previous ? load(file, true) : changeFilm(file)))
+
 function showPrior() {
   if (!canInteract()) return
   if (pair.active()) setMode('overlay')
@@ -1226,91 +1353,598 @@ $('drop-prior').onclick = () => {
   pair.set(null)
   sync()
 }
-function loading(value) {
+
+function snapshotViewState() {
+  return {
+    mode: v.mode,
+    split: v.split,
+    mask: v.mask,
+    boxes: v.boxes,
+    opacity: v.opacity,
+    brightness: v.brightness,
+    contrast: v.contrast,
+    invert: v.invert,
+    zoom: v.zoom,
+    panX: v.panX,
+    panY: v.panY,
+  }
+}
+function saveActiveViewState() {
+  const current = queue.active
+  if (current && study && current.study === study) current.viewState = snapshotViewState()
+}
+
+function applyStudyToViewer(item, { restoreView = false } = {}) {
+  pair.set(null)
+  $('tone-target').value = 'current'
+  toggleDraft(study, false)
+  study = view.study = item.study
+  edits = item.edits
+  queue.activeId = item.id
+  queue.touch(item)
+  view.stop()
+  layers.set(study, { preserve: restoreView })
+  if (restoreView && item.viewState) {
+    Object.assign(v, defaults(), item.viewState)
+  } else {
+    Object.assign(v, defaults(), { mask: !!study.availableCount, boxes: !!study.data.boxes.length })
+  }
+  const d = study.data
+  $('source').textContent = item.label
+  $('film-title').textContent = 'X-quang ngực' + (d.view ? ' · ' + d.view : '')
+  $('film-info').textContent = d.format + ' · ' + d.width + ' × ' + d.height + ' px'
+  $('inference-info').textContent = inferenceInfo(d)
+  $('sides').hidden = false
+  document.body.classList.remove('empty-state')
+  applyDock()
+  refreshResults()
+  sync()
+  document.querySelector('#results-panel').scrollTop = 0
+}
+
+function loading(value, text = 'Đang phân tích phim…') {
   busy = value
   $('loader').hidden = !value
-  $('empty').hidden = !!study || value
+  $('loader-text').textContent = text
+  const empty = !study
+  document.body.classList.toggle('empty-state', empty)
+  $('empty').hidden = !empty || value
   for (const b of [...modes, ...document.querySelectorAll('.toolbar button'), $('export')])
-    b.disabled = value || !study
-  for (const el of [$('open'), $('source'), $('demo')]) el.disabled = value
-  $('map').inert = $('regions').inert = value || !study
-  $('comparebar').inert = $('draft-editor').inert = $('output-actions').inert = value || !study
-  $('metadata').hidden = !study
-  $('source').textContent = study
-    ? study.data.sample
-      ? 'Phim mẫu'
-      : 'Phim ' + number(sequence - 1)
-    : 'Cục bộ'
-  $('demo').hidden = !status?.sample
+    b.disabled = value || empty
+  for (const el of [$('open'), $('open-folder'), $('source'), $('pick'), $('pick-folder')])
+    if (el) el.disabled = value
+  $('map').inert = $('regions').inert = value || empty
+  $('comparebar').inert = $('draft-editor').inert = $('output-actions').inert = value || empty
+  $('metadata').hidden = empty
+  $('source').textContent = queue.active ? queue.active.label : status ? 'Sẵn sàng' : 'Mất kết nối'
+  updateBatchChrome()
   if (study) sync()
 }
-async function load(file, previous = false) {
-  if (busy) return
-  tour.stop()
-  clearPointer()
-  dismissNotice()
-  loading(true)
-  try {
-    const d = await requestFilm(file, previous)
-    const next = await decodeStudy(d, previous)
-    const runInfo = previous ? '' : inferenceInfo(d)
-    if (previous) {
-      view.stop()
-      pair.set(next)
-      resetSelection(false)
-      v.mode = 'paired'
-      $('tone-target').value = 'current'
-      sync()
-      return
+
+function updateBatchChrome() {
+  const count = queue.length
+  const idx = queue.indexOf(queue.activeId)
+  const st = queue.stats()
+  $('toggle-queue').hidden = count === 0
+  $('queue-badge').textContent = String(count)
+  $('batch-nav').hidden = count <= 1
+  if (count > 1) {
+    $('batch-counter').textContent = (idx >= 0 ? idx + 1 : 0) + ' / ' + count
+    $('prev-film').disabled = busy
+    $('next-film').disabled = busy
+  }
+  $('batch-summary').textContent =
+    st.ready === count && count > 0
+      ? `${count} phim · sẵn sàng`
+      : `${st.ready}/${count} đã phân tích` + (st.error ? ` · ${st.error} lỗi` : '')
+  $('batch-run').hidden = st.queued === 0 && !batchRunning
+  $('batch-run').classList.toggle('running', batchRunning)
+  $('batch-run').textContent = batchRunning ? 'Dừng' : `Phân tích (${st.queued})`
+  $('batch-search').hidden = count < 3
+  $('batch-clear').disabled = count === 0
+  $('batch-privacy').setAttribute('aria-pressed', String(hideNames))
+  $('batch-privacy').title = hideNames ? 'Hiện tên tệp cục bộ' : 'Ẩn tên tệp cục bộ'
+  $('batch-progress').hidden = !batchRunning
+  applyDock()
+}
+
+function renderFilmstrip() {
+  updateBatchChrome()
+  const container = $('filmstrip-list')
+  const visible = queue.filtered(queueFilter, queueSearch, { hideNames })
+  $('filmstrip-empty').hidden = !(queue.length > 0 && visible.length === 0)
+  for (const btn of document.querySelectorAll('.filter-chips button')) {
+    pressed(btn, btn.dataset.filter === queueFilter)
+  }
+  container.replaceChildren()
+  visible.forEach((item) => {
+    const card = document.createElement('div')
+    card.className = 'study-card' + (item.id === queue.activeId ? ' active' : '')
+    card.dataset.status = item.status
+    card.dataset.id = String(item.id)
+    card.setAttribute('role', 'option')
+    card.setAttribute('aria-selected', String(item.id === queue.activeId))
+    card.tabIndex = 0
+    card.onclick = () => {
+      if (item.id !== queue.activeId || item.status === 'error' || item.status === 'queued') {
+        activateItem(item.id)
+      }
     }
-    pair.set(null)
-    $('tone-target').value = 'current'
-    toggleDraft(study, false)
-    study = view.study = next
-    if (!d.sample) sequence++
-    edits = new BoxHistory(study)
-    view.stop()
-    layers.set(study)
-    Object.assign(v, defaults(), { mask: !!study.availableCount, boxes: !!d.boxes.length })
-    $('film-title').textContent = 'X-quang ngực' + (d.view ? ' · ' + d.view : '')
-    $('film-info').textContent =
-      (d.sample ? '' : d.format + ' · ') + d.width + ' × ' + d.height + ' px'
-    $('inference-info').textContent = runInfo
-    $('sides').hidden = !d.sample
-    refreshResults()
-    sync()
-    if (d.sample && (v.mask || v.boxes)) view.reveal()
-    document.querySelector('aside').scrollTop = 0
+    card.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        activateItem(item.id)
+      }
+    }
+
+    const thumb = document.createElement('div')
+    thumb.className = 'study-thumb'
+    if (item.thumbUrl) {
+      const img = document.createElement('img')
+      img.src = item.thumbUrl
+      img.alt = ''
+      thumb.append(img)
+    } else {
+      thumb.textContent = item.file?.handle
+        ? 'PACS'
+        : (item.meta?.format || item.localName.split('.').pop() || 'FILM')
+            .toUpperCase()
+            .slice(0, 5)
+    }
+    const dot = document.createElement('span')
+    dot.className = 'study-dot'
+    dot.setAttribute('aria-hidden', 'true')
+    thumb.append(dot)
+
+    const body = document.createElement('div')
+    body.className = 'study-body'
+    const top = document.createElement('div')
+    top.className = 'study-top'
+    const title = document.createElement('strong')
+    title.textContent = item.label
+    top.append(title)
+    if (item.edits?.dirty) {
+      const dirty = document.createElement('span')
+      dirty.className = 'study-dirty'
+      dirty.title = 'Có thay đổi chưa xuất JSON'
+      top.append(dirty)
+    }
+    body.append(top)
+
+    const name = document.createElement('span')
+    name.className = 'study-name'
+    name.textContent = hideNames ? item.filmId : item.localName
+    if (!hideNames) name.title = item.localName
+    body.append(name)
+
+    const meta = document.createElement('span')
+    meta.className = 'study-meta'
+    if (item.status === 'ready' && item.meta) {
+      const parts = []
+      if (item.meta.format) parts.push(item.meta.format)
+      if (item.meta.ribCount > 0) parts.push(item.meta.ribCount + '/20 sườn')
+      if (item.meta.inferenceMs != null) {
+        parts.push(
+          item.meta.inferenceMs >= 1000
+            ? (item.meta.inferenceMs / 1000).toFixed(1) + ' s'
+            : Math.round(item.meta.inferenceMs) + ' ms',
+        )
+      }
+      meta.textContent = parts.join(' · ') || 'Đã phân tích'
+    } else if (item.status === 'analyzing') {
+      meta.textContent = 'Đang phân tích…'
+    } else if (item.status === 'error') {
+      meta.textContent = item.error || 'Lỗi đọc tệp'
+      meta.title = item.error || ''
+    } else {
+      const size = formatBytes(item.sizeBytes)
+      meta.textContent = size ? 'Chờ · ' + size : 'Chờ phân tích'
+    }
+    body.append(meta)
+
+    if (item.status === 'ready' && item.meta?.boxCount > 0) {
+      const badgeEl = document.createElement('span')
+      badgeEl.className = 'study-badge'
+      badgeEl.textContent =
+        item.meta.boxCount +
+        ' nghi gãy' +
+        (item.meta.assignedRibs.length ? ' · ' + item.meta.assignedRibs.join(', ') : '')
+      body.append(badgeEl)
+    }
+
+    if (study && item.id !== queue.activeId) {
+      const priorBtn = document.createElement('button')
+      priorBtn.type = 'button'
+      priorBtn.className = 'study-prior-btn'
+      priorBtn.textContent = 'So sánh trước'
+      priorBtn.onclick = (e) => {
+        e.stopPropagation()
+        loadPriorFromItem(item)
+      }
+      body.append(priorBtn)
+    }
+
+    const actions = document.createElement('div')
+    actions.className = 'study-actions'
+    const rm = document.createElement('button')
+    rm.type = 'button'
+    rm.className = 'study-remove'
+    rm.textContent = '×'
+    rm.setAttribute('aria-label', 'Gỡ ' + item.label)
+    rm.title = 'Gỡ khỏi tập phim'
+    rm.onclick = (e) => {
+      e.stopPropagation()
+      requestRemoveItem(item.id)
+    }
+    actions.append(rm)
+
+    card.append(thumb, body, actions)
+    container.append(card)
+  })
+}
+
+function scrollActiveCard() {
+  const active = $('filmstrip-list').querySelector('.study-card.active')
+  active?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
+
+async function analyzeAndCommit(item, { activate = true, showOverlayLoader = true } = {}) {
+  const prevStatus = item.status
+  item.status = 'analyzing'
+  item.error = null
+  renderFilmstrip()
+  if (showOverlayLoader) loading(true, `Đang phân tích ${item.label}…`)
+  try {
+    const d = await requestFilm(item.file, false)
+    if (!queue.get(item.id)) return false
+    const next = await decodeStudy(d, false)
+    if (!queue.get(item.id)) return false
+    const editsHistory = new BoxHistory(next)
+    item.study = next
+    item.edits = editsHistory
+    item.meta = summarizeStudyMeta(next)
+    item.status = 'ready'
+    item.error = null
+    if (!item.thumbUrl) item.thumbUrl = createThumbnailFromCanvas(next.image)
+    queue.touch(item)
+    queue.evictOverflow()
+    if (activate) {
+      applyStudyToViewer(item, { restoreView: false })
+      scrollActiveCard()
+    } else {
+      renderFilmstrip()
+    }
+    return true
   } catch (e) {
-    const error =
+    const message =
       e instanceof TypeError || e.name === 'EncodingError'
         ? 'Dữ liệu phim không đúng định dạng.'
         : e.message
-    notice(error + (study ? ' Vẫn đang hiển thị phim trước đó.' : ''))
+    item.status = 'error'
+    item.error = message
+    if (prevStatus === 'ready' && item.study) item.status = 'ready'
+    renderFilmstrip()
+    if (activate || showOverlayLoader) {
+      notice(message + (study ? ' Vẫn đang hiển thị phim trước đó.' : ''))
+    }
+    return false
+  } finally {
+    if (showOverlayLoader) loading(false)
+  }
+}
+
+async function activateItem(itemId) {
+  const item = queue.get(itemId)
+  if (!item || busy) return
+  saveActiveViewState()
+  if (item.study && item.status === 'ready') {
+    dismissNotice()
+    applyStudyToViewer(item, { restoreView: true })
+    scrollActiveCard()
+    return
+  }
+  if (batchRunning) {
+    // Prioritize this item as the very next one processed in the sequential loop.
+    priorityNextId = item.id
+    notice(`Sẽ phân tích ${item.label} ngay sau phim hiện tại.`)
+    return
+  }
+  await analyzeAndCommit(item, { activate: true, showOverlayLoader: true })
+}
+
+async function loadPrior(file) {
+  if (busy) return
+  dismissNotice()
+  loading(true, 'Đang mở phim trước…')
+  try {
+    const d = await requestFilm(file, true)
+    const next = await decodeStudy(d, true)
+    view.stop()
+    pair.set(next)
+    resetSelection(false)
+    v.mode = 'paired'
+    $('tone-target').value = 'current'
+    sync()
+  } catch (e) {
+    const message =
+      e instanceof TypeError || e.name === 'EncodingError'
+        ? 'Dữ liệu phim không đúng định dạng.'
+        : e.message
+    notice(message + (study ? ' Vẫn đang hiển thị phim trước đó.' : ''))
   } finally {
     loading(false)
   }
 }
-function changeFilm(file) {
+
+async function loadPriorFromItem(item) {
+  if (!study || busy) return
+  await loadPrior(item.file)
+}
+
+async function runBatchAnalysis() {
+  if (batchRunning) {
+    batchStopRequested = true
+    $('batch-run').textContent = 'Đang dừng…'
+    return
+  }
   if (busy) return
-  if (edits?.dirty) {
-    openPending = () => load(file)
-    dialog('confirm', 'Đổi phim đang đọc?')
-  } else load(file)
+  batchRunning = true
+  batchStopRequested = false
+  priorityNextId = null
+  const totalAtStart = queue.items.filter((i) => i.status === 'queued').length
+  let processed = 0,
+    failed = 0
+  renderFilmstrip()
+  try {
+    while (!batchStopRequested) {
+      let next = null
+      if (priorityNextId != null) {
+        const p = queue.get(priorityNextId)
+        priorityNextId = null
+        if (p && p.status === 'queued') next = p
+      }
+      if (!next) next = queue.items.find((i) => i.status === 'queued')
+      if (!next) break
+      const shouldActivate = next.id === queue.activeId || !study
+      const total = Math.max(totalAtStart, processed + queue.stats().queued)
+      $('batch-progress').hidden = false
+      $('batch-progress-label').textContent = `Đang phân tích ${next.label} (${processed + 1}/${total})…`
+      $('batch-progress-fill').style.width = `${Math.round((processed / Math.max(1, total)) * 100)}%`
+      const ok = await analyzeAndCommit(next, {
+        activate: shouldActivate,
+        showOverlayLoader: shouldActivate && !study,
+      })
+      processed++
+      if (!ok) failed++
+      $('batch-progress-fill').style.width = `${Math.round((processed / Math.max(1, total)) * 100)}%`
+    }
+  } finally {
+    batchRunning = false
+    batchStopRequested = false
+    priorityNextId = null
+    $('batch-progress').hidden = true
+    renderFilmstrip()
+    if (processed > 0) {
+      notice(
+        failed
+          ? `Đã xử lý ${processed - failed}/${processed} phim (${failed} lỗi).`
+          : `Hoàn tất phân tích ${processed} phim.`,
+      )
+    }
+  }
 }
-$('leave').onclick = () => {
-  const action = openPending
-  sheet.close()
-  action?.()
+
+async function addFiles(rawFiles, { fromFolder = false } = {}) {
+  if (busy) return
+  const { accepted, skipped } = filterBatchFiles(rawFiles, { fromFolder })
+  if (!accepted.length) {
+    notice('Không tìm thấy tệp DICOM, PNG hoặc JPEG hợp lệ.')
+    return
+  }
+
+  // Single-file upload keeps the previous valid film untouched if decoding/AI fails.
+  if (accepted.length === 1) {
+    const file = accepted[0]
+    saveActiveViewState()
+    const tempItem = {
+      id: queue.nextId,
+      label: 'Phim ' + number(queue.nextId - 1),
+      filmId: 'film-' + number(queue.nextId - 1),
+      file,
+      localName: file?.handle ? 'PACS' : file?.name || 'Phim',
+      sizeBytes: Number.isFinite(file?.size) ? file.size : null,
+      status: 'analyzing',
+      error: null,
+      thumbUrl: null,
+      study: null,
+      edits: null,
+      viewState: null,
+      meta: null,
+      lastAccess: queue.accessTick,
+    }
+    dismissNotice()
+    loading(true, `Đang phân tích ${tempItem.label}…`)
+    try {
+      const d = await requestFilm(file, false)
+      const next = await decodeStudy(d, false)
+      const item = queue.add(file)
+      item.study = next
+      item.edits = new BoxHistory(next)
+      item.meta = summarizeStudyMeta(next)
+      item.status = 'ready'
+      item.thumbUrl = createThumbnailFromCanvas(next.image)
+      queue.touch(item)
+      queue.evictOverflow()
+      if (queue.length >= 2) queueOpen = true
+      applyStudyToViewer(item, { restoreView: false })
+      scrollActiveCard()
+      if (skipped > 0) notice(`Đã thêm ${item.label} (bỏ qua ${skipped} tệp không hỗ trợ).`)
+    } catch (e) {
+      const message =
+        e instanceof TypeError || e.name === 'EncodingError'
+          ? 'Dữ liệu phim không đúng định dạng.'
+          : e.message
+      notice(message + (study ? ' Vẫn đang hiển thị phim trước đó.' : ''))
+    } finally {
+      loading(false)
+    }
+    return
+  }
+
+  // Multi-file or folder batch: stage all entries, open filmstrip, analyze first one immediately.
+  saveActiveViewState()
+  const added = accepted.map((file) => queue.add(file))
+  queueOpen = true
+  renderFilmstrip()
+  for (const item of added) {
+    createThumbnailFromFile(item.file).then((url) => {
+      if (url && queue.get(item.id) && !item.thumbUrl) {
+        item.thumbUrl = url
+        renderFilmstrip()
+      }
+    })
+  }
+  const first = added[0]
+  if (first) {
+    await analyzeAndCommit(first, { activate: true, showOverlayLoader: true })
+  }
+  if (skipped > 0) {
+    notice(`Đã thêm ${added.length} phim vào tập (bỏ qua ${skipped} tệp không hỗ trợ).`)
+  } else {
+    notice(`Đã thêm ${added.length} phim. Bấm "Phân tích (${queue.stats().queued})" để chạy tự động cả tập.`)
+  }
 }
-$('stay').onclick = () => sheet.close()
-$('demo').onclick = () => {
-  sheet.close()
-  changeFilm()
+
+function resetToEmpty() {
+  pair.set(null)
+  toggleDraft(study, false)
+  study = view.study = null
+  edits = null
+  lastStudy = null
+  queueOpen = false
+  queueFilter = 'all'
+  queueSearch = ''
+  $('batch-search').value = ''
+  document.body.classList.remove('focus')
+  pressed($('expand'), false)
+  const ctx = film.getContext('2d')
+  ctx.fillStyle = '#040506'
+  ctx.fillRect(0, 0, film.width, film.height)
+  Object.assign(v, defaults())
+  $('results').replaceChildren()
+  $('inference-info').textContent = ''
+  $('film-info').textContent = ''
+  $('window-info').textContent = ''
+  $('sides').hidden = true
+  loading(false)
 }
+
+function executeRemoveItem(id) {
+  const wasActive = queue.activeId === id
+  queue.remove(id)
+  if (queue.length === 0) {
+    resetToEmpty()
+    return
+  }
+  if (queue.length === 1) queueOpen = false
+  if (wasActive && queue.activeId != null) {
+    const next = queue.active
+    if (next?.study && next.status === 'ready') {
+      applyStudyToViewer(next, { restoreView: true })
+    } else if (next) {
+      analyzeAndCommit(next, { activate: true, showOverlayLoader: true })
+    }
+  } else {
+    renderFilmstrip()
+    applyDock()
+  }
+}
+
+function requestRemoveItem(id) {
+  const item = queue.get(id)
+  if (!item || busy) return
+  if (item.edits?.dirty) {
+    askConfirm(
+      `${item.label} còn thay đổi chưa xuất ra JSON. Gỡ phim này sẽ xóa các đánh dấu, phép đo và nhận xét trên phim đó.`,
+      () => executeRemoveItem(id),
+    )
+  } else {
+    executeRemoveItem(id)
+  }
+}
+
+function executeClearQueue() {
+  batchStopRequested = true
+  priorityNextId = null
+  queue.clear()
+  resetToEmpty()
+}
+
+$('batch-clear').onclick = () => {
+  if (!queue.length || busy) return
+  const dirtyCount = queue.items.filter((i) => i.edits?.dirty).length
+  if (dirtyCount > 0) {
+    askConfirm(
+      `Có ${dirtyCount} phim chưa xuất ra JSON. Đóng toàn bộ tập phim sẽ xóa toàn bộ thay đổi trong phiên này.`,
+      executeClearQueue,
+    )
+  } else {
+    executeClearQueue()
+  }
+}
+$('batch-run').onclick = runBatchAnalysis
+$('batch-add').onclick = () => pick(false, status?.pacs)
+$('batch-collapse').onclick = () => {
+  queueOpen = false
+  applyDock()
+}
+$('toggle-queue').onclick = $('batch-counter').onclick = () => {
+  if (!queue.length || !study) return
+  queueOpen = !queueOpen
+  applyDock()
+}
+$('prev-film').onclick = () => stepFilm(-1)
+$('next-film').onclick = () => stepFilm(1)
+$('batch-dock').onclick = () => {
+  dockMode = dockMode === 'left' ? 'bottom' : 'left'
+  writePref('ribmapx_dock', dockMode)
+  applyDock()
+}
+$('batch-privacy').onclick = () => {
+  hideNames = !hideNames
+  writePref('ribmapx_hide_names', hideNames ? '1' : '0')
+  renderFilmstrip()
+}
+for (const btn of document.querySelectorAll('.filter-chips button')) {
+  btn.onclick = () => {
+    queueFilter = btn.dataset.filter
+    renderFilmstrip()
+  }
+}
+$('batch-search').oninput = (e) => {
+  queueSearch = e.target.value
+  renderFilmstrip()
+}
+$('filmstrip-list').addEventListener(
+  'wheel',
+  (e) => {
+    const horizontal = dockMode === 'bottom' || window.innerWidth < 1120
+    if (!horizontal || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return
+    e.currentTarget.scrollLeft += e.deltaY
+    e.preventDefault()
+  },
+  { passive: false },
+)
+
+const pick = library(dialog, (filesOrHandle, previous, opts = {}) =>
+  previous ? loadPrior(filesOrHandle) : addFiles(filesOrHandle, opts),
+)
 $('open').onclick = $('pick').onclick = () => pick(false, status?.pacs)
+$('open-folder').onclick = $('pick-folder').onclick = () => $('folder-file').click()
+$('pick-pacs').onclick = () => pick(false, true)
+
 window.ondragover = (e) => {
-  if (e.dataTransfer.types.includes('Files')) {
+  if (e.dataTransfer?.types?.includes('Files')) {
     e.preventDefault()
     if (!sheet.open) $('drop').hidden = false
   }
@@ -1318,18 +1952,16 @@ window.ondragover = (e) => {
 window.ondragleave = (e) => {
   if (!e.relatedTarget) $('drop').hidden = true
 }
-window.ondrop = (e) => {
+window.ondrop = async (e) => {
   e.preventDefault()
   $('drop').hidden = true
-  if (sheet.open) return
-  if (e.dataTransfer.files.length !== 1) {
-    notice('Chọn từng phim một.')
-    return
-  }
-  changeFilm(e.dataTransfer.files[0])
+  if (sheet.open || busy) return
+  const { files, fromFolder } = await extractDroppedFiles(e.dataTransfer)
+  if (files.length) addFiles(files, { fromFolder })
 }
 
 $('export').onclick = () => {
+  if (!study) return
   const d = study.data
   const hasSeg = !!study.availableCount
   $('segmented').disabled = !hasSeg
@@ -1343,7 +1975,7 @@ $('export').onclick = () => {
     : 0
   $('composite').disabled = !((v.mask && hasSeg && v.opacity) || visible || study.lines.length)
   $('report').firstChild.textContent = 'Báo cáo nháp, số đo và dữ liệu '
-  const layers = [
+  const layersDesc = [
     v.mask && hasSeg && v.opacity
       ? study.visible.size + ' lớp xương ở độ phủ ' + v.opacity + '%'
       : '',
@@ -1351,14 +1983,14 @@ $('export').onclick = () => {
     study.lines.length ? study.lines.length + ' phép đo' : '',
   ].filter(Boolean)
   $('export-note').textContent =
-    (d.sample ? 'Phim mẫu có khung minh họa. ' : '') +
     (pair.prior.study ? 'Chỉ xuất phim hiện tại. ' : '') +
     (study.reviews.some((r) => r.decision === 'rejected')
       ? 'Khung bị bác bỏ chỉ giữ trong JSON. '
       : '') +
-    (layers.length
-      ? 'Ảnh chú thích dùng ' + layers.join(' và ') + '.'
+    (layersDesc.length
+      ? 'Ảnh chú thích dùng ' + layersDesc.join(' và ') + '.'
       : 'Bật lớp phủ hoặc khoanh vùng để xuất ảnh chú thích.')
+  $('batch-downloads').hidden = queue.length <= 1
   dialog('downloads', 'Xuất kết quả')
 }
 function save(blob, filename) {
@@ -1371,13 +2003,15 @@ function save(blob, filename) {
 for (const id of ['segmented', 'report', 'composite', 'binary', 'association-mask'])
   $(id).onclick = async () => {
     const report = study.data
-    const name = 'RibMap-X-' + (report.sample ? 'mau-' : 'phim-' + number(sequence - 1) + '-') + id
+    const filmTag = queue.active ? queue.active.label.toLowerCase().replace(/\s+/g, '-') : 'phim-01'
+    const name = 'RibMap-X-' + filmTag + '-' + id
     sheet.close()
     try {
       if (id === 'report') {
         const payload = {
           ...report,
           ...summary(study),
+          film_id: queue.active?.filmId ?? 'film-01',
           usage: 'research only',
           box_format: 'xyxy original pixels',
           visible_ribs: v.mask && v.opacity ? ribs.filter((rib) => study.visible.has(rib)) : [],
@@ -1387,9 +2021,12 @@ for (const id of ['segmented', 'report', 'composite', 'binary', 'association-mas
           name + '.json',
         )
         edits.markSaved()
+        renderFilmstrip()
       } else if (id === 'association-mask') {
         const rib = v.selected
-        const bytes = Uint8Array.from(atob(report.association_masks_native[rib]), (c) => c.charCodeAt(0))
+        const bytes = Uint8Array.from(atob(report.association_masks_native[rib]), (c) =>
+          c.charCodeAt(0),
+        )
         save(new Blob([bytes], { type: 'image/png' }), name + '-' + rib + '.png')
       } else if (id === 'binary') {
         const rib = v.selected
@@ -1403,20 +2040,29 @@ for (const id of ['segmented', 'report', 'composite', 'binary', 'association-mas
     }
   }
 
+$('export-batch-json').onclick = () => {
+  sheet.close()
+  const payload = buildBatchJson(queue.items)
+  save(
+    new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }),
+    'RibMap-X-tap-phim-tong-hop.json',
+  )
+}
+$('export-batch-csv').onclick = () => {
+  sheet.close()
+  const csv = buildBatchCsv(queue.items)
+  save(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'RibMap-X-tap-phim-tong-hop.csv')
+}
+
 async function boot() {
-  loading(true)
+  loading(true, 'Đang kiểm tra máy chủ…')
   try {
     status = await (await fetch('/api/status')).json()
   } catch {
+    status = null
     notice('Không kết nối được máy chủ cục bộ.')
   }
+  renderEmptyStatus()
   loading(false)
-  if (status?.sample) load()
-  else {
-    $('seg-note').hidden = false
-    $('seg-note').textContent = 'Mở phim để xem phân đoạn.'
-    $('det-note').textContent = 'Mở phim để xem các vùng đánh dấu.'
-    $('show-box').checked = $('show-mask').checked = false
-  }
 }
 boot()

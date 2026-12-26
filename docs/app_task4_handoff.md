@@ -80,3 +80,10 @@ For a disconnected first install, bring the complete private bundle plus an OS-m
 - [ ] Confirm model redistribution rights and review the [local SEG card corrections](HF_GOVERNANCE_AND_MODEL_CARDS.md) separately before any publication.
 - [ ] For APP-03 recover the archived evaluation JSON by its recorded digest. Resolve units, missing-label denominators and paired-input validation on development fixtures. Keep both test sets closed.
 - [ ] Record usability observations on approved inputs and retain the limitations in the final SE374 presentation. Update this registry on the next release.
+
+## 7. Release UX update (demo removal & multi-image batch queue)
+
+- Removed all demo/sample UI and routes from the release workstation: deleted `src/ribmapx/app/static/motion.js`, removed `/api/sample` & `_ILLUSTRATION_BOXES` from `server.py` / `inference.py` (`sample=True` now raises `ValueError`; `/api/status` always returns `"sample": False`), removed automatic `--fetch-sample` in `scripts/runtime_env.py`, and replaced `"motion.js"` with `"queue.js"` in `bundle.py`.
+- Added clean release empty state (hiding study rails/toolbar until a radiograph is opened, showing live runtime readiness chips for version, segmentation, detector, device, and local-RAM processing).
+- Added `src/ribmapx/app/static/queue.js` and full multi-image batch UX in `app.js`/`index.html`/`workbench.css`/`library.js`/`layers.js`: multi-file & folder (`webkitdirectory`) upload, recursive folder drag-drop, flexible left/bottom dock (`Dọc`/`Ngang`), sequential batch analysis with stop & priority jump, LRU cache (`12` decoded studies, never evicting active/dirty), per-film edits/draft/layer/view persistence, filter & search, client-side filename privacy toggle, one-click prior comparison from batch cards, and de-identified batch JSON/CSV export (`film-01`, `film-02`, ... with zero local filenames).
+- Updated unit and browser E2E tests (`test_viewer.py`, `test_app04_system_resilience.py`, `check_associations.py`, `check_viewer.py`, `check_release_e2e.py`) and docs (`docs/viewer.md`, `docs/DEMO_RUNBOOK.md`).

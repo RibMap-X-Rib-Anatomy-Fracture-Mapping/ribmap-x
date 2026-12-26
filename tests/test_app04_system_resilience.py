@@ -458,21 +458,24 @@ def test_all_enabled_branches_failed_and_retry(
         assert resp.status_code == 200 and resp.json()["segmentation"] == "ok"
 
 
-def test_decode_oom_and_transient_sample_not_cached(
+def test_decode_oom_and_sample_route_disabled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def fail(*args: object, **kwargs: object) -> None:
         raise MemoryError(PHI_SENTINEL)
 
     raw = _make_png(np.arange(64 * 80, dtype=np.uint8).reshape(64, 80))
-    monkeypatch.setattr("ribmapx.app.server.sample_bytes", lambda _: raw)
     app = create_app(Pipeline.local(), tmp_path / "absent")
+    headers = {"Content-Type": "application/octet-stream"}
     with TestClient(app, base_url="http://127.0.0.1") as client:
+        assert client.get("/api/sample").status_code == 404
+        assert client.get("/api/status").json()["sample"] is False
         with monkeypatch.context() as m:
             m.setattr("ribmapx.app.imaging.Image.open", fail)
-            res = client.get("/api/sample")
+            res = client.post("/api/analyze", headers=headers, content=raw)
             assert res.status_code == 503 and PHI_SENTINEL not in res.text
-        assert client.get("/api/sample").status_code == 200
+        ok = client.post("/api/analyze", headers=headers, content=raw)
+        assert ok.status_code == 200 and ok.json()["sample"] is False
 
 
 def test_cli_and_viewer_reject_lateral_dicom(tmp_path: Path) -> None:

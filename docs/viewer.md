@@ -30,16 +30,24 @@ uv run --locked --extra viewer python scripts/viewer.py --fetch-sample
 
 Tùy chọn `--fetch-sample` tải một lần [ảnh PA của Stillwaterising, CC0](https://commons.wikimedia.org/wiki/File:Chest_Xray_PA_3-8-2010.png) vào `data/viewer/chest-pa.png`. Ứng dụng kiểm tra SHA-256 trước khi sử dụng. Bỏ tùy chọn này nếu chỉ muốn dùng tệp cục bộ. Mặc định máy chủ tải các checkpoint đã ghim từ Hugging Face (xác minh SHA-256 một lần lúc khởi động); dùng `--offline` hoặc `--release`/`--detector` cục bộ để không tải qua mạng. Ảnh và trọng số luôn nằm ngoài Git.
 
-## Đọc phim
+## Đọc phim và làm việc theo tập
 
-1. **Mở phim** hoặc thả một tệp vào cửa sổ. Chọn ảnh ngực thẳng PA hoặc AP đã được phép sử dụng. Đối chiếu chiều phải, trái với ký hiệu trên phim. Với PNG, JPEG hoặc DICOM thiếu tư thế, phần mềm không tự xác minh hướng hay bộ phận chụp.
-2. **Ảnh gốc** hiển thị ảnh xem trước không có lớp phủ. **Lớp phủ** cho phép bật riêng mask và khung. **So sánh** đặt hai chế độ trên cùng một phim. Kéo vạch để thay đổi vùng đối chiếu. Khi vùng phim đang nhận bàn phím, giữ Space để xem tạm ảnh không có lớp phủ.
-3. **Bản đồ xương sườn** có 10 cặp. R là bên phải của người bệnh, L là bên trái. Rê chuột lên số, sơ đồ hoặc vùng phim có một mask để làm nổi xương tương ứng. Chọn để giữ, nhấn Esc để bỏ chọn. Sơ đồ là hình minh họa dùng để chọn kênh. Màu cam trên sơ đồ liên kết với các khung và xương đang xem.
-4. **Vùng nghi gãy** đưa khung đã chọn vào giữa vùng xem nếu còn đủ biên. Tiền tố `AI` là đề xuất của mô hình, `T` là vùng tự khoanh, `M` là minh họa trên phim mẫu. **Phát hiện** là điểm của detector, **Liên kết** là điểm của xương được gán, không phải xác suất chẩn đoán. Dấu `—` nghĩa là không có điểm. Nếu FRAC-04 không xác định được xương, xem lý do thay vì coi ứng viên đầu tiên là kết quả. Với adapter ONNX cũ và vùng tự khoanh, số xương chỉ là gợi ý khi tâm khung thuộc đúng một mask.
-5. **Khoanh vùng** bằng cách kéo hoặc chọn hai góc. Vừa vẽ xong có thể kéo ngay để chỉnh. **Điều chỉnh** chỉ tác động đến ảnh hiển thị. Độ sáng, tương phản và đảo màu không thay đổi tensor đầu vào model.
-6. **Xuất kết quả** để lưu trước khi đổi phim. Chọn một xương trước khi xuất nếu cần mask nhị phân riêng. Chế độ **Trình diễn** chỉ có trên phim mẫu khi phân đoạn thành công. Có thể tạm dừng, kéo thanh thời gian hoặc nhấn Esc.
+1. **Màn hình khởi động sạch.** Khi mở ứng dụng chưa có ảnh, giao diện hiển thị trạng thái kết nối máy chủ (`v1.0.0`, model phân đoạn, detector, CPU/GPU, xử lý RAM cục bộ) và vùng kéo thả trung tâm — không tự nạp phim mẫu hay khung minh họa.
+2. **Mở một phim, nhiều phim hoặc cả thư mục.** Bấm **Mở phim (`O`)**, **Thư mục**, hoặc kéo thả tệp/thư mục trực tiếp vào cửa sổ. Tệp không hợp lệ trong thư mục sẽ tự động được bỏ qua và báo số lượng.
+3. **Danh sách tập phim linh hoạt.** Khi mở từ 2 phim trở lên, bảng **Tập phim** tự mở (`Q` để ẩn/hiện). Chuyển ảnh tức thì (đọc từ cache RAM, không chạy lại AI) bằng click thẻ, nút `‹ / ›`, `PageUp / PageDown`, `, / .`, hoặc `Alt+← / Alt+→`. Có thể:
+   - Chạy **Phân tích tất cả** (tuần tự từng phim, hỗ trợ **Dừng** và ưu tiên phim vừa click).
+   - Chuyển bố cục **dọc bên trái / ngang bên dưới** (lưu tùy chọn trình duyệt).
+   - **Lọc** (`Tất cả`, `Nghi gãy`, `Chờ`, `Lỗi`) và **tìm** theo mã phim, định dạng, tư thế hoặc số sườn.
+   - **Ẩn/hiện tên tệp cục bộ** (tên tệp không bao giờ gửi lên máy chủ hoặc ghi vào file xuất).
+   - Dùng một phim bất kỳ trong tập làm **So sánh trước** (chỉ xem ảnh tham chiếu, không chạy AI).
+   - Gỡ từng phim hoặc đóng toàn bộ tập (tự hỏi xác nhận nếu còn thay đổi chưa xuất JSON).
+4. **Ảnh gốc** (`1`) hiển thị ảnh xem trước không có lớp phủ. **Lớp phủ** (`2`) bật riêng mask và khung. **So sánh** (`3`) kéo vạch đối chiếu hoặc xem hai phim cạnh nhau. Giữ `Space` khi focus vào phim để xem tạm ảnh gốc.
+5. **Bản đồ xương sườn** có 10 cặp (`R1–R10` bên phải người bệnh, `L1–L10` bên trái). Rê chuột lên số, sơ đồ hoặc vùng phim có một mask để làm nổi xương tương ứng. Chọn để giữ, nhấn `Esc` để bỏ chọn.
+6. **Vùng nghi gãy** đưa khung đã chọn vào giữa vùng xem. Tiền tố `AI` là đề xuất của mô hình, `T` là vùng tự khoanh. **Phát hiện** là điểm của detector, **Liên kết** là điểm của xương được gán, không phải xác suất chẩn đoán.
+7. **Khoanh vùng & Điều chỉnh.** Kéo hoặc chọn hai góc (`B`). Độ sáng, tương phản, đảo màu và Window/Level chỉ tác động lên lớp hiển thị 8 bit, không thay đổi dữ liệu đầu vào mô hình.
+8. **Xuất kết quả đơn lẻ & cả tập.** Chọn phim để xuất PNG/JSON/mask từng xương. Khi có từ 2 phim trở lên, hộp thoại **Xuất kết quả** có thêm **Tổng hợp cả tập phim (JSON)** và **Bảng tóm tắt tập phim (CSV)** đã khử tên tệp cục bộ, định danh theo `film-01`, `film-02`, ….
 
-**Thông tin nhanh.** Góc trái phim ghi model đã chạy thành công, thiết bị và thời gian suy luận, ví dụ `S0 · CPU · 840 ms`. Đây là tổng thời gian gọi model, không tính tải tệp và xuất ảnh. Phim mẫu giữ thời gian của lần xử lý đầu tiên. `F1` là F1-PROJECTED; `ONNX` chỉ adapter cũ. Khung AI màu cam, tự khoanh màu xanh ngọc, minh họa màu tím. Bộ đếm cạnh **Vùng nghi gãy** tính cả xác nhận và bác bỏ, không tính khung tự khoanh.
+**Thông tin nhanh.** Góc trái phim ghi model đã chạy thành công, thiết bị và thời gian suy luận, ví dụ `S1 · F1 · GPU · 483 ms`. Khung AI màu cam, tự khoanh màu xanh ngọc. Bộ đếm cạnh **Vùng nghi gãy** tính cả xác nhận và bác bỏ, không tính khung tự khoanh.
 
 Khung **Chưa xác định** không có điểm liên kết. Điểm trên màn hình và bản nháp dùng hai chữ số thập phân; JSON giữ độ chính xác gốc. Khi một mô hình không chạy được, vẫn có thể xem kết quả hợp lệ của mô hình còn lại. Khi tệp hoặc dữ liệu lớp phủ không hợp lệ, ứng dụng giữ phim trước và báo lỗi.
 
@@ -62,6 +70,9 @@ Mở **Chọn lớp xương** để bật/tắt từng số, bấm R hoặc L đ
 
 | Phím | Thao tác |
 | --- | --- |
+| O | Mở một hoặc nhiều phim |
+| Q | Ẩn/hiện danh sách tập phim |
+| PageUp / PageDown · , / . · Alt+←/→ | Chuyển phim trước hoặc tiếp theo trong tập |
 | 1, 2, 3 | Ảnh gốc, lớp phủ, so sánh |
 | +, −, 0 | Phóng to, thu nhỏ, đặt lại góc nhìn |
 | Mũi tên trên phim | Di chuyển phim đã phóng to nếu không chọn khung tự khoanh |
@@ -132,7 +143,7 @@ uv run --locked --extra viewer python scripts/viewer.py --release outputs/hf_rel
 uv run --locked --extra viewer python scripts/viewer.py --no-seg
 ```
 
-Chọn một lệnh. Mặc định `--device auto` (tự dùng CUDA nếu máy có GPU hỗ trợ, ngược lại chạy CPU) và áp dụng cho cả segmentation lẫn fracture detection; có thể chọn thiết bị riêng cho detector qua `--det-device`. Để xem model đang chạy, bấm **Phim mẫu** hoặc số phim cạnh logo.
+**Kiểm tra thông tin model.** Mặc định `--device auto` (tự dùng CUDA nếu máy có GPU hỗ trợ, ngược lại chạy CPU) và áp dụng cho cả segmentation lẫn fracture detection; có thể chọn thiết bị riêng cho detector qua `--det-device`. Để xem model đang chạy, bấm nút trạng thái (`Sẵn sàng` / `Phim 01`) cạnh logo.
 
 ### Phát hiện gãy (FRAC-03 / FRAC-04)
 
@@ -154,7 +165,7 @@ uv run --locked --extra viewer python scripts/viewer.py --no-det
 
 Thư mục nghiên cứu truyền tay có thể chỉ khớp metadata đi kèm (`local_metadata`). Chỉ `registry` xác nhận SHA khớp danh mục. Nếu truyền riêng `--release <thư-mục>` thì chỉ chạy phân đoạn. Muốn chạy cả hai, truyền thêm `--detector` hoặc chọn `--det-model`.
 
-Mọi tệp checkpoint rời (`.pt`/`.safetensors`) truyền qua `--seg-checkpoint` hoặc `--detector` đều **bắt buộc** đi kèm `--seg-model` / `--det-model` và phải khớp SHA-256 đã ghim trong `configs/association/frac04.yaml`. Phim mẫu luôn dùng khung minh họa; muốn thử đường suy luận bình thường, mở chính tệp CC0 bằng **Mở phim**.
+Mọi tệp checkpoint rời (`.pt`/`.safetensors`) truyền qua `--seg-checkpoint` hoặc `--detector` đều **bắt buộc** đi kèm `--seg-model` / `--det-model` và phải khớp SHA-256 đã ghim trong `configs/association/frac04.yaml`. Mọi phim mở qua giao diện đều đi qua `POST /api/analyze` và pipeline suy luận chính thức (chế độ phim mẫu / `/api/sample` đã bị gỡ bỏ ở bản release).
 
 ## Kết nối PACS qua DICOMweb
 
