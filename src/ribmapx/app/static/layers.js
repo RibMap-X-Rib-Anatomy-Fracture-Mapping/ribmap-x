@@ -56,8 +56,13 @@ export function maskControls(onChange) {
     }
   }
   return {
-    set(next) {
+    set(next, { preserve = false } = {}) {
       study = next
+      if (preserve && study.visible instanceof Set && study.filtered) {
+        panel.hidden = !study.availableCount
+        if (!panel.hidden) update()
+        return
+      }
       study.filtered = study.all
       panel.open = false
       study.visible = new Set(ribs.filter((_, i) => study.masks[i]?.count))

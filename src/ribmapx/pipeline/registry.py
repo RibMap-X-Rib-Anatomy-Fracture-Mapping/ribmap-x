@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -79,6 +80,7 @@ class ModelArtifact:
     config_path: Path
     sha256: str
     source: ArtifactSource
+    registry_verified: bool = False
 
     def to_metadata(self) -> dict[str, Any]:
         return {
@@ -89,21 +91,57 @@ class ModelArtifact:
             "filename": self.filename,
             "sha256": self.sha256,
             "source": self.source,
+            "verification": "registry" if self.registry_verified else "local_metadata",
         }
 
 
+def runtime_home() -> Path:
+    """Resolve at call time, also when launching a wheel outside the source tree."""
+    return Path(os.environ.get("RIBMAPX_HOME") or REPO_ROOT).absolute()
+
+
 def resolve_repo_path(path: str | Path) -> Path:
-    """Resolve a path relative to CWD first, then relative to the repository root."""
+    """Prefer the selected deployment over the caller's working directory."""
     candidate = Path(path)
-    if candidate.is_absolute() or candidate.exists():
+    if candidate.is_absolute():
+        return candidate
+    env_home = os.environ.get("RIBMAPX_HOME")
+    if env_home:
+        home_candidate = Path(env_home) / candidate
+        if home_candidate.exists():
+            return home_candidate
+    if candidate.exists():
         return candidate
     repo_candidate = REPO_ROOT / candidate
     return repo_candidate if repo_candidate.exists() else candidate
 
 
+def _resolve_default_config_path(
+    path: str | Path, default_path: Path, rel_path: str
+) -> Path:
+    if Path(path) == default_path and os.environ.get("RIBMAPX_HOME"):
+        return runtime_home() / rel_path
+    target = resolve_repo_path(path)
+    if not target.exists() and Path(path) == default_path:
+        fallback = resolve_repo_path(rel_path)
+        if fallback.exists():
+            return fallback
+    return target
+
+
 def load_yaml_or_json(path: str | Path) -> dict[str, Any]:
     """Load a YAML or JSON mapping file resolved relative to CWD or repo root."""
-    target = resolve_repo_path(path)
+    target = (
+        _resolve_default_config_path(
+            path, DEFAULT_FRAC04_CONFIG, "configs/association/frac04.yaml"
+        )
+        if Path(path) == DEFAULT_FRAC04_CONFIG
+        else _resolve_default_config_path(
+            path,
+            DEFAULT_LOCKED_VAL_CONFIG,
+            "configs/association/xraydar_val_locked_v1.json",
+        )
+    )
     text = target.read_text(encoding="utf-8")
     data = (
         json.loads(text) if target.suffix.lower() == ".json" else yaml.safe_load(text)
@@ -193,7 +231,11 @@ def load_locked_val_config(
     verify_digest: bool = True,
 ) -> dict[str, Any]:
     """Load the immutable validation-locked FRAC-04 snapshot."""
-    target = resolve_repo_path(path)
+    target = _resolve_default_config_path(
+        path,
+        DEFAULT_LOCKED_VAL_CONFIG,
+        "configs/association/xraydar_val_locked_v1.json",
+    )
     if verify_digest:
         verify_sha256(target, LOCKED_VAL_CONFIG_SHA256)
     data = json.loads(target.read_text(encoding="utf-8"))
@@ -241,7 +283,7 @@ def verify_segmentation_release_files(
         raise ValueError(
             "Expected SEG-S0 or fine-tuned SEG-S1 with seed 42 and the frozen real split"
         )
-    cfg_path = REPO_ROOT / (
+    cfg_path = resolve_repo_path(
         "configs/segmentation/s0.yaml"
         if experiment == "SEG-S0"
         else "configs/segmentation/s1_finetune.yaml"
@@ -350,7 +392,7 @@ def verify_detection_release_files(
     """Validate FRAC-03 detector safetensors + full config contract + SHA256SUMS."""
     spec = json.loads(config_path.read_text(encoding="utf-8"))
     meta = json.loads(experiment_path.read_text(encoding="utf-8"))
-    cfg_path = REPO_ROOT / "configs/detection/frac03.yaml"
+    cfg_path = resolve_repo_path("configs/detection/frac03.yaml")
     locked_det_cfg = load_yaml_or_json(cfg_path)
 
     if (
@@ -493,7 +535,13 @@ def resolve_model_artifact(
     cfg = (
         dict(frac04_config)
         if frac04_config is not None
-        else load_yaml_or_json(frac04_config_path)
+        else load_yaml_or_json(
+            _resolve_default_config_path(
+                frac04_config_path,
+                DEFAULT_FRAC04_CONFIG,
+                "configs/association/frac04.yaml",
+            )
+        )
     )
     section = cfg["models"][task]
 
@@ -522,22 +570,24 @@ def resolve_model_artifact(
             entry = section.get(detected_id, {})
             weights_path = path / "model.safetensors"
             pinned_st_sha = entry.get("safetensors_sha256")
-            if verify_registry_sha and pinned_st_sha:
-                verify_sha256(weights_path, pinned_st_sha)
+            if verify_registry_sha:
+                verify_sha256(weights_path, expected_weight_sha256(entry, weights_path))
             matches_pinned = bool(
                 pinned_st_sha and digest.lower() == str(pinned_st_sha).lower()
             )
+            hub_file = matches_pinned and entry.get("hf_filename") == weights_path.name
             return ModelArtifact(
                 model_id=detected_id,
                 task=task,
                 run_id=run_id,
-                repo_id=entry.get("hf_repo") if matches_pinned else None,
-                revision=entry.get("hf_revision") if matches_pinned else None,
+                repo_id=entry.get("hf_repo") if hub_file else None,
+                revision=entry.get("hf_revision") if hub_file else None,
                 filename=weights_path.name,
                 checkpoint_path=weights_path,
                 config_path=cfg_path,
                 sha256=digest,
                 source="local",
+                registry_verified=matches_pinned,
             )
 
         if not path.is_file():
@@ -550,17 +600,19 @@ def resolve_model_artifact(
         entry = section[canonical]
         expected_sha = expected_weight_sha256(entry, path)
         digest = verify_sha256(path, expected_sha)
+        hub_file = path.name == entry.get("hf_filename")
         return ModelArtifact(
             model_id=canonical,
             task=task,
             run_id=str(entry.get("run_id") or canonical),
-            repo_id=entry.get("hf_repo"),
-            revision=entry.get("hf_revision"),
+            repo_id=entry.get("hf_repo") if hub_file else None,
+            revision=entry.get("hf_revision") if hub_file else None,
             filename=path.name,
             checkpoint_path=path,
             config_path=resolve_repo_path(entry["config_path"]),
             sha256=digest,
             source="local",
+            registry_verified=True,
         )
 
     # Hugging Face pinned download path (always fail-closed).
@@ -660,4 +712,5 @@ def resolve_model_artifact(
         config_path=resolve_repo_path(entry["config_path"]),
         sha256=digest,
         source="huggingface",
+        registry_verified=True,
     )

@@ -1,6 +1,6 @@
 import { ribs } from './atlas.js'
 
-export const sourceName = { illustration: 'Minh họa', manual: 'Tự khoanh', detector: 'AI' }
+export const sourceName = { manual: 'Tự khoanh', detector: 'AI' }
 const reasons = new Map([
   ['geometry_invalid', 'Hình học không hợp lệ'],
   ['out_of_bounds', 'Khung ngoài biên ảnh'],
@@ -33,11 +33,7 @@ export function findings(data) {
     (!Array.isArray(shape) || shape.length !== 2 || shape[0] !== height || shape[1] !== width)
   )
     invalid()
-  if (
-    !['ok', 'illustration', 'unavailable', 'failed'].includes(detection) ||
-    sample !== (detection === 'illustration')
-  )
-    invalid()
+  if (!['ok', 'unavailable', 'failed'].includes(detection) || sample) invalid()
   if (associations != null && !Array.isArray(associations)) invalid()
   if (data.boxes != null && !Array.isArray(data.boxes)) invalid()
   // Empty fields can coexist in a fixed schema. A successful detector must
@@ -70,7 +66,7 @@ export function findings(data) {
       }
     })
   }
-  if (boxes.length && !sample && detection !== 'ok') invalid()
+  if (boxes.length && detection !== 'ok') invalid()
   for (const box of boxes) {
     if (!box || typeof box !== 'object') invalid()
     if (!Array.isArray(box.xyxy) || box.xyxy.length !== 4 || !box.xyxy.every(Number.isFinite))
@@ -79,7 +75,8 @@ export function findings(data) {
     if (
       !(0 <= x && x < r && r <= width && 0 <= y && y < b && b <= height) ||
       (box.rib != null && !ribs.includes(box.rib)) ||
-      (sample ? box.source !== 'illustration' : box.source !== 'detector' || !score(box.score)) ||
+      box.source !== 'detector' ||
+      !score(box.score) ||
       (box.association_score != null && (!box.rib || !score(box.association_score))) ||
       (box.reason != null && typeof box.reason !== 'string') ||
       (box.association_status != null &&

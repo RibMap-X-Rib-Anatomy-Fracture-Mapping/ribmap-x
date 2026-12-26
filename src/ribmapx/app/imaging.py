@@ -163,7 +163,7 @@ def decode(raw: bytes) -> Film:
         if not np.isfinite(film.pixels).all() or np.ptp(film.pixels) == 0:
             raise InvalidFilm("Ảnh không có dải mức xám hợp lệ. Hãy kiểm tra lại tệp.")
         return film
-    except InvalidFilm:
+    except (InvalidFilm, MemoryError):
         raise
     except Exception:  # noqa: BLE001 - never surface parser errors or tag values
         raise InvalidFilm(

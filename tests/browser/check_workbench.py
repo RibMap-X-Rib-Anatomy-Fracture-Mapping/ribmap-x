@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 import uvicorn
+from _browser import launch_browser
 from check_viewer import download, drag
 from playwright.sync_api import Page, expect, sync_playwright
 from pydicom.dataset import FileDataset, FileMetaDataset
@@ -326,7 +327,7 @@ if __name__ == "__main__":
         services(Path(folder)) as origin,
         sync_playwright() as pw,
     ):
-        browser = pw.chromium.launch(channel="chrome", headless=True)
+        browser = launch_browser(pw)
         try:
             tab = browser.new_page(
                 viewport={"width": 1440, "height": 900}, reduced_motion="reduce"
