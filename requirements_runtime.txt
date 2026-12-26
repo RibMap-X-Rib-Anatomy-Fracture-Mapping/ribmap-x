@@ -1,5 +1,6 @@
 # Minimal runtime deployment dependencies for RibMap-X inference engine + web backend.
 # Excludes training, CT/DRR generation (nibabel), spatial eval (scipy), plotting, and legacy ONNX packages.
+packaging>=23
 torch>=2.2
 torchvision>=0.17
 segmentation-models-pytorch>=0.3.3

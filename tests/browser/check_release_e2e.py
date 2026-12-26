@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import io
 import json
 from pathlib import Path
@@ -28,6 +29,11 @@ class _ConsistencyPipeline(Pipeline):
         h, w = film.pixels.shape
         masks = np.zeros((20, h, w), dtype=np.uint8)
         masks[5, int(h * 0.22) : int(h * 0.52), int(w * 0.12) : int(w * 0.44)] = 1
+        # Asymmetric corner markers expose clipping, rotation and mirroring.
+        masks[5, :2, :3] = 1
+        masks[5, :4, -5:] = 1
+        masks[5, -6:, :7] = 1
+        masks[5, -8:, -9:] = 1
         masks[6, int(h * 0.50) : int(h * 0.72), int(w * 0.24) : int(w * 0.44)] = 1
         masks[15, int(h * 0.28) : int(h * 0.55), int(w * 0.62) : int(w * 0.88)] = 1
         b1 = [int(w * 0.18), int(h * 0.27), int(w * 0.34), int(h * 0.42)]
@@ -39,6 +45,7 @@ class _ConsistencyPipeline(Pipeline):
             "original_shape_hw": [h, w],
             "segmentation_model": "SEG-S1",
             "detection_model": "F1-PROJECTED",
+            "score_threshold": 0.5,
             "device": "cpu",
             "detector_device": "cpu",
             "inference_ms": 420.0,
@@ -101,7 +108,25 @@ def _check_offline_consistency(page: Page, root: str) -> None:
 
     loc("#right-ribs button").nth(5).click()
     base_r6_bytes = download(page, "binary")
+    expected = np.zeros((h, w), dtype=np.uint8)
+    expected[52:124, 43:158] = 255
+    expected[:2, :3] = expected[:4, -5:] = 255
+    expected[-6:, :7] = expected[-8:, -9:] = 255
+    np.testing.assert_array_equal(
+        np.asarray(Image.open(io.BytesIO(base_r6_bytes)).convert("L")), expected
+    )
+    assert base_json["associations"][0]["bbox_xyxy"] == [64, 64, 122, 100]
     loc("#clear-selection").click()
+    page.evaluate(
+        "window.print=()=>{window.printed=document.querySelector('#printout').textContent}"
+    )
+    loc("#draft-open").click()
+    loc("#draft-fields textarea").nth(3).fill("synthetic-first-film")
+    loc("#print").click()
+    printed = page.evaluate("window.printed")
+    assert "SEG-S1" in printed and "F1-PROJECTED" in printed and "DRAFT" in printed
+    assert "ngưỡng 0.50000" in printed and "synthetic-first-film" in printed
+    loc("#close-draft").click()
 
     # 3. Zoom + Pan + hit-test consistency
     press("+")
@@ -132,7 +157,7 @@ def _check_offline_consistency(page: Page, root: str) -> None:
     expect(loc(".hit")).to_have_count(3)
     manual_json = json.loads(download(page, "report"))
     mx1, my1, mx2, my2 = manual_json["boxes"][-1]["xyxy"]
-    assert 240 <= mx1 < mx2 <= 330 and 70 <= my1 < my2 <= 160
+    np.testing.assert_allclose([mx1, my1, mx2, my2], [260, 90, 310, 140], atol=1)
     press("Control+z")
     expect(loc(".hit")).to_have_count(2)
 
@@ -184,6 +209,12 @@ def _check_offline_consistency(page: Page, root: str) -> None:
         )
     expect(loc("#window-info")).to_have_text("W 4096 L 2048")
     dcm_base = json.loads(download(page, "report"))
+    assert "synthetic-first-film" not in json.dumps(dcm_base)
+    loc("#draft-open").click()
+    expect(loc("#draft-fields textarea").nth(3)).to_have_value("")
+    loc("#print").click()
+    assert "synthetic-first-film" not in page.evaluate("window.printed")
+    loc("#close-draft").click()
     loc("#tune").click()
     loc("#window-preset").select_option("1")
     press("Escape")
@@ -237,11 +268,21 @@ def _check_live(page: Page, port: int, *, expect_ai: bool) -> None:
     expect(page.locator("#play")).to_be_visible()
 
     # Upload CC0 film via real /api/analyze route (not /api/sample illustration)
+    start = page.evaluate("performance.now()")
     with page.expect_response("**/api/analyze") as resp_info:
         page.locator("#file").set_input_files(SAMPLE)
     assert resp_info.value.status == 200
     expect(page.locator("#loader")).to_be_hidden()
     expect(page.locator("#source")).to_have_text("Phim 01")
+    expect(page.locator("#film")).to_be_visible()
+    # Include upload, the API and frontend decoding. Two frames give the browser
+    # an opportunity to paint after the loader disappears.
+    elapsed = page.evaluate(
+        """start => new Promise(resolve => requestAnimationFrame(() =>
+            requestAnimationFrame(() => resolve(performance.now() - start))))""",
+        start,
+    )
+    print(f"CC0 upload to visible canvas (including automation): {elapsed:.1f} ms")
 
     # Fetch the exact same /api/analyze response outside CDP inspector cache
     req = urllib.request.Request(
@@ -257,12 +298,44 @@ def _check_live(page: Page, port: int, *, expect_ai: bool) -> None:
     assert api_body["segmentation"] == "ok" and len(api_body["masks"]) == 20
     assert api_body["detection"] == "ok" and not api_body["sample"]
     if expect_ai:
-        assert len(api_body["associations"]) >= 1
+        assert (api_body["segmentation_model"], api_body["detection_model"]) == (
+            "SEG-S0",
+            "F0",
+        )
+        assert api_body["score_mode"] == "val_fp_0.5"
+        assert abs(api_body["score_threshold"] - 0.4016313553) < 1e-6
+        assert len(api_body["associations"]) == 1
+        row = api_body["associations"][0]
+        assert row["rib_id"] == "L5" and row["status"] == "assigned"
+        np.testing.assert_allclose(
+            row["bbox_xyxy"], [1940.65, 669.97, 2179.79, 1144.18], atol=1
+        )
+        assert abs(row["det_score"] - 0.5665) < 0.005
         expect(page.locator(".hit")).to_have_count(len(api_body["associations"]))
+    else:
+        assert (api_body["segmentation_model"], api_body["detection_model"]) == (
+            "SEG-S1",
+            "F1-PROJECTED",
+        )
+        assert api_body["score_threshold"] == 0.50 and not api_body["associations"]
 
     base_json = json.loads(download(page, "report"))
     assert base_json["associations"] == api_body["associations"]
     assert base_json["masks"] == api_body["masks"]
+    assert base_json["association_masks_native"] == api_body["association_masks_native"]
+    if expect_ai:
+        assert base_json["boxes"][0]["source"] == "detector"
+        page.locator("#left-ribs button").nth(4).click()
+        raw = download(page, "association-mask")
+        assert raw == base64.b64decode(base_json["association_masks_native"]["L5"])
+        native = np.asarray(Image.open(io.BytesIO(raw)))
+        assert native.shape == (1956, 2412)
+        x, y, xx, yy = row["bbox_xyxy"]
+        pixels = np.count_nonzero(
+            native[int(y) : int(np.ceil(yy)), int(x) : int(np.ceil(xx))]
+        )
+        assert pixels == row["rib_candidates"][0]["intersection_pixels"]
+        page.locator("#clear-selection").click()
 
     # Contrast + Zoom + Resize invariance on real 1956x2412 radiograph
     page.locator("#plus").click()
@@ -306,6 +379,13 @@ def main() -> None:
                     services(Path(folder), _ConsistencyPipeline.local()) as origin,
                 ):
                     _check_offline_consistency(tab, origin)
+                    dense = browser.new_page(
+                        viewport={"width": 1440, "height": 900},
+                        device_scale_factor=2,
+                        reduced_motion="reduce",
+                    )
+                    dense.set_default_timeout(args.timeout)
+                    _check_offline_consistency(dense, origin)
         finally:
             browser.close()
     print(f"Release E2E browser check passed ({'live' if args.live else 'offline'})")

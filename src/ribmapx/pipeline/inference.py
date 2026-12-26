@@ -53,7 +53,6 @@ from ribmapx.pipeline.registry import (
 from ribmapx.preprocessing.vindr import (
     MAX_BYTES,
     MAX_PIXELS,
-    dicom_pixels,
     image_tensor,
     prepare_grayscale,
 )
@@ -194,10 +193,11 @@ def read_radiograph(
     raw = target.read_bytes()
     is_dicom = raw[128:132] == b"DICM" or target.suffix.lower() in {".dcm", ".dicom"}
     if is_dicom:
-        import pydicom
+        from ribmapx.app.imaging import decode
 
-        ds = pydicom.dcmread(io.BytesIO(raw))
-        image = dicom_pixels(ds)
+        if raw[128:132] != b"DICM":
+            raise ValueError("Expected a Part 10 DICOM radiograph")
+        image = decode(raw).pixels
     else:
         with Image.open(io.BytesIO(raw), formats=("PNG", "JPEG")) as im:
             if im.width * im.height > MAX_PIXELS:
@@ -499,6 +499,7 @@ class RibMapXPipeline:
         run_detection: bool = True,
         return_probs: bool = False,
         return_unpadded_probs: bool = False,
+        return_association_probs: bool = False,
         isolate_branch_errors: bool = True,
     ) -> dict[str, Any]:
         """Unified runtime inference entrypoint with independent branch error isolation."""
@@ -650,7 +651,8 @@ class RibMapXPipeline:
             "det_inference_ms": round(det_ms, 2) if det_ms is not None else None,
             "associations": associations,
         }
-        if return_probs and native_probs is not None:
+        # Reuse the exact matcher grid only if a detection required restoration.
+        if (return_probs or return_association_probs) and native_probs is not None:
             result["rib_probs"] = native_probs
         if return_unpadded_probs and unpadded_probs is not None:
             result["unpadded_rib_probs"] = unpadded_probs

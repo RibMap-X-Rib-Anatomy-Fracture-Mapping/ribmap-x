@@ -103,12 +103,32 @@ export function toggleDraft(study, open) {
     if (matchMedia('(max-width:900px)').matches) $('draft-editor').scrollIntoView()
   }
 }
+function analysisStatus(d) {
+  const status = {
+    ok: 'đã chạy',
+    unavailable: 'chưa chạy',
+    failed: 'thất bại',
+    illustration: 'minh họa, không chạy detector',
+  }
+  const lines = [
+    ['Phân đoạn', d.segmentation_model, status[d.segmentation], d.seg_error_code],
+    ['Phát hiện gãy', d.detection_model, status[d.detection], d.det_error_code,
+      d.score_threshold != null ? 'ngưỡng ' + d.score_threshold.toFixed(5) : null],
+  ]
+  const result = lines.map((row) => row.filter(Boolean).join(' · '))
+  if (d.detection === 'ok' && !d.associations?.length)
+    result.push('Không có vùng AI vượt ngưỡng. Không loại trừ gãy xương.')
+  if (!d.view) result.push('Chưa xác định tư thế. Kiểm tra lại hướng phim.')
+  return result.map((text) => element('p', text))
+}
+
 export function printDraft(study) {
   const target = $('printout')
   const d = study.data
   target.replaceChildren(
     element('h1', 'RibMap-X · Báo cáo nháp'),
     element('strong', 'Nghiên cứu · Chưa duyệt · Không dùng để chẩn đoán'),
+    ...analysisStatus(d),
     element(
       'p',
       [d.sample ? 'Phim mẫu' : 'X-quang ngực', d.format, d.view, d.width + ' × ' + d.height + ' px']

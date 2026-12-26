@@ -7,15 +7,13 @@
 
 ## 1. Checklist chuẩn bị trước giờ trình diễn (T-15 phút)
 
-1. Kiểm tra nguồn mạng/token hoặc sẵn sàng chế độ `--offline` (đã cache 4 model HF).
-2. Xác nhận GPU (nếu demo trên máy có RTX 5060) hoặc dùng `--device cpu`:
+1. Trên máy có Python 3.12 và quyền đọc model, chuẩn bị cả hai cặp trước buổi demo. Chọn cùng thiết bị khi cài và khi chạy lại.
    ```powershell
-   .\.venv-runtime\Scripts\python.exe scripts\bootstrap_app.py --check-env
+   .\scripts\run_app.ps1 -PrepareOnly -Device auto -SegModel SEG-S1 -DetModel F1-PROJECTED
+   .\scripts\run_app.ps1 -PrepareOnly -Device auto -SegModel SEG-S0 -DetModel F0 -ScoreMode val_fp_0.5
    ```
-3. Đảm bảo đã tải phim mẫu công khai CC0 (`data/viewer/chest-pa.png`):
-   ```powershell
-   .\scripts\run_app.ps1 -PrepareOnly -Device auto
-   ```
+2. Kiểm tra đường dẫn CC0 in ra ở bước chuẩn bị. Trong checkout là `data/viewer/chest-pa.png`. Gói chỉ có mã dùng `~/.cache/ribmapx/chest-pa.png`. Giữ nguyên nội dung gói đã kiểm.
+3. Nếu dùng hai gói đầy đủ thay cho cache Hub, chạy lệnh trong đúng gói cho từng cặp và chuẩn bị venv bên ngoài. Thử lại với `-Offline` trước khi đến lớp. Khi GPU không dùng được, chuẩn bị riêng cả venv CPU.
 4. Đóng các tab không cần thiết, đặt độ phân giải trình duyệt `1440×900` hoặc `1920×1080`, bật sẵn 2 file demo dự phòng:
    - 1 file ảnh lỗi giả (`corrupt.png` chỉ chứa text `broken`) để trình diễn bắt lỗi.
    - 1 file DICOM tổng hợp không chứa thông tin bệnh nhân (nếu muốn demo Window/Level + thước đo mm).
@@ -26,13 +24,13 @@
 ## 2. Luồng trình diễn chi tiết (10–12 phút)
 
 ### Phần A — Kiến trúc tối giản, bảo mật & khởi động tự động (`2 phút`)
-- Chạy một lệnh khởi động thống nhất (mặc định **`SEG-S1` + `F1-PROJECTED`**, tự chọn CUDA nếu có):
+- Chạy một lệnh khởi động cho **`SEG-S1` + `F1-PROJECTED`**:
   ```powershell
-  .\scripts\run_app.ps1 -Device auto -OpenBrowser
+  .\scripts\run_app.ps1 -Device auto -Offline -SegModel SEG-S1 -DetModel F1-PROJECTED -OpenBrowser
   ```
 - Chỉ ra trên terminal:
   - Python/PyTorch/CUDA được tự động kiểm tra.
-  - Cả hai checkpoint được **tải từ pinned HF revision và xác minh SHA-256** (`fail-closed`) **1 lần duy nhất lúc khởi động**.
+  - Kiểm tra tên, SHA-256 và nguồn của hai model. Với gói đầy đủ, cả hai đến từ gói.
   - Server chỉ lắng nghe loopback `127.0.0.1:8765`, không ghi file bệnh nhân ra ổ đĩa.
 - Mở nhanh `http://127.0.0.1:8765/api/health` → `{"status":"ok","version":"1.0.0","segmentation_ready":true,"detection_ready":true,...}`.
 
@@ -44,14 +42,14 @@
 - Chuyển chế độ `1` (**Ảnh gốc**) / `2` (**Lớp phủ**) / `3` (**So sánh** kéo vạch).
 
 ### Phần C — Suy luận thực tế End-to-End bằng một Inference Entrypoint duy nhất (`2.5 phút`)
-- Mở lại đúng tệp `data/viewer/chest-pa.png` bằng nút **+ Mở phim** (đi qua `POST /api/analyze` thực tế — **không** trả 2 khung minh họa!).
+- Mở lại đúng tệp CC0 đã xác minh ở bước chuẩn bị bằng nút **+ Mở phim** (đi qua `POST /api/analyze` thực tế — **không** trả 2 khung minh họa!).
 - Chỉ ra thanh thông tin góc trái: `S1 · F1 · GPU/CPU · <thời gian thực tế>`, `20/20` kênh xương sườn được phân đoạn.
 - Nhấn nút **Thông tin phiên đọc** (cạnh logo) để show: `SEG-S1` (`run_id`, `SHA-256`), `F1-PROJECTED` (`SHA-256`), thiết bị chạy.
-- *(Khuyến nghị trình diễn thêm đường **dương tính AI thật**)*: Khởi chạy cửa sổ thứ 2 trên cổng `8766` với:
+- Với cấu hình mặc định, lượt tải lên này cho 0 box. Để minh họa thao tác với một dự đoán, chuyển cả cặp model lẫn chế độ ngưỡng và mở cổng `8766`.
   ```powershell
-  .\scripts\run_app.ps1 -Port 8766 -SegModel SEG-S0 -DetModel F0 -ScoreMode val_fp_0.5 -NoFetchSample
+  .\scripts\run_app.ps1 -Port 8766 -SegModel SEG-S0 -DetModel F0 -ScoreMode val_fp_0.5 -Offline
   ```
-  Mở `chest-pa.png` → hệ thống trả `1` vùng AI thật **`L5`** (`score = 0.5665`), chứng minh đầy đủ luồng **Detector (`2048px`) → Native restoration → FRAC-04 Anatomical Association → UI Review (`Xác nhận`/`Bác bỏ`, phím `A`/`X`)**.
+  Mở `chest-pa.png`. S0/F0 ở ngưỡng `0,40163` dự đoán một vùng liên kết với **L5**, điểm phát hiện khoảng `0,5665`. Ảnh mẫu thiếu nhãn đối chứng. Chỉ trình bày cách khôi phục tọa độ, gán sườn, duyệt và xuất kết quả.
 - Giải thích **cơ chế Abstention (`Chưa xác định`)**: khi 2 xương chồng lấp (`ambiguous_overlap`), biên điểm quá sát (`margin < 0.08`), hoặc thiếu mask (`no_rib_masks`), hệ thống **từ chối đoán mò** (`rib_id = null`) và nêu lý do tiếng Việt.
 
 ### Phần D — Zoom/Pan, Độ tương phản, Đo đạc & Tính nhất quán tọa độ (`2 phút`)
@@ -65,13 +63,14 @@
   - **Ảnh có chú thích PNG** (chỉ vẽ lớp đang bật, bỏ khung đã bác bỏ).
   - **Ảnh phân đoạn PNG** (tổng hợp 20 kênh).
   - **Mask nhị phân PNG** riêng của xương đang chọn (`0/255`, không chữ/watermark).
-  - **JSON** (giữ nguyên mảng `associations` của FRAC-04, `masks`, `reviews`, `visible_ribs`, **không chứa header DICOM/thông tin định danh bệnh nhân**).
+  - Với L5, so sánh mask nhị phân hiển thị và **Mask dùng để liên kết**. Mask thứ hai nội suy xác suất về lưới gốc trước khi lấy ngưỡng.
+  - **JSON** giữ liên kết gốc, quy tắc tạo mask và kết quả duyệt. Kiểm tra ghi chú, chữ in trên ảnh và nội dung bản in trước khi chia sẻ.
 
 ### Phần F — Kiểm thử bất thường & Kết nối nghiên cứu (`1 phút`)
 - Thả file lỗi `corrupt.png` → ứng dụng hiển thị toast lỗi tiếng Việt thân thiện (`422`), **phim đang đọc và lịch sử chỉnh sửa được giữ nguyên**.
-- Chỉ nhanh kết quả **CI/CD & Kiểm thử tự động**:
-  - `scripts/audit_repo_privacy.py` (`0` ảnh y khoa, `0` checkpoint, `0` secret trên GitHub).
-  - Gói triển khai tối giản `build_release_bundle.py` (~`465 KB` code/config, không chứa dataset/CT/DRR/training scripts).
+- Chỉ nhanh kết quả **CI và gói ứng viên**:
+  - `scripts/audit_repo_privacy.py` kiểm tra tệp do Git quản lý theo quy tắc đã khai báo.
+  - Xem manifest và checksum của đúng bản ZIP do CI tạo.
   - `Dockerfile` multi-stage chạy non-root với `/api/health`.
 
 ---
@@ -80,8 +79,8 @@
 
 | Câu hỏi thường gặp | Trả lời ngắn gọn & chính xác |
 |---|---|
-| **DRR pretraining có cải thiện thật sự không?** | **Có trên phân đoạn xương sườn** (49 holdout VinDr-RibCXR, seed 42): `SEG-S1` đạt Macro Dice **`0.6797`** vs `SEG-S0` **`0.4871`** (`+0.1926`, 95% CI `[+0.1650, +0.2186]`, `p < 0.0005`, Rib ID Recall `+0.4296`). **Lưu ý giới hạn 1 seed** và bootstrap cấp ảnh. |
+| **DRR pretraining có cải thiện thật sự không?** | **Có trên phân đoạn xương sườn** (49 holdout VinDr-RibCXR, seed 42): `SEG-S1` đạt Macro Dice **`0.6797`** vs `SEG-S0` **`0.4871`** (`+0.1926`, 95% CI `[+0.1650, +0.2186]`, 0/2.000 lượt bootstrap có Δ ≤ 0, Rib ID Recall `+0.4296`). **Lưu ý giới hạn 1 seed** và bootstrap cấp ảnh. |
 | **Tại sao không dùng Softmax cho 20 xương sườn?** | Vì trên phim X-quang 2D, xương trước và sau chồng lấp giải phẫu. Softmax tạo cạnh tranh giả; `20` kênh sigmoid độc lập giữ nguyên vùng giao nhau. |
-| **Nhánh phát hiện gãy đã sẵn sàng lâm sàng chưa?** | **Chưa.** Trên 188 ảnh test X-Raydar (`23` box, Job `482608`), AP/FROC còn rất thấp (`F1`: `FROC 0.04969`, `TP=1/FP=12`; `F0`: `FROC 0.00000`, `TP=0/FP=46`). Đây là nhánh nghiên cứu thăm dò; không phát hiện box **không** loại trừ gãy xương. |
+| **Nhánh phát hiện gãy đã sẵn sàng lâm sàng chưa?** | **Chưa.** Job 482608 có 188 ảnh và 23 box. Theo thứ tự TP/FP/FN ở 0,50, F0 có 0/46/23 và F1 có 0/0/23. Ở ngưỡng khóa trên validation, F0 có 0/83/23 (0,40163) và F1 có 1/12/22 (0,20162). Box khớp duy nhất bị từ chối gán số do chồng lấp. Chưa có số sườn tham chiếu trên ảnh thật. |
 | **Ứng dụng có lưu ảnh bệnh nhân hay chạy lại huấn luyện không?** | **Không.** Mọi xử lý nằm trong RAM, không lưu file upload, không cần CT/dataset/script huấn luyện; kết quả nghiên cứu và app dùng chung duy nhất `RibMapXPipeline`. |
-| **Nếu không có GPU thì sao?** | Tự động chuyển sang CPU qua `--device auto`; khi có NVIDIA GPU (như RTX 5060 `cu128`), tốc độ tăng tốc đáng kể (chi tiết trong `docs/DEPLOYMENT_GUIDE.md`). |
+| **Nếu không có GPU thì sao?** | Dùng `-Device cpu` với venv CPU đã chuẩn bị. Khi chọn CUDA mà phép thử thiết bị hoặc NMS lỗi, trình khởi chạy dừng và báo lỗi. |

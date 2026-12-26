@@ -257,6 +257,7 @@ def test_gpu_errors_oom_and_branch_isolation(
         body = resp.json()
         assert body["segmentation"] == "ok" and len(body["masks"]) == 20
         assert body["detection"] == "failed"
+        assert body["det_error_code"] == "cuda_oom" and body["seg_error_code"] is None
         assert body["detection_model"] is None
         assert body["associations"] == [] and body["boxes"] == []
 
@@ -426,3 +427,119 @@ def test_cli_explicit_image_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     payload = json.loads(out_path.read_text(encoding="utf-8"))
     assert payload["image_id"] == "STUDY-IMG-0042"
     assert payload["seg_error_code"] is None and payload["det_error_code"] is None
+
+
+@pytest.mark.parametrize("both", [True, False])
+@pytest.mark.parametrize("oom", [True, False])
+def test_all_enabled_branches_failed_and_retry(
+    tmp_path: Path, both: bool, oom: bool
+) -> None:
+    class Failed(nn.Module):
+        def forward(self, *args: object) -> None:
+            if oom:
+                raise torch.cuda.OutOfMemoryError(PHI_SENTINEL)
+            raise RuntimeError(PHI_SENTINEL)
+
+    shape = (64, 80)
+    raw = _make_png(np.arange(64 * 80, dtype=np.uint8).reshape(shape))
+    eng = _make_engine(Failed(), Failed() if both else None)
+    app = create_app(Pipeline.from_engine(eng), tmp_path / "absent")
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        headers = {"Content-Type": "application/octet-stream"}
+        resp = client.post("/api/analyze", headers=headers, content=raw)
+        assert resp.status_code == (503 if oom else 500)
+        assert PHI_SENTINEL not in resp.text
+        assert resp.json()["seg_error_code"] == (
+            "cuda_oom" if oom else "inference_error"
+        )
+        assert resp.json()["detection"] == ("failed" if both else "unavailable")
+        eng.seg_model = _SimpleSeg(shape)
+        resp = client.post("/api/analyze", headers=headers, content=raw)
+        assert resp.status_code == 200 and resp.json()["segmentation"] == "ok"
+
+
+def test_decode_oom_and_transient_sample_not_cached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*args: object, **kwargs: object) -> None:
+        raise MemoryError(PHI_SENTINEL)
+
+    raw = _make_png(np.arange(64 * 80, dtype=np.uint8).reshape(64, 80))
+    monkeypatch.setattr("ribmapx.app.server.sample_bytes", lambda _: raw)
+    app = create_app(Pipeline.local(), tmp_path / "absent")
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        with monkeypatch.context() as m:
+            m.setattr("ribmapx.app.imaging.Image.open", fail)
+            res = client.get("/api/sample")
+            assert res.status_code == 503 and PHI_SENTINEL not in res.text
+        assert client.get("/api/sample").status_code == 200
+
+
+def test_cli_and_viewer_reject_lateral_dicom(tmp_path: Path) -> None:
+    from ribmapx.pipeline.inference import read_radiograph
+
+    p = tmp_path / "lateral.dcm"
+    p.write_bytes(_make_dicom(np.arange(64 * 80).reshape(64, 80), ViewPosition="LL"))
+    with pytest.raises(InvalidFilm):
+        read_radiograph(p)
+    with pytest.raises(InvalidFilm):
+        decode(p.read_bytes())
+
+
+@pytest.mark.parametrize(
+    "failure", ["direct_warmup", "http_warmup", "direct", "http", "none"]
+)
+def test_benchmark_checks_every_enabled_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from scripts.benchmark_runtime import _bench_case
+
+    shape = (64, 80)
+    arr = np.arange(64 * 80, dtype=np.uint8).reshape(shape)
+    engine = _make_engine(_SimpleSeg(shape))
+    original = engine.run_inference
+    labels = iter(["direct_warmup", "http_warmup", "direct", "http"])
+
+    def run(*args: object, **kwargs: object) -> dict:
+        result = original(*args, **kwargs)
+        if next(labels) == failure:
+            result["segmentation_status"] = "failed"
+            result["seg_error_code"] = "cuda_oom"
+            result["seg_inference_ms"] = None
+        return result
+
+    monkeypatch.setattr(engine, "run_inference", run)
+    app = create_app(Pipeline.from_engine(engine), tmp_path / "absent")
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+
+        def bench() -> dict:
+            return _bench_case(
+                engine,
+                client,
+                "case",
+                arr.astype(np.float32),
+                _make_png(arr),
+                runs=1,
+                device_is_cuda=False,
+            )
+
+        if failure == "none":
+            case = bench()
+            assert case["successful_pairs"] == case["seg_branch"]["n"] == 1
+            assert case["det_branch"] is None and case["n_associations"] == 0
+        else:
+            with pytest.raises(RuntimeError):
+                bench()
+
+
+def test_threshold_order_is_explicit_at_a_mask_boundary() -> None:
+    from ribmapx.app.inference import restore_indices
+    from ribmapx.pipeline.inference import restore_prob_mask_to_original
+
+    probs = np.array([[[0.49, 0.9], [0.49, 0.9]]], dtype=np.float32)
+    meta = {"original_shape": (4, 4), "resized_shape": (2, 2), "padding": (0, 0, 0, 0)}
+    native = restore_prob_mask_to_original(probs, meta)[0] >= 0.5
+    idx = restore_indices((2, 2), (4, 4))
+    binary = (probs[0] >= 0.5)[np.ix_(idx["y"], idx["x"])]
+    assert not np.any(binary[:, 1]) and np.all(native[:, 1])
+    assert np.array_equal(native[:, [0, 2, 3]], binary[:, [0, 2, 3]])

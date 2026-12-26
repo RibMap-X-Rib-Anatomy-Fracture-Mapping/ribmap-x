@@ -100,12 +100,14 @@ jobs:
             --index-url https://download.pytorch.org/whl/cpu
           "$PY" -m pip install --disable-pip-version-check \
             -r "$RUNNER_TEMP/ribmapx_bundle/requirements_runtime.txt"
-          "$PY" -m pip install --disable-pip-version-check --no-deps "$RUNNER_TEMP/ribmapx_bundle"
+          cp -R "$RUNNER_TEMP/ribmapx_bundle" "$RUNNER_TEMP/wheel_source"
+          "$PY" -m pip install --disable-pip-version-check --no-deps "$RUNNER_TEMP/wheel_source"
 
       - name: Verify clean runtime isolation, CLI entrypoints, and HTTP API
         env:
           RIBMAPX_HOME: ${{ runner.temp }}/ribmapx_bundle
         run: |
+          cd "$RUNNER_TEMP"
           PY="$RUNNER_TEMP/runtime_venv/bin/python"
           "$PY" - <<'PY'
           import io
@@ -192,3 +194,81 @@ jobs:
           python tests/browser/check_workbench.py
           python tests/browser/check_associations.py
           python tests/browser/check_release_e2e.py
+
+  launchers:
+    name: Launcher and offline restart (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build code-only release
+        run: python scripts/build_release_bundle.py --output "${{ runner.temp }}/release"
+      - name: Verify Windows install and offline restart from unrelated CWD
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $launcher = Join-Path $env:RUNNER_TEMP 'release/scripts/run_app.ps1'
+          & $launcher -Device cpu -NoFetchSample -SegModel none -DetModel none -PrepareOnly
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $launcher -Device cpu -Offline -SegModel none -DetModel none -PrepareOnly
+      - name: Verify Bash install and offline restart from unrelated CWD
+        if: runner.os == 'Linux'
+        run: |
+          runner="$RUNNER_TEMP/release/scripts/run_app.sh"
+          bash "$runner" --device cpu --no-fetch-sample --seg-model none --det-model none --prepare-only
+          bash "$runner" --device cpu --offline --seg-model none --det-model none --prepare-only
+
+  container:
+    name: Non-root Docker smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify container without model credentials
+        run: |
+          docker build -t ribmapx:ci .
+          docker run --rm --network none ribmapx:ci ribmapx-setup --offline --device cpu --no-seg --no-det --prepare-only
+          docker run --rm --network none ribmapx:ci python -c "import os; assert os.geteuid()==10001"
+
+  release-candidate:
+    name: Deliver verified code-only archive
+    needs: [quality, runtime-packaging, browser-e2e, launchers, container]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build, unpack and verify the exact deliverable
+        run: |
+          python scripts/build_release_bundle.py --output "$RUNNER_TEMP/ribmapx" --archive zip
+          cd "$RUNNER_TEMP"
+          sha256sum ribmapx.zip > ribmapx.zip.sha256
+          unzip -q ribmapx.zip -d extracted
+          PYTHONPATH="$GITHUB_WORKSPACE/src" python - <<'PY'
+          from pathlib import Path
+          from ribmapx.app.bundle import verify_bundle_cleanliness
+          result = verify_bundle_cleanliness(Path("extracted/ribmapx"))
+          assert result["clean"], result
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ribmapx-code-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/ribmapx.zip
+            ${{ runner.temp }}/ribmapx.zip.sha256
+          if-no-files-found: error
+          retention-days: 7

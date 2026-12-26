@@ -342,10 +342,26 @@ def test_registry_det_release_s0_metadata_and_hf_verification(
     )
     assert art.model_id == "SEG-S1" and art.sha256 == seg_sha and art.source == "local"
     assert art.repo_id is None and art.revision is None
+    assert art.to_metadata()["verification"] == "local_metadata"
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         resolve_model_artifact(
             "segmentation", local_path=seg_dir, verify_registry_sha=True
         )
+
+    # The official S0 local export is pinned separately from the Hub best.pt.
+    s0_dir, s0_sha = _write_seg_release(tmp_path / "s0", experiment_id="SEG-S0")
+    model = {"hf_filename": "best.pt", "hf_repo": "team/s0", "hf_revision": "a" * 40}
+    registry = {"models": {"segmentation": {"SEG-S0": model}}}
+    with pytest.raises(ValueError, match="No pinned safetensors_sha256"):
+        resolve_model_artifact(
+            "segmentation", local_path=s0_dir, frac04_config=registry
+        )
+    model["safetensors_sha256"] = s0_sha
+    local = resolve_model_artifact(
+        "segmentation", local_path=s0_dir, frac04_config=registry
+    )
+    assert local.to_metadata()["verification"] == "registry"
+    assert local.repo_id is None and local.revision is None
 
     # 2. Standalone file requires explicit model_id (never silently falls back to F0).
     standalone = tmp_path / "standalone.safetensors"

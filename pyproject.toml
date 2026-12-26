@@ -9,6 +9,7 @@ description = "RibMap-X: Rib Anatomy & Fracture Mapping"
 readme = "docs/RibMap-X_experiment_protocol.md"
 requires-python = ">=3.11"
 dependencies = [
+    "packaging>=23",
     "numpy>=1.26,<2",
     "pillow>=10.0",
     "torch>=2.2",

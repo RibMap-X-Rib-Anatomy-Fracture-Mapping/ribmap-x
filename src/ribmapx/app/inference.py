@@ -12,7 +12,6 @@ from PIL import Image
 
 from ribmapx.association.matcher import MatcherConfig
 from ribmapx.pipeline.inference import (
-    REPO_ROOT,
     RibMapXPipeline,
     load_frac04_config,
     load_segmentation_model,
@@ -24,6 +23,7 @@ from ribmapx.pipeline.registry import (
     compute_sha256,
     load_yaml_or_json,
     resolve_repo_path,
+    runtime_home,
     verify_segmentation_release_dir,
 )
 from ribmapx.preprocessing.vindr import LABELS, geometry, load_config
@@ -31,7 +31,7 @@ from ribmapx.uncertainty.abstention import AbstentionConfig
 
 from .imaging import Film, png, presentation
 
-ROOT = REPO_ROOT
+ROOT = runtime_home()
 DEFAULT_RELEASE = ROOT / "outputs/hf_release/rib-seg-drr-ft"
 SPLIT_SHA = REAL_SPLIT_SHA256
 
@@ -272,6 +272,7 @@ class Pipeline:
             run_segmentation=True,
             run_detection=not sample,
             return_unpadded_probs=True,
+            return_association_probs=True,
             isolate_branch_errors=True,
         )
         seg_status = out["segmentation_status"]
@@ -335,14 +336,31 @@ class Pipeline:
             detector_meta = self.detector_info if det_status == "ok" else None
             detector_sha256 = self.detector_sha if det_status == "ok" else None
 
+        # Preserve the evaluator's nearest-neighbour masks. Candidate evidence
+        # uses the exact native probabilities already consumed by the matcher.
+        native = out.pop("rib_probs", None)
+        evidence: dict[str, str] = {}
+        if native is not None:
+            for row in associations:
+                for candidate in row["rib_candidates"]:
+                    rib = candidate["rib_id"]
+                    if rib not in evidence:
+                        bits = native[LABELS.index(rib)] >= mask_threshold
+                        evidence[rib] = png(bits.astype(np.uint8) * 255)
+            del native
         return {
             "sample": sample,
+            "association_masks_native": evidence,
             **presentation(film),
             "original_shape_hw": [h, w],
             "view": "PA" if sample else film.view,
             "geometry": geom_payload,
             "det_geometry": None if sample else out["det_geometry"],
             "restore": lookup,
+            "association_mask_encoding": "native bilinear probabilities, then threshold",
+            "seg_error_code": out.get("seg_error_code"),
+            "det_error_code": out.get("det_error_code"),
+            "score_mode": self.engine.score_mode if det_status == "ok" else None,
             "mask_encoding": "unpadded PNG 0/255, resize nearest to original",
             "segmentation": seg_status,
             "detection": det_status,

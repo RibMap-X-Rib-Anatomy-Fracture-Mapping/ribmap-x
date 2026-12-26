@@ -39,6 +39,7 @@ if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from ribmapx import __version__
+from ribmapx.app.imaging import SAMPLE_SHA
 from ribmapx.app.inference import Pipeline
 from ribmapx.app.server import SAMPLE_PATH, create_app
 from ribmapx.pipeline.inference import RibMapXPipeline, read_radiograph
@@ -190,6 +191,30 @@ def _make_synth_png(h: int, w: int) -> tuple[np.ndarray, bytes]:
     return img_u8.astype(np.float32), buf.getvalue()
 
 
+def _check_branches(
+    engine: RibMapXPipeline, payload: dict[str, Any], context: str, *, api: bool = False
+) -> None:
+    """Abort a profile at the first failed or missing required branch."""
+    for branch, model, timing in (
+        ("segmentation", engine.seg_model, "seg_inference_ms"),
+        ("detection", engine.det_model, "det_inference_ms"),
+    ):
+        expected = "ok" if model is not None else "unavailable"
+        status = payload.get(branch if api else branch + "_status")
+        if status != expected:
+            raise RuntimeError(f"{context}: {branch}={status}, expected {expected}")
+        if model is not None and not api:
+            elapsed = payload.get(timing)
+            if elapsed is None or not np.isfinite(elapsed) or elapsed < 0:
+                raise RuntimeError(f"{context}: missing or invalid {timing}")
+    if (
+        api
+        and engine.seg_model is not None
+        and len(payload.get("masks", [])) != len(LABELS)
+    ):
+        raise RuntimeError(f"{context}: missing segmentation masks")
+
+
 def _bench_case(
     engine: RibMapXPipeline,
     app_client: TestClient,
@@ -202,9 +227,10 @@ def _bench_case(
 ) -> dict[str, Any]:
     # Explicit cold warmup for both direct inference and HTTP endpoint.
     cw0 = perf_counter()
-    _ = engine.run_inference(image_hw, image_id=label)
+    warm = engine.run_inference(image_hw, image_id=label)
     cold_direct_ms = round((perf_counter() - cw0) * 1000.0, 2)
 
+    _check_branches(engine, warm, f"{label} warmup")
     hw0 = perf_counter()
     warm_resp = app_client.post(
         "/api/analyze",
@@ -217,6 +243,7 @@ def _bench_case(
             f"HTTP warmup /api/analyze failed for {label}: {warm_resp.status_code}"
         )
 
+    _check_branches(engine, warm_resp.json(), f"{label} HTTP warmup", api=True)
     if device_is_cuda:
         torch.cuda.reset_peak_memory_stats()
 
@@ -227,10 +254,11 @@ def _bench_case(
     http_times: list[float] = []
     last_n_assoc = 0
 
-    for _ in range(runs):
+    for attempt in range(1, runs + 1):
         t0 = perf_counter()
         out = engine.run_inference(image_hw, image_id=label)
         t1 = perf_counter()
+        _check_branches(engine, out, f"{label} direct attempt {attempt}")
         direct_totals.append((t1 - t0) * 1000.0)
         if out["seg_inference_ms"] is not None:
             seg_times.append(float(out["seg_inference_ms"]))
@@ -251,6 +279,9 @@ def _bench_case(
             raise RuntimeError(
                 f"HTTP /api/analyze failed for {label}: {resp.status_code}"
             )
+        _check_branches(
+            engine, resp.json(), f"{label} HTTP attempt {attempt}", api=True
+        )
         http_times.append((h1 - h0) * 1000.0)
 
     direct_stats = _stats(direct_totals)
@@ -271,6 +302,7 @@ def _bench_case(
         "shape_hw": [int(image_hw.shape[0]), int(image_hw.shape[1])],
         "runs": runs,
         "n_associations": last_n_assoc,
+        "successful_pairs": len(http_times),
         "cold_first_direct_ms": cold_direct_ms,
         "cold_first_http_ms": cold_http_ms,
         "direct_total": direct_stats,
@@ -329,8 +361,10 @@ def _bench_profile(
         for label, hw in CASE_SETS[cases_key]:
             if hw is None:
                 if not sample_path.is_file():
-                    continue
-                img_hw = read_radiograph(sample_path)
+                    raise FileNotFoundError(
+                        f"Required CC0 sample missing: {sample_path}"
+                    )
+                img_hw = read_radiograph(sample_path, expected_sha256=SAMPLE_SHA)
                 png_bytes = sample_path.read_bytes()
             else:
                 img_hw, png_bytes = _make_synth_png(*hw)
@@ -351,6 +385,7 @@ def _bench_profile(
                     image_id="cc0_chest_pa",
                     return_unpadded_probs=True,
                 )
+                _check_branches(engine, res, f"{label} snapshot")
                 bin_masks = (
                     (res["unpadded_rib_probs"] >= 0.5).astype(np.uint8)
                     if "unpadded_rib_probs" in res
@@ -418,8 +453,10 @@ def _compute_comparison(
     for p in profiles:
         name = p["profile"]
         rp = ref_map.get(name)
-        if not rp:
-            continue
+        if not rp or any(
+            p[k] != rp.get(k) for k in ("seg_model", "det_model", "score_mode")
+        ):
+            raise ValueError(f"Missing or incompatible reference profile: {name}")
         ref_cc0 = next((c for c in rp["cases"] if c["label"] == "cc0_chest_pa"), None)
         cur_cc0 = next((c for c in p["cases"] if c["label"] == "cc0_chest_pa"), None)
         direct_speedup = None
@@ -453,9 +490,19 @@ def _compute_comparison(
         if ref_masks_dir is not None and cur_masks_dir is not None:
             r_npz = ref_masks_dir / f"{name}.npz"
             c_npz = cur_masks_dir / f"{name}.npz"
-            if r_npz.is_file() and c_npz.is_file():
-                rm = np.load(r_npz)["masks"].astype(bool)
-                cm = np.load(c_npz)["masks"].astype(bool)
+            if not r_npz.is_file() or not c_npz.is_file():
+                raise FileNotFoundError(f"Missing comparison masks for {name}")
+            with np.load(r_npz) as ref_data, np.load(c_npz) as current_data:
+                rm = ref_data["masks"].astype(bool)
+                cm = current_data["masks"].astype(bool)
+                if (
+                    rm.shape != cm.shape
+                    or rm.ndim != 3
+                    or rm.shape[0] != len(LABELS)
+                    or rm.sum(axis=(1, 2)).tolist() != ref_sums
+                    or cm.sum(axis=(1, 2)).tolist() != cur_sums
+                ):
+                    raise ValueError(f"Inconsistent comparison masks for {name}")
                 for idx, rib in enumerate(LABELS):
                     ra = int(rm[idx].sum())
                     ca = int(cm[idx].sum())
@@ -551,6 +598,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--compare-masks-dir", type=Path, default=None)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
+    if args.runs < 1:
+        parser.error("--runs must be positive")
+    if args.compare_json and not args.compare_json.is_file():
+        parser.error("--compare-json not found")
+    if args.compare_masks_dir and (not args.compare_json or not args.save_masks_npz):
+        parser.error("Mask comparison needs --compare-json and --save-masks-npz")
 
     dev = "cuda" if args.device == "auto" and torch.cuda.is_available() else args.device
     if dev == "auto":
@@ -624,6 +677,8 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
 
+    for result in profiles:
+        result["isolated_process"] = bool(args.isolated or len(selected) == 1)
     comparison: dict[str, Any] | None = None
     if args.compare_json is not None and args.compare_json.is_file():
         comparison = _compute_comparison(

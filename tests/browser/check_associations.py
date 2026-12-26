@@ -253,9 +253,20 @@ def check(page: Page, root: str, pipeline: Intersections) -> None:
         "geometry": None,
         "restore": None,
     }
-    upload(**no_seg, detection="unavailable", associations=None, inference_ms=0)
+    failed = upload(
+        **no_seg, detection="unavailable", associations=None, inference_ms=0
+    )
+    assert failed["segmentation"] == "failed"
+    expect(loc("#toast")).to_contain_text("Vẫn đang hiển thị phim trước")
+    expect(loc("#inference-info")).to_have_text("S1 · F1 · GPU · 1,25 s")
+    upload(
+        **{**no_seg, "segmentation": "unavailable"},
+        detection="unavailable",
+        associations=None,
+        inference_ms=0,
+    )
     expect(loc("#inference-info")).to_have_text("")
-    expect(loc("#seg-note")).to_contain_text("không thành công")
+    expect(loc("#seg-note")).to_contain_text("Chưa kết nối")
     upload(
         portrait=True,
         **no_seg,
@@ -275,6 +286,7 @@ def check(page: Page, root: str, pipeline: Intersections) -> None:
     expect(rows.first).to_contain_text("Liên kết — · Điểm các ứng viên quá gần nhau")
     expect(rows.last).to_contain_text("Liên kết 0,80")
     expect(loc("#inference-info")).to_have_text("F1 · GPU · 1,25 s")
+    expect(loc("#seg-note")).to_contain_text("không thành công")
     # The image ends well before the canvas edge; the badge must fit inside it.
     shot = np.asarray(Image.open(io.BytesIO(loc("#film").screenshot())).convert("RGB"))
     scale = shot.shape[0] / 256

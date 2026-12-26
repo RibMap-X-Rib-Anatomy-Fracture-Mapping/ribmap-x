@@ -17,13 +17,24 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ribmapx import __version__
+from ribmapx.pipeline.registry import runtime_home
 
 from .imaging import MAX_UPLOAD, InvalidFilm, decode, presentation, sample_bytes
-from .inference import ROOT, Pipeline
+from .inference import Pipeline
 from .pacs import Archive
 
 STATIC = Path(__file__).with_name("static")
-SAMPLE_PATH = ROOT / "data/viewer/chest-pa.png"
+
+
+def default_sample_path() -> Path:
+    home = runtime_home()
+    path = home / "data/viewer/chest-pa.png"
+    if (home / "DEPLOYMENT_MANIFEST.json").is_file() and not path.is_file():
+        return Path.home() / ".cache/ribmapx/chest-pa.png"
+    return path
+
+
+SAMPLE_PATH = default_sample_path()
 
 
 class LocalOnly:
@@ -60,11 +71,11 @@ class LocalOnly:
 
 def create_app(
     pipeline: Pipeline,
-    sample_path: Path = SAMPLE_PATH,
+    sample_path: Path | None = None,
     *,
     archive: Archive | None = None,
 ) -> Starlette:
-    sample = sample_bytes(sample_path)
+    sample = sample_bytes(sample_path or default_sample_path())
     # Only the public, checksum-verified sample is cacheable.
     example: Response | None = None
     busy = asyncio.Lock()
@@ -100,11 +111,31 @@ def create_app(
     def process(data: bytes, is_sample: bool, reference: bool = False) -> Response:
         try:
             film = decode(data)
-            return JSONResponse(
-                presentation(film)
-                if reference
-                else pipeline.analyze(film, sample=is_sample)
-            )
+            if reference:
+                return JSONResponse(presentation(film))
+            result = pipeline.analyze(film, sample=is_sample)
+            states = {result.get("segmentation"), result.get("detection")}
+            if "failed" in states and "ok" not in states:
+                codes = {result.get("seg_error_code"), result.get("det_error_code")}
+                oom = bool(codes & {"cuda_oom", "out_of_memory"})
+                return JSONResponse(
+                    {
+                        "error": "Không đủ bộ nhớ để phân tích phim. Hãy thử ảnh nhỏ hơn hoặc chuyển sang CPU."
+                        if oom
+                        else "Phân tích AI thất bại. Kiểm tra mô hình và thử lại.",
+                        **{
+                            key: result.get(key)
+                            for key in (
+                                "segmentation",
+                                "detection",
+                                "seg_error_code",
+                                "det_error_code",
+                            )
+                        },
+                    },
+                    status_code=503 if oom or "gpu_error" in codes else 500,
+                )
+            return JSONResponse(result)
         except InvalidFilm as exc:
             return JSONResponse({"error": str(exc)}, status_code=422)
         except (MemoryError, torch.cuda.OutOfMemoryError):
@@ -129,7 +160,10 @@ def create_app(
             return JSONResponse({"error": "Chưa có phim mẫu."}, status_code=404)
         async with busy:
             if example is None:
-                example = await run_in_threadpool(process, sample, True)
+                response = await run_in_threadpool(process, sample, True)
+                if response.status_code != 200:
+                    return response
+                example = response
             return example
 
     async def analyze(request: Request) -> Response:

@@ -204,6 +204,10 @@ $('source').onclick = $('detail').onclick = () => {
   ]
   if (study)
     info.unshift(['Định dạng', study.data.format + ' · ' + (study.data.view || 'Chưa rõ tư thế')])
+  if (study?.data.score_threshold != null)
+    info.push(['Ngưỡng phát hiện', study.data.score_threshold.toFixed(5)])
+  if (study) info.push(['Mask xuất', 'Ngưỡng trước, khôi phục bằng điểm gần nhất'],
+    ['Mask liên kết', 'Nội suy xác suất trước khi lấy ngưỡng'])
   if (seg?.sha256) info.push(['SHA-256 · ' + segmenter, seg.sha256.slice(0, 12) + '…'])
   for (const [key, value] of info) {
     const dt = document.createElement('dt'),
@@ -283,11 +287,16 @@ function refreshResults() {
     unavailable: 'Chưa kết nối mô hình phát hiện gãy.',
     failed: 'Không chạy được mô hình phát hiện gãy. Kiểm tra máy chủ.',
   }[d.detection]
+  const memoryFailure = (code) => ['cuda_oom', 'out_of_memory'].includes(code)
+  if (memoryFailure(d.det_error_code))
+    $('det-note').textContent = 'Thiếu bộ nhớ khi phát hiện gãy. Thử ảnh nhỏ hơn hoặc dùng CPU.'
   $('seg-note').hidden = d.segmentation === 'ok'
   $('seg-note').textContent =
     d.segmentation === 'failed'
       ? 'Phân đoạn không thành công. Kiểm tra mô hình.'
       : 'Chưa kết nối mô hình phân đoạn.'
+  if (memoryFailure(d.seg_error_code))
+    $('seg-note').textContent = 'Thiếu bộ nhớ khi phân đoạn. Chưa thể gán số sườn.'
   $('show-mask').disabled = $('opacity').disabled = !study.availableCount
   $('show-box').disabled = !boxes.length
   $('add-box').hidden = !!boxes.length
@@ -1326,6 +1335,9 @@ $('export').onclick = () => {
   $('segmented').disabled = !hasSeg
   $('binary').hidden = !hasSeg || !v.selected || !study.masks[ribs.indexOf(v.selected)]?.count
   if (!$('binary').hidden) $('binary').firstChild.textContent = 'Mask nhị phân ' + v.selected + ' '
+  const nativeMask = $('association-mask')
+  nativeMask.hidden = !v.selected || !d.association_masks_native?.[v.selected]
+  if (!nativeMask.hidden) nativeMask.firstChild.textContent = 'Mask dùng để liên kết ' + v.selected + ' '
   const visible = v.boxes
     ? d.boxes.filter((b, i) => study.reviews[i].decision !== 'rejected').length
     : 0
@@ -1356,7 +1368,7 @@ function save(blob, filename) {
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href), 5000)
 }
-for (const id of ['segmented', 'report', 'composite', 'binary'])
+for (const id of ['segmented', 'report', 'composite', 'binary', 'association-mask'])
   $(id).onclick = async () => {
     const report = study.data
     const name = 'RibMap-X-' + (report.sample ? 'mau-' : 'phim-' + number(sequence - 1) + '-') + id
@@ -1375,6 +1387,10 @@ for (const id of ['segmented', 'report', 'composite', 'binary'])
           name + '.json',
         )
         edits.markSaved()
+      } else if (id === 'association-mask') {
+        const rib = v.selected
+        const bytes = Uint8Array.from(atob(report.association_masks_native[rib]), (c) => c.charCodeAt(0))
+        save(new Blob([bytes], { type: 'image/png' }), name + '-' + rib + '.png')
       } else if (id === 'binary') {
         const rib = v.selected
         save(await binaryMask(study, rib), name + '-' + rib + '.png')

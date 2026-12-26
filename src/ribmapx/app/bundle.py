@@ -6,8 +6,11 @@ import argparse
 import hashlib
 import json
 import shutil
+import stat
 import subprocess
 import tarfile
+import tempfile
+import uuid
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -27,6 +30,7 @@ def _sha256_file(path: Path) -> str:
 ALLOWLIST_FILES: tuple[str, ...] = (
     "src/ribmapx/__init__.py",
     "src/ribmapx/app/__init__.py",
+    "src/ribmapx/app/bundle.py",
     "src/ribmapx/app/cli.py",
     "src/ribmapx/app/deploy.py",
     "src/ribmapx/app/display.py",
@@ -57,6 +61,8 @@ ALLOWLIST_FILES: tuple[str, ...] = (
     "scripts/bootstrap_app.py",
     "scripts/run_app.ps1",
     "scripts/run_app.sh",
+    "scripts/runtime_env.py",
+    "runtime_versions.json",
     "requirements_runtime.txt",
     "LICENSE",
 )
@@ -96,41 +102,43 @@ EXCLUDED_RESEARCH_COMPONENTS: tuple[str, ...] = (
     "tests",
 )
 
-_FORBIDDEN_SUBPATHS: tuple[str, ...] = (
-    "src/ribmapx/drr/",
-    "src/ribmapx/evaluation/",
-    "src/ribmapx/visualization/",
-    "notebooks/",
-    "experiments/",
-    "tests/",
-    ".git/",
-)
-_FORBIDDEN_NAMES: tuple[str, ...] = (
-    "trainer.py",
-    "s1.py",
-    "xraydar.py",
-    "release.py",
-    "audit.py",
-    "fracture_data.py",
-    "kaggle_source.py",
-    "real_staging.py",
-    ".env",
-)
-_FORBIDDEN_PREFIXES: tuple[str, ...] = ("train_", "run_hpc_")
-_FORBIDDEN_SUFFIXES: tuple[str, ...] = (
-    ".dcm",
-    ".dicom",
-    ".nii",
-    ".nii.gz",
-    ".nrrd",
-    ".npz",
-    ".npy",
-    ".pt",
-    ".pth",
-    ".ckpt",
-    ".onnx",
-    ".pyc",
-)
+_STATIC = "src/ribmapx/app/static"
+_STATIC_FILES = {
+    "annotations.js",
+    "app.js",
+    "atlas.js",
+    "comparison.js",
+    "desk.css",
+    "film.js",
+    "findings.js",
+    "index.html",
+    "layers.js",
+    "library.js",
+    "manrope-latin-ext.woff2",
+    "manrope-latin.woff2",
+    "manrope-license.txt",
+    "manrope-vietnamese.woff2",
+    "mark.svg",
+    "measurement.js",
+    "motion.js",
+    "reports.js",
+    "tone.js",
+    "windowing.js",
+    "workbench.css",
+}
+_MANIFEST = "DEPLOYMENT_MANIFEST.json"
+_SAMPLE = "data/viewer/chest-pa.png"
+_MODEL_FILES = ("config.json", "experiment.json", "model.safetensors")
+_MODEL_PATHS = {
+    "segmentation": {
+        "SEG-S0": "outputs/hf_release/rib-seg-no-drr",
+        "SEG-S1": "outputs/hf_release/rib-seg-drr-ft",
+    },
+    "detection": {
+        "F0": "outputs/hf_release_frac/rib-frac-det-f0",
+        "F1-PROJECTED": "outputs/hf_release_frac/rib-frac-det-f1-projected",
+    },
+}
 
 _RUNTIME_PYPROJECT_TEMPLATE = """[build-system]
 requires = ["setuptools>=61.0"]
@@ -142,6 +150,7 @@ version = "{version}"
 description = "RibMap-X minimal runtime deployment bundle"
 requires-python = ">=3.11"
 dependencies = [
+    "packaging>=23",
     "numpy>=1.26,<2",
     "pillow>=10.0",
     "torch>=2.2",
@@ -183,52 +192,239 @@ def _git_commit_sha(repo_root: Path) -> str | None:
         return None
 
 
+def _reject_links(path: Path) -> None:
+    # Include Windows directory junctions and dangling symlinks.
+    for part in (path.absolute(), *path.absolute().parents):
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            continue
+        if (
+            stat.S_ISLNK(info.st_mode)
+            or getattr(info, "st_file_attributes", 0)
+            & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise ValueError(f"Links are not allowed in a release path: {part}")
+
+
 def _copy_file(src: Path, dst: Path) -> None:
+    _reject_links(src)
+    if not src.is_file():
+        raise FileNotFoundError(f"Missing runtime file: {src}")
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dst)
 
 
-def _copy_release_dir(src: Path, dst: Path, kind: str) -> dict[str, Any]:
-    from ribmapx.pipeline.registry import (
-        verify_detection_release_dir,
-        verify_segmentation_release_dir,
-    )
+def _model_spec(folder: Path, kind: str) -> dict[str, Any]:
+    from ribmapx.pipeline.registry import resolve_model_artifact
 
-    if kind == "segmentation":
-        model_id, run_id, _, digest = verify_segmentation_release_dir(src)
-    else:
-        model_id, run_id, _, digest = verify_detection_release_dir(src)
-    dst.mkdir(parents=True, exist_ok=True)
-    copied: list[str] = []
-    for item in sorted(src.iterdir()):
-        if item.is_file():
-            _copy_file(item, dst / item.name)
-            copied.append(item.name)
+    _reject_links(folder)
+    for item in folder.iterdir():
+        _reject_links(item)
+    artifact = resolve_model_artifact(kind, local_path=folder, verify_registry_sha=True)
+    if not artifact.registry_verified:
+        raise ValueError("Only pinned weights can be included in a release")
     return {
-        "model_id": model_id,
-        "run_id": run_id,
-        "sha256": digest,
-        "files": copied,
-        "bundle_path": str(dst.relative_to(dst.parents[2])).replace("\\", "/"),
+        "model_id": artifact.model_id,
+        "run_id": artifact.run_id,
+        "sha256": artifact.sha256,
+        "files": list(_MODEL_FILES),
+        "bundle_path": _MODEL_PATHS[kind][artifact.model_id],
     }
 
 
-def _file_records(root: Path) -> list[dict[str, Any]]:
-    records: list[dict[str, Any]] = []
-    for item in sorted(root.rglob("*")):
-        if not item.is_file():
-            continue
-        rel = item.relative_to(root).as_posix()
-        if rel == "DEPLOYMENT_MANIFEST.json":
-            continue
-        records.append(
-            {
-                "path": rel,
-                "size_bytes": item.stat().st_size,
-                "sha256": _sha256_file(item),
-            }
+def _inventory(root: Path) -> tuple[set[str], set[str]]:
+    files: set[str] = set()
+    dirs: set[str] = set()
+    pending = [root]
+    while pending:
+        for path in pending.pop().iterdir():
+            _reject_links(path)
+            rel = path.relative_to(root).as_posix()
+            if path.is_dir():
+                dirs.add(rel)
+                pending.append(path)
+            elif path.is_file():
+                files.add(rel)
+            else:
+                raise ValueError(f"Unexpected entry: {rel}")
+    return files, dirs
+
+
+def _verify(root: Path, allow_models: bool, allow_sample: bool) -> dict[str, Any]:
+    _reject_links(root)
+    actual, dirs = _inventory(root)
+    if _MANIFEST not in actual:
+        raise ValueError(f"Missing {_MANIFEST}")
+    actual.remove(_MANIFEST)
+    manifest = json.loads((root / _MANIFEST).read_text(encoding="utf-8"))
+    if manifest["name"] != "ribmapx-runtime" or manifest["version"] != __version__:
+        raise ValueError("Not a matching RibMap-X deployment")
+    models = manifest["bundled_models"]
+    sample = manifest["bundled_sample"]
+    if (
+        not isinstance(models, dict)
+        or manifest["allow_models"] is not bool(models)
+        or manifest["allow_sample"] is not (sample is not None)
+        or (models and not allow_models)
+        or (sample is not None and not allow_sample)
+    ):
+        raise ValueError("Unexpected model or sample policy")
+    required = (
+        set(ALLOWLIST_FILES)
+        | {f"{_STATIC}/{f}" for f in _STATIC_FILES}
+        | {"pyproject.toml"}
+    )
+    for kind, spec in models.items():
+        folder = _MODEL_PATHS[kind][spec["model_id"]]
+        required.update(f"{folder}/{f}" for f in _MODEL_FILES)
+    if sample is not None:
+        required.add(_SAMPLE)
+    entries = manifest["files"]
+    paths = {item["path"] for item in entries}
+    if not required <= paths or not paths <= required.union(ALLOWLIST_DOCS):
+        raise ValueError(
+            f"Unexpected or missing release files: {sorted((required - paths) | (paths - required - set(ALLOWLIST_DOCS)))}"
         )
-    return records
+    if (
+        actual != paths
+        or len(paths) != len(entries)
+        or manifest["file_count"] != len(paths)
+    ):
+        raise ValueError(
+            f"Manifest count, duplicate or file mismatch: {sorted(actual ^ paths)}"
+        )
+    expected_dirs = {
+        parent.as_posix()
+        for f in paths
+        for parent in Path(f).parents
+        if parent != Path(".")
+    }
+    if dirs != expected_dirs:
+        raise ValueError(f"Unexpected directory: {sorted(dirs ^ expected_dirs)}")
+    total = 0
+    for item in entries:
+        path = root / item["path"]
+        if _sha256_file(path) != item["sha256"]:
+            raise ValueError(f"SHA-256 mismatch: {item['path']}")
+        size = path.stat().st_size
+        if size != item["size_bytes"]:
+            raise ValueError(f"Size mismatch: {item['path']}")
+        total += size
+    if total != manifest["total_bytes"]:
+        raise ValueError("Total size mismatch")
+    if sample is not None:
+        from ribmapx.app.imaging import SAMPLE_SHA
+
+        if (
+            sample != {"path": _SAMPLE, "sha256": SAMPLE_SHA}
+            or _sha256_file(root / _SAMPLE) != SAMPLE_SHA
+        ):
+            raise ValueError("CC0 sample SHA-256 mismatch")
+    for kind, spec in models.items():
+        if spec != _model_spec(root / _MODEL_PATHS[kind][spec["model_id"]], kind):
+            raise ValueError(f"Invalid bundled model metadata: {kind}")
+    return manifest
+
+
+def verify_bundle_cleanliness(
+    bundle_dir: Path, *, allow_models: bool = False, allow_sample: bool = False
+) -> dict[str, Any]:
+    """Validate exact payload membership before reading any manifest-supplied path."""
+    try:
+        _verify(bundle_dir, allow_models, allow_sample)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        return {"clean": False, "violations": [str(exc)]}
+    return {"clean": True, "violations": []}
+
+
+def deployment_manifest(home: Path) -> dict[str, Any] | None:
+    path = home / _MANIFEST
+    if not path.exists() and not path.is_symlink():
+        project = home / "pyproject.toml"
+        if project.is_file() and "RibMap-X minimal runtime deployment bundle" in (
+            project.read_text(encoding="utf-8")
+        ):
+            raise ValueError(f"Missing {_MANIFEST} in runtime bundle")
+        return None
+    try:
+        return _verify(home, True, True)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        raise ValueError(f"Invalid deployment manifest: {exc}") from exc
+
+
+def _stage(
+    root: Path,
+    source: Path,
+    seg: Path | None,
+    det: Path | None,
+    sample: Path | None,
+    skip_docs: bool,
+) -> dict[str, Any]:
+    for rel in ALLOWLIST_FILES:
+        _copy_file(source / rel, root / rel)
+    static = source / _STATIC
+    if {f.name for f in static.iterdir()} != _STATIC_FILES:
+        raise ValueError("Unexpected or missing static file")
+    for name in _STATIC_FILES:
+        _copy_file(static / name, root / _STATIC / name)
+    for rel in ALLOWLIST_DOCS:
+        if not skip_docs or (source / rel).is_file():
+            _copy_file(source / rel, root / rel)
+    (root / "pyproject.toml").write_text(
+        _RUNTIME_PYPROJECT_TEMPLATE.format(version=__version__),
+        encoding="utf-8",
+        newline="\n",
+    )
+    models = {}
+    for kind, folder in (("segmentation", seg), ("detection", det)):
+        if folder is not None:
+            spec = _model_spec(folder, kind)
+            for name in _MODEL_FILES:
+                _copy_file(folder / name, root / spec["bundle_path"] / name)
+            models[kind] = spec
+    sample_meta = None
+    if sample is not None:
+        _copy_file(sample, root / _SAMPLE)
+        sample_meta = {"path": _SAMPLE, "sha256": _sha256_file(root / _SAMPLE)}
+    files = [
+        {
+            "path": rel,
+            "size_bytes": (root / rel).stat().st_size,
+            "sha256": _sha256_file(root / rel),
+        }
+        for rel in sorted(_inventory(root)[0])
+    ]
+    manifest = {
+        "name": "ribmapx-runtime",
+        "version": __version__,
+        "built_at_utc": datetime.now(UTC).isoformat(),
+        "source_git_commit": _git_commit_sha(source),
+        "allow_models": bool(models),
+        "allow_sample": sample is not None,
+        "bundled_models": models,
+        "bundled_sample": sample_meta,
+        "file_count": len(files),
+        "total_bytes": sum(entry["size_bytes"] for entry in files),
+        "excluded_research_components": list(EXCLUDED_RESEARCH_COMPONENTS),
+        "files": files,
+    }
+    (root / _MANIFEST).write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    return _verify(root, bool(models), sample is not None)
+
+
+def _archive(root: Path, path: Path, kind: str) -> None:
+    if kind == "zip":
+        with zipfile.ZipFile(path, "x", compression=zipfile.ZIP_DEFLATED) as zf:
+            for rel in sorted(_inventory(root)[0]):
+                zf.write(root / rel, arcname=f"{root.name}/{rel}")
+    else:
+        with tarfile.open(path, "x:gz") as tf:
+            tf.add(root, arcname=root.name)
 
 
 def build_release_bundle(
@@ -242,180 +438,76 @@ def build_release_bundle(
     archive: str | None = None,
     overwrite: bool = False,
 ) -> dict[str, Any]:
-    """Assemble a minimal, verified runtime-only deployment bundle."""
+    """Build in a sibling staging area. Never delete an arbitrary output path."""
+    if archive not in (None, "zip", "tar.gz"):
+        raise ValueError(f"Unsupported archive format: {archive}")
+    _reject_links(output_dir)
     target = output_dir.resolve()
+    sources = (repo_root, Path.cwd(), include_seg_dir, include_det_dir, include_sample)
+    if any(p is not None and p.resolve().is_relative_to(target) for p in sources):
+        raise ValueError("Release target contains input or working directory")
+    archive_path = target.with_name(f"{target.name}.{archive}") if archive else None
+    if archive_path and (archive_path.exists() or archive_path.is_symlink()):
+        raise FileExistsError(f"Archive already exists: {archive_path}")
     if target.exists():
         if not overwrite:
-            raise FileExistsError(
-                f"Output directory already exists: {target}. Pass --overwrite to replace."
-            )
-        shutil.rmtree(target)
-    target.mkdir(parents=True, exist_ok=True)
-
-    for rel in ALLOWLIST_FILES:
-        src = repo_root / rel
-        if not src.is_file():
-            raise FileNotFoundError(f"Missing required runtime file: {src}")
-        _copy_file(src, target / rel)
-
-    static_src = repo_root / "src/ribmapx/app/static"
-    for item in sorted(static_src.rglob("*")):
-        if item.is_file() and "__pycache__" not in item.parts:
-            rel = item.relative_to(repo_root).as_posix()
-            _copy_file(item, target / rel)
-
-    for rel in ALLOWLIST_DOCS:
-        src = repo_root / rel
-        if src.is_file():
-            _copy_file(src, target / rel)
-        elif not skip_docs_missing:
-            raise FileNotFoundError(
-                f"Missing runtime doc: {src} (use --skip-docs-missing to omit)"
-            )
-
-    (target / "pyproject.toml").write_text(
-        _RUNTIME_PYPROJECT_TEMPLATE.format(version=__version__),
-        encoding="utf-8",
-        newline="\n",
-    )
-
-    bundled_models: dict[str, Any] = {}
-    if include_seg_dir is not None:
-        bundled_models["segmentation"] = _copy_release_dir(
+            raise FileExistsError(f"Output already exists: {target}")
+        if deployment_manifest(target) is None:
+            raise ValueError("Refusing to replace an unrecognized directory")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        dir=target.parent, prefix=".ribmap-stage-"
+    ) as temp:
+        staged = Path(temp) / target.name
+        manifest = _stage(
+            staged,
+            repo_root,
             include_seg_dir,
-            target / "outputs/hf_release/rib-seg-drr-ft",
-            "segmentation",
-        )
-    if include_det_dir is not None:
-        bundled_models["detection"] = _copy_release_dir(
             include_det_dir,
-            target / "outputs/hf_release_frac/rib-frac-det-f1-projected",
-            "detection",
+            include_sample,
+            skip_docs_missing,
         )
+        info = None
+        if archive and archive_path:
+            packed = Path(temp) / archive_path.name
+            _archive(staged, packed, archive)
+            info = {
+                "path": str(archive_path),
+                "size_bytes": packed.stat().st_size,
+                "sha256": _sha256_file(packed),
+            }
+        # Back up beside the stage, outside its cleanup scope even if rollback fails.
+        backup = None
+        if target.exists():
+            if not overwrite or deployment_manifest(target) is None:
+                raise FileExistsError(f"Refusing to replace {target}")
+            backup = target.with_name(f".ribmap-previous-{uuid.uuid4().hex}")
+            target.rename(backup)
+        try:
+            staged.rename(target)
+            if archive_path:
+                try:
+                    # Atomic create-if-absent on the same filesystem.
+                    import os
 
-    sample_meta: dict[str, Any] | None = None
-    if include_sample is not None:
-        from ribmapx.app.imaging import SAMPLE_SHA
-
-        digest = _sha256_file(include_sample)
-        if digest != SAMPLE_SHA:
-            raise ValueError(
-                f"CC0 sample SHA-256 mismatch: got {digest}, expected {SAMPLE_SHA}"
-            )
-        dst = target / "data/viewer/chest-pa.png"
-        _copy_file(include_sample, dst)
-        sample_meta = {"path": "data/viewer/chest-pa.png", "sha256": digest}
-
-    files = _file_records(target)
-    total_bytes = sum(entry["size_bytes"] for entry in files)
-    manifest: dict[str, Any] = {
-        "name": "ribmapx-runtime",
-        "version": __version__,
-        "built_at_utc": datetime.now(UTC).isoformat(),
-        "source_git_commit": _git_commit_sha(repo_root),
-        "allow_models": bool(bundled_models),
-        "allow_sample": sample_meta is not None,
-        "bundled_models": bundled_models,
-        "bundled_sample": sample_meta,
-        "file_count": len(files),
-        "total_bytes": total_bytes,
-        "excluded_research_components": list(EXCLUDED_RESEARCH_COMPONENTS),
-        "files": files,
-    }
-    manifest_path = target / "DEPLOYMENT_MANIFEST.json"
-    manifest_path.write_text(
-        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )
-
-    verification = verify_bundle_cleanliness(
-        target,
-        allow_models=bool(bundled_models),
-        allow_sample=sample_meta is not None,
-    )
-    if not verification["clean"]:
-        raise RuntimeError(f"Bundle verification failed: {verification['violations']}")
-
-    archive_info: dict[str, Any] | None = None
-    if archive:
-        if archive == "zip":
-            arch_path = target.with_suffix(".zip")
-            with zipfile.ZipFile(
-                arch_path, "w", compression=zipfile.ZIP_DEFLATED
-            ) as zf:
-                for item in sorted(target.rglob("*")):
-                    if item.is_file():
-                        zf.write(
-                            item,
-                            arcname=f"{target.name}/{item.relative_to(target).as_posix()}",
-                        )
-        elif archive == "tar.gz":
-            arch_path = target.parent / f"{target.name}.tar.gz"
-            with tarfile.open(arch_path, "w:gz") as tf:
-                tf.add(target, arcname=target.name)
-        else:
-            raise ValueError(f"Unsupported archive format: {archive}")
-        archive_info = {
-            "path": str(arch_path),
-            "size_bytes": arch_path.stat().st_size,
-            "sha256": _sha256_file(arch_path),
-        }
-
+                    os.link(packed, archive_path)
+                except OSError:
+                    target.rename(staged)
+                    raise
+        except BaseException:
+            if backup is not None:
+                backup.rename(target)
+            raise
+        if backup is not None:
+            shutil.rmtree(backup)
     return {
         "bundle_dir": str(target),
-        "manifest_path": str(manifest_path),
-        "file_count": len(files),
-        "total_bytes": total_bytes,
-        "verification": verification,
-        "archive": archive_info,
+        "manifest_path": str(target / _MANIFEST),
+        "file_count": manifest["file_count"],
+        "total_bytes": manifest["total_bytes"],
+        "verification": {"clean": True, "violations": []},
+        "archive": info,
     }
-
-
-def verify_bundle_cleanliness(
-    bundle_dir: Path,
-    *,
-    allow_models: bool = False,
-    allow_sample: bool = False,
-) -> dict[str, Any]:
-    """Verify zero research/training/patient files and check manifest SHA-256."""
-    root = bundle_dir.resolve()
-    violations: list[str] = []
-
-    manifest_path = root / "DEPLOYMENT_MANIFEST.json"
-    if not manifest_path.is_file():
-        return {"clean": False, "violations": ["Missing DEPLOYMENT_MANIFEST.json"]}
-
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    for entry in manifest.get("files", []):
-        p = root / entry["path"]
-        if not p.is_file():
-            violations.append(f"Missing manifest file: {entry['path']}")
-        elif _sha256_file(p) != entry["sha256"]:
-            violations.append(f"SHA-256 mismatch: {entry['path']}")
-
-    for item in sorted(root.rglob("*")):
-        if not item.is_file():
-            continue
-        rel = item.relative_to(root).as_posix()
-        rel_lower = rel.lower()
-        name_lower = item.name.lower()
-        if any(sub in rel_lower for sub in _FORBIDDEN_SUBPATHS):
-            violations.append(f"Forbidden research path: {rel}")
-        if name_lower in _FORBIDDEN_NAMES:
-            violations.append(f"Forbidden file: {rel}")
-        if name_lower.startswith(_FORBIDDEN_PREFIXES):
-            violations.append(f"Forbidden training/HPC script: {rel}")
-        if rel_lower.endswith(".safetensors") and not allow_models:
-            violations.append(f"Unexpected bundled weights: {rel}")
-        if rel_lower.endswith(".png") and not (
-            allow_sample and rel == "data/viewer/chest-pa.png"
-        ):
-            violations.append(f"Unexpected image file: {rel}")
-        if rel_lower.endswith(_FORBIDDEN_SUFFIXES):
-            violations.append(f"Forbidden extension: {rel}")
-
-    return {"clean": not violations, "violations": violations}
 
 
 def main(argv: list[str] | None = None) -> int:

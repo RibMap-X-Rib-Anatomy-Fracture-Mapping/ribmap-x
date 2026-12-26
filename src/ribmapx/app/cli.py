@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import argparse
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 import torch
 import uvicorn
 
+from ribmapx.app.bundle import deployment_manifest
 from ribmapx.app.imaging import sample_bytes
-from ribmapx.app.inference import DEFAULT_RELEASE, Pipeline
+from ribmapx.app.inference import Pipeline
 from ribmapx.app.pacs import Archive
-from ribmapx.app.server import SAMPLE_PATH, create_app
+from ribmapx.app.server import create_app, default_sample_path
+from ribmapx.pipeline.registry import runtime_home
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -101,56 +104,80 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+@dataclass(frozen=True)
+class ModelChoice:
+    model: str | None
+    path: Path | None
+    registry_required: bool = True
+
+
+def startup_models(
+    *,
+    seg_model: str | None,
+    det_model: str | None,
+    seg_path: Path | None,
+    det_path: Path | None,
+    no_seg: bool,
+    no_det: bool,
+    default_release: Path | None = None,
+) -> tuple[ModelChoice, ModelChoice]:
+    """Apply the same precedence to preflight and viewer. No network access here."""
+    home = runtime_home()
+    manifest = deployment_manifest(home)
+    bundled = manifest["bundled_models"] if manifest else {}
+    legacy = bool(
+        seg_path
+        and seg_path.is_dir()
+        and det_model is None
+        and det_path is None
+        and not no_seg
+        and seg_model != "none"
+    )
+
+    def choose(
+        task: str,
+        requested: str | None,
+        path: Path | None,
+        disabled: bool,
+        default: str,
+    ) -> ModelChoice:
+        if disabled or requested == "none":
+            return ModelChoice(None, None)
+        if path is not None:
+            # Preserve the explicit local research directory contract.
+            return ModelChoice(requested, path, not path.is_dir())
+        entry = bundled.get(task)
+        if entry and requested in (None, entry["model_id"]):
+            return ModelChoice(entry["model_id"], home / entry["bundle_path"])
+        if task == "segmentation" and not manifest and requested is None:
+            folder = default_release or home / "outputs/hf_release/rib-seg-drr-ft"
+            if folder.is_dir():
+                return ModelChoice(None, folder, default_release is None)
+        return ModelChoice(requested or default, None)
+
+    return (
+        choose("segmentation", seg_model, seg_path, no_seg, "SEG-S1"),
+        choose("detection", det_model, det_path, no_det or legacy, "F1-PROJECTED"),
+    )
+
+
 def resolve_startup_pipeline(
     args: argparse.Namespace, *, default_release: Path | None = None
 ) -> Pipeline:
-    """Resolve CLI flags into a single startup-verified ``Pipeline``."""
-    fallback_release = DEFAULT_RELEASE if default_release is None else default_release
-    seg_disabled = args.no_seg or args.seg_model == "none"
-    det_disabled = args.no_det or args.det_model == "none"
-
-    seg_path: Path | None = (
-        None if seg_disabled else (args.release or args.seg_checkpoint)
+    """Resolve CLI flags into a single startup-verified Pipeline."""
+    seg, det = startup_models(
+        seg_model=args.seg_model,
+        det_model=args.det_model,
+        seg_path=args.release or args.seg_checkpoint,
+        det_path=args.detector,
+        no_seg=args.no_seg,
+        no_det=args.no_det,
+        default_release=default_release,
     )
-    det_path: Path | None = None if det_disabled else args.detector
-
-    # Preserve legacy `--release <dir>` check_viewer.py behavior ONLY for explicit
-    # release directories when no detector flag was passed.
-    if (
-        args.release is not None
-        and args.release.is_dir()
-        and args.det_model is None
-        and args.detector is None
-        and not args.no_det
-    ):
-        det_disabled = True
-
-    if seg_disabled:
-        seg_id: str | None = None
-    elif seg_path is not None or args.seg_model is not None:
-        seg_id = args.seg_model
-    elif fallback_release.is_dir():
-        seg_path = fallback_release
-        seg_id = None
-    else:
-        seg_id = "SEG-S1"
-
-    if det_disabled:
-        det_id: str | None = None
-    elif det_path is not None:
-        det_id = args.det_model
-    else:
-        det_id = args.det_model or "F1-PROJECTED"
-
+    seg_id, seg_path = seg.model, seg.path
+    det_id, det_path = det.model, det.path
     if seg_id is None and seg_path is None and det_id is None and det_path is None:
         return Pipeline.local(device=args.device, det_device=args.det_device)
-
-    # Per-branch SHA verification: NEVER disable registry SHA on HF fetches or
-    # standalone checkpoint files; only relax registry SHA for a branch that
-    # explicitly points at a locally repackaged release directory (whose own
-    # config.json + experiment.json + model.safetensors digest is still verified).
-    verify_seg_registry_sha = not (seg_path is not None and seg_path.is_dir())
-    verify_det_registry_sha = not (det_path is not None and det_path.is_dir())
 
     return Pipeline.from_registry(
         seg_model=seg_id,
@@ -162,17 +189,17 @@ def resolve_startup_pipeline(
         det_device=args.det_device,
         cache_dir=args.cache_dir,
         local_files_only=args.offline,
-        verify_seg_registry_sha=verify_seg_registry_sha,
-        verify_det_registry_sha=verify_det_registry_sha,
+        verify_seg_registry_sha=seg.registry_required,
+        verify_det_registry_sha=det.registry_required,
     )
 
 
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
-    if args.fetch_sample:
-        sample_bytes(SAMPLE_PATH, fetch=True)
     torch.set_num_threads(min(4, os.cpu_count() or 1))
     pipeline = resolve_startup_pipeline(args)
+    if args.fetch_sample and not args.offline:
+        sample_bytes(default_sample_path(), fetch=True)
     print("Segmentation:", pipeline.segmentation or "not configured", flush=True)
     print("Detector:", pipeline.detector_info or "not configured", flush=True)
     print(

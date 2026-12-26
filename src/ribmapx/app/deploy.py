@@ -17,12 +17,14 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
+from packaging.requirements import Requirement
+
 from ribmapx import __version__
 from ribmapx.app.cli import build_parser as build_viewer_parser
 from ribmapx.app.cli import main as viewer_main
+from ribmapx.app.cli import startup_models
 from ribmapx.app.imaging import SAMPLE_SHA, sample_bytes
-from ribmapx.app.inference import DEFAULT_RELEASE
-from ribmapx.app.server import SAMPLE_PATH
+from ribmapx.app.server import default_sample_path
 from ribmapx.pipeline.registry import (
     DEFAULT_LOCKED_VAL_CONFIG,
     LOCKED_VAL_CONFIG_SHA256,
@@ -31,9 +33,11 @@ from ribmapx.pipeline.registry import (
     resolve_device,
     resolve_model_artifact,
     resolve_operating_threshold,
+    runtime_home,
 )
 
 RUNTIME_PACKAGES: tuple[tuple[str, str], ...] = (
+    ("packaging", "packaging"),
     ("torch", "torch"),
     ("torchvision", "torchvision"),
     ("segmentation_models_pytorch", "segmentation-models-pytorch"),
@@ -79,7 +83,7 @@ def _probe_nvidia_smi() -> dict[str, Any] | None:
     return {"name": parts[0], "vram_mib": vram, "driver_version": parts[2]}
 
 
-def inspect_environment() -> dict[str, Any]:
+def inspect_environment(expected_backend: str | None = None) -> dict[str, Any]:
     """Inspect Python runtime, required libraries, and CPU/CUDA capabilities."""
     py_ok = sys.version_info >= (3, 11)
     versions: dict[str, str | None] = {}
@@ -111,6 +115,43 @@ def inspect_environment() -> dict[str, Any]:
             gpu_name = props.name
             gpu_vram_mib = int(props.total_memory // (1024**2))
 
+    problems = []
+    root = runtime_home()
+    requirements = root / "requirements_runtime.txt"
+    specs = (
+        requirements.read_text(encoding="utf-8").splitlines()
+        if requirements.is_file()
+        else ["numpy>=1.26,<2", "opencv-python-headless>=4.9,<4.12"]
+    )
+    for line in specs:
+        if line.strip() and not line.startswith("#"):
+            req = Requirement(line)
+            version = versions.get(req.name)
+            if version and version not in req.specifier:
+                problems.append(f"{req.name} {version} outside {req.specifier}")
+    if expected_backend:
+        pins = json.loads((root / "runtime_versions.json").read_text(encoding="utf-8"))[
+            expected_backend
+        ]
+        for pkg, pin in zip(("torch", "torchvision"), pins, strict=True):
+            installed = (versions.get(pkg) or "").split("+")[0]
+            if installed != pin:
+                problems.append(f"Expected {pkg} {pin}, found {installed}")
+        built = "cu" + cuda_version.replace(".", "") if cuda_version else "cpu"
+        if built != expected_backend or (expected_backend != "cpu" and not torch_cuda):
+            problems.append(
+                f"Expected usable {expected_backend} wheels, got {built} (CUDA available: {torch_cuda})"
+            )
+        if not problems and not missing:
+            try:
+                from torchvision.ops import nms
+
+                device = "cpu" if expected_backend == "cpu" else "cuda"
+                boxes = torch.tensor([[0.0, 0.0, 4.0, 4.0]], device=device)
+                if nms(boxes, torch.ones(1, device=device), 0.5).tolist() != [0]:
+                    raise RuntimeError("invalid NMS result")
+            except (RuntimeError, OSError, ImportError) as exc:
+                problems.append(f"TorchVision NMS failed: {exc}")
     smi = _probe_nvidia_smi()
     cuda_mismatch_warning: str | None = None
     if smi is not None and not torch_cuda:
@@ -136,7 +177,8 @@ def inspect_environment() -> dict[str, Any]:
         "nvidia_smi": smi,
         "cuda_mismatch_warning": cuda_mismatch_warning,
         "hf_token_present": bool(os.environ.get("HF_TOKEN")),
-        "ready": py_ok and not missing,
+        "compatibility_errors": problems,
+        "ready": py_ok and not missing and not problems,
     }
 
 
@@ -152,6 +194,7 @@ def _artifact_summary(artifact: ModelArtifact) -> dict[str, Any]:
         "sha256": artifact.sha256,
         "size_bytes": artifact.checkpoint_path.stat().st_size,
         "verified": True,
+        "verification": artifact.to_metadata()["verification"],
     }
 
 
@@ -169,8 +212,8 @@ def prepare_artifacts(
     cache_dir: Path | None = None,
     offline: bool = False,
     fetch_sample: bool = False,
-    sample_path: Path = SAMPLE_PATH,
-    default_release: Path = DEFAULT_RELEASE,
+    sample_path: Path | None = None,
+    default_release: Path | None = None,
     locked_val_path: Path = DEFAULT_LOCKED_VAL_CONFIG,
 ) -> dict[str, Any]:
     """Download (if needed) and fail-closed verify configs, models, and optional CC0 sample."""
@@ -180,28 +223,18 @@ def prepare_artifacts(
     )
 
     locked_val = load_locked_val_config(locked_val_path)
-    seg_disabled = no_seg or seg_model == "none"
-    det_disabled = no_det or det_model == "none"
-
-    actual_seg_path = None if seg_disabled else seg_path
-    actual_det_path = None if det_disabled else det_path
-
-    if seg_disabled:
-        seg_id: str | None = None
-    elif actual_seg_path is not None or seg_model is not None:
-        seg_id = seg_model
-    elif default_release.is_dir():
-        actual_seg_path = default_release
-        seg_id = None
-    else:
-        seg_id = "SEG-S1"
-
-    if det_disabled:
-        det_id: str | None = None
-    elif actual_det_path is not None:
-        det_id = det_model
-    else:
-        det_id = det_model or "F1-PROJECTED"
+    sample_path = sample_path or default_sample_path()
+    seg, det = startup_models(
+        seg_model=seg_model,
+        det_model=det_model,
+        seg_path=seg_path,
+        det_path=det_path,
+        no_seg=no_seg,
+        no_det=no_det,
+        default_release=default_release,
+    )
+    seg_id, actual_seg_path = seg.model, seg.path
+    det_id, actual_det_path = det.model, det.path
 
     seg_info: dict[str, Any] | None = None
     if seg_id is not None or actual_seg_path is not None:
@@ -211,9 +244,7 @@ def prepare_artifacts(
             local_path=actual_seg_path,
             cache_dir=cache_dir,
             local_files_only=offline,
-            verify_registry_sha=not (
-                actual_seg_path is not None and actual_seg_path.is_dir()
-            ),
+            verify_registry_sha=seg.registry_required,
         )
         seg_info = _artifact_summary(seg_art)
 
@@ -225,9 +256,7 @@ def prepare_artifacts(
             local_path=actual_det_path,
             cache_dir=cache_dir,
             local_files_only=offline,
-            verify_registry_sha=not (
-                actual_det_path is not None and actual_det_path.is_dir()
-            ),
+            verify_registry_sha=det.registry_required,
         )
         thr = resolve_operating_threshold(
             det_art.model_id,
@@ -240,6 +269,7 @@ def prepare_artifacts(
             "score_threshold": thr,
         }
 
+    fetch_sample = fetch_sample and not offline
     sample_ready = False
     if fetch_sample or sample_path.is_file():
         data = sample_bytes(sample_path, fetch=fetch_sample)
@@ -277,6 +307,9 @@ def _open_browser_when_ready(port: int, timeout_s: float = 120.0) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = build_viewer_parser()
+    parser.add_argument(
+        "--expected-backend", choices=("cpu", "cu128", "cu124", "cu121")
+    )
     parser.description = (
         "RibMap-X automated environment check, artifact verification, and launcher."
     )
@@ -335,7 +368,7 @@ def _forward_viewer_argv(args: argparse.Namespace) -> list[str]:
         argv.extend(["--cache-dir", str(args.cache_dir)])
     if args.offline:
         argv.append("--offline")
-    if args.fetch_sample:
+    if args.fetch_sample and not args.offline:
         argv.append("--fetch-sample")
     return argv
 
@@ -351,9 +384,13 @@ def _write_report(path: Path | None, payload: dict[str, Any]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    env = inspect_environment()
+    env = inspect_environment(args.expected_backend)
     report: dict[str, Any] = {"environment": env}
 
+    if env["compatibility_errors"]:
+        print("[ERROR] " + " / ".join(env["compatibility_errors"]), file=sys.stderr)
+        _write_report(args.report_json, report)
+        return 1
     if not env["python_ok"]:
         print(
             f"[ERROR] Python >= 3.11 is required (found {env['python_version']}).",
@@ -406,7 +443,7 @@ def main(argv: list[str] | None = None) -> int:
         report["error"] = str(exc)
         _write_report(args.report_json, report)
         return 2
-    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         print(f"[ARTIFACT ERROR] {exc}", file=sys.stderr)
         report["error"] = str(exc)
         _write_report(args.report_json, report)
@@ -420,7 +457,7 @@ def main(argv: list[str] | None = None) -> int:
         if info:
             print(
                 f"[OK] {branch.capitalize()}: {info['model_id']} ({info['source']}) "
-                f"SHA-256={info['sha256'][:12]}... verified",
+                f"SHA-256={info['sha256'][:12]}... verified ({info['verification']})",
                 flush=True,
             )
         else:
