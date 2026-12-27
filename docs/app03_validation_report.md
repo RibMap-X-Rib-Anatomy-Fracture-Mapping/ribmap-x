@@ -5,13 +5,24 @@
 - **Ngày cập nhật:** 2026-12-27 (UTC+7)
 - **Git baseline kiểm chứng:** `19eb16d` (`main` — đã bao gồm PR #20 `FRAC-04`, PR #21 `APP-02`, PR #22 `APP-01`, PR #23 `APP-04`)
 - **Giao thức tham chiếu:** `docs/RibMap-X_experiment_protocol.md` (v1.1) & `FRAC-XRAYDAR-v1`, khóa `seed = 42`
-- **Workbook tổng hợp (off-Git):** `outputs/app03_validation/ribmapx_app03_validation.xlsx` (**8 sheets**, tạo tự động bởi `scripts/build_app03_validation_workbook.py`, manifest SHA-256 tại `outputs/app03_validation/manifest.json`)
+- **Workbook & Gói đóng gói thống nhất (off-Git):** `outputs/app03_validation/` (**9 sheets** trong `ribmapx_app03_validation.xlsx`, `01_segmentation/`, `02_error_buckets/`, `03_overlays/`, `04_reports_and_metadata/`, `README.md`, `manifest.json`, `SHA256SUMS.txt` — tạo tự động bởi `scripts/build_app03_validation_workbook.py`)
 
 > **Cam kết trung thực khoa học:** Toàn bộ số liệu trong báo cáo được trích nguyên bản từ các artifact đã xác minh SHA-256 trên máy local hoặc các handoff chính thức trên `main @ 19eb16d`. Không bịa đặt số liệu hay ground truth; mọi hạng mục thiếu ground truth ghi **`N/A`**.
 
 ---
 
 ## 1. Bảng Metrics Chính thức
+
+### 1.0. Tóm tắt Huấn luyện & Validation (`seed = 42`)
+
+| Mô hình / Giai đoạn | Run ID / Job | Epoch chạy / Best (gốc 0) | Điểm Validation chính | Chi phí GPU / VRAM đỉnh | Git / Protocol | SHA-256 `best.pt` (16 ký tự đầu) |
+|---|---|---:|---|---|---|---|
+| `SEG-S0` (VinDr real-only) | `SEG-S0-42-001` | `100 / best 98` | Macro Dice `0.4878` | `5.995 GPU-h` / `N/A` | `2964c21` / v1.0 | `5194474bae21cb75` |
+| `SEG-S1` Stage A (PA DRR) | `SEG-S1-42-001` | `60 / best 59` | Macro Dice `0.7609` | `1.158 GPU-h` / `N/A` | `cf3c83e` / v1.1 | `a976b812748129a1` |
+| `SEG-S1` Stage B (VinDr FT) | `SEG-S1-42-001` | `55 of 100 / best 34` | Macro Dice `0.6899` | `3.591 GPU-h` / `N/A` | `cf3c83e` / v1.1 | `14c1bbe553091b01` |
+| `DET-F0` (X-Raydar real-only) | Job `477771` | `49 / best 28` | Mean FROC `0.08075` | `52.0 min` / `4.37 GiB` | `83d42c5` / `FRAC-XRAYDAR-v1` | `6b926e25acc28397` |
+| `DET-F1` Stage A (DRR projected) | Job `479260` | `47 / best 34` | DRR val (`69` ảnh / `435` box) | `71.4 min` / `4.87 GiB` | `98d0ed1` / `FRAC-XRAYDAR-v1` | `8035d3f084080567` |
+| `DET-F1` Stage B (X-Raydar FT) | Job `479260` | `29 / best 8` | Mean FROC `0.06211` | `30.8 min` / `4.38 GiB` | `98d0ed1` / `FRAC-XRAYDAR-v1` | `a7df69e44f5a380b` |
 
 ### 1.1. Nhánh A — Phân đoạn & Đánh số Xương sườn (`SEG-S0` vs `SEG-S1`)
 
@@ -70,11 +81,22 @@ Tách riêng **`val/val` (`11` CT chưa từng thấy trong cả S1 và F1, `77`
 
 ### 2.2. Abstention trên X-Raydar thật (`rib_id_accuracy = N/A`, thiếu nhãn chuyên gia)
 
-* **Tập Test (188 ảnh, Job `482608`):**
-  * `F0@0.50` (`46` dets): `6` assigned (`13.0%`), **`40` undetermined (`87.0%`)** (`ambiguous_overlap=21`, `no_candidate_within_reach=7`, `ambiguous_margin=6`, `low_association_score=6`).
-  * `F0@0.40163` (`83` dets): `13` assigned (`15.7%`), **`70` undetermined (`84.3%`)**.
-  * `F1-PROJECTED@0.20162` (`13` dets): `4` assigned (`30.8%`), **`9` undetermined (`69.2%`)** (`ambiguous_overlap=8`, `ambiguous_margin=1`).
+| Tập | Mô hình | Ngưỡng | Tổng det | Assigned | Undetermined | Coverage | Abstention Rate | `ambig_overlap` | `ambig_margin` | `low_assoc` | `no_cand` | `insuff_overlap` |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Val (`149`) | `F0` | `0.50` | `31` | `6` | `25` | `19.35%` | `80.65%` | `15` | `7` | `2` | `1` | `0` |
+| Val (`149`) | `F0` | `0.40163` | `53` | `12` | `41` | `22.64%` | `77.36%` | `22` | `11` | `4` | `3` | `1` |
+| Val (`149`) | `F1-PROJECTED` | `0.20162` | `20` | `7` | `13` | `35.00%` | `65.00%` | `9` | `1` | `2` | `1` | `0` |
+| Test (`188`) | `F0` | `0.50` | `46` | `6` | `40` | `13.04%` | `86.96%` | `21` | `6` | `6` | `7` | `0` |
+| Test (`188`) | `F0` | `0.40163` | `83` | `13` | `70` | `15.66%` | `84.34%` | `40` | `14` | `8` | `7` | `1` |
+| Test (`188`) | `F1-PROJECTED` | `0.20162` | `13` | `4` | `9` | `30.77%` | `69.23%` | `8` | `1` | `0` | `0` | `0` |
+
 * **Kiểm tra trực tiếp ca TP duy nhất trên tập Test (`F1-PROJECTED@0.20162`):** `image=604802` (`paired_readers`, `IoU=0.8028`, `score=0.3118`) được cơ chế abstention gán **`undetermined: ambiguous_overlap`** (`margin=0.0155 < 0.08`) giữa **`R6`** (`score=0.7167`, `overlap=52.4%`, `dist=0.83 px`) và **`R3`** (`score=0.7012`, `overlap=59.2%`, `dist=25.18 px`). Điều này chứng minh cơ chế fail-closed hoạt động đúng thiết kế khi hai xương sườn chồng lấp trong BBox, tránh ép gán sai số xương.
+
+### 2.3. Đánh giá Chất lượng Nhãn Gãy Chiếu từ CT (`FRAC-02`) & Duyệt Chuyên gia
+
+* Theo `docs/frac_task2_handoff.md`: bản release `detector_projected.json` dùng cho `F1-PROJECTED` gồm **`488` ảnh DRR / `4.415` BBox** (`train: 419` ảnh dương / `3.980` box; `val: 69` ảnh, `60` dương / `435` box) với `threshold_mm = 0` và **`label_source = projection_only`**.
+* **Kiểm định pilot duyệt tay (`4` CT train, `29` ứng viên tại `0.1 mm`):** `17/29` không rõ loại gãy (`label_code = -1`), `6/29` chồng lấp phép chiếu giữa các ổ gãy, **`0` BBox được duyệt chính thức để release**.
+* **Trạng thái chuyên gia y khoa:** Chưa có bác sĩ chẩn đoán hình ảnh độc lập ký duyệt lại toàn bộ `4.415` BBox chiếu hoặc gán `rib_id` thật cho X-Raydar (`N/A` / `PENDING_EXPERT_REVIEW`).
 
 ---
 
@@ -83,6 +105,7 @@ Tách riêng **`val/val` (`11` CT chưa từng thấy trong cả S1 và F1, `77`
 ### 3.1. Segmentation (`S0` vs `S1`) trên 49 ảnh holdout (980 xương sườn)
 
 * **`47 / 49` ảnh (`95.9%`)** cải thiện với `SEG-S1` ($\Delta$ trung vị `+0.2140`, lớn nhất `+0.3890` ở `holdout_046`); chỉ **`2 / 49` ảnh** giảm nhẹ (`holdout_041`: `-0.0350`, `holdout_036`: `-0.0237`).
+* **Thống kê bucket lỗi tách riêng (`02_error_buckets/`):** `S0` có `74` kênh **FN** bỏ trống (`R3=25`, `R10=48`, `R7=1`) và **`415/980`** xương `Dice < 0.50`; `S1` giảm về **`0` FN**, **`0` FP**, và **`179/980`** xương `Dice < 0.50` (`-236` xương).
 * **DRR pretraining triệt tiêu sập kênh ở `S0`:** `S0` sập hoàn toàn ở `R3` (`Dice=0.0000`, bỏ trống `25/49`) và `R10` (`Dice=0.0000`, bỏ trống `48/49`), gây `74` cặp `undefined HD95`. `S1` cải thiện **cả 20/20 kênh** và đạt **`0/980` bỏ trống (`undefined HD95 = 0`)**.
 * **Gradient giải phẫu:** Xương trên tốt nhất (`L1=0.8090`, `R1=0.8016`); xương dưới yếu nhất (`R10=0.4817`, `L10=0.5476`, `R9=0.5783`, `L9=0.5889`) do bóng gan/cơ hoành/bóng tim che lấp.
 * **Soi trực quan overlay (`outputs/evaluation/ablation_holdout/overlays/`):**

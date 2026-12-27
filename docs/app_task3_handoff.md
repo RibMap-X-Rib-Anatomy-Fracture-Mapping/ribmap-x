@@ -28,11 +28,10 @@ Compiled the complete, evidence-bounded **APP-03** scientific validation package
 
 | File | Location | Responsibility |
 |---|---|---|
-| `scripts/build_app03_validation_workbook.py` | Git-tracked | Builds the 8-sheet Excel workbook and SHA-256 manifest from verified local JSONs and committed handoff docs. |
-| `docs/app03_validation_report.md` | Git-tracked | Full APP-03 scientific validation report, failure analysis, domain-shift diagnosis, and recommendations. |
+| `scripts/build_app03_validation_workbook.py` | Git-tracked | Builds the self-contained `outputs/app03_validation/` package (9-sheet Excel workbook, `01_segmentation/`, `02_error_buckets/`, `03_overlays/`, `04_reports_and_metadata/`, `README.md`, `manifest.json`, `SHA256SUMS.txt`). |
+| `docs/app03_validation_report.md` | Git-tracked | Full APP-03 scientific validation report (training/val/test/ablation, FRAC-02 label QA, abstention table, failure analysis, domain-shift, APP-01/04 parity & benchmarks). |
 | `docs/app_task3_handoff.md` | Git-tracked | This handoff document. |
-| `outputs/app03_validation/ribmapx_app03_validation.xlsx` | Off-Git | Unified 8-sheet workbook (`01_Overview_Metrics` .. `08_Checksums_Provenance`). |
-| `outputs/app03_validation/manifest.json` | Off-Git | Workbook SHA-256 and verified input JSON digests. |
+| `outputs/app03_validation/` | Off-Git | Unified self-contained validation bundle ready for restricted team Drive upload (`ribmapx_app03_validation.xlsx` 9 sheets, error-bucket CSVs, 13 holdout overlays, `README.md`, `manifest.json`, `SHA256SUMS.txt`). |
 
 ---
 
