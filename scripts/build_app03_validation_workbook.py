@@ -1,21 +1,35 @@
-"""Build the unified APP-03 scientific validation Excel workbook and manifest.
+"""Build the complete, self-contained APP-03 scientific validation package.
+
+Assembles all official, evidence-bounded APP-03 artifacts into a single
+standardized off-Git directory tree (default: outputs/app03_validation/):
+  - ribmapx_app03_validation.xlsx  (9 sheets; full SHAs, model/GT/pred/overlay links)
+  - 01_segmentation/               (copied verified holdout JSONs, ablation JSON/MD/CSV)
+  - 02_error_buckets/              (dedicated CSVs: correct, incorrect, FN, FP, low-Dice,
+                                    documented det/assoc cases, abstention breakdown)
+  - 03_overlays/                   (13 verified holdout GT|S0|S1 PNGs + overlay_index.csv)
+  - 04_reports_and_metadata/       (reports and APP-04 metadata JSON summaries)
+  - README.md, manifest.json, SHA256SUMS.txt
 
 Reads verified local S0/S1 49-image holdout evaluation JSONs and the paired
 ablation report, plus official documented metrics from:
-  - docs/frac_task3_handoff.md   (X-Raydar val, Jobs 477771 & 479260)
-  - docs/pipeline_handoff.md     (FRAC-04 blind DRR & one-shot X-Raydar test, Job 482608)
-  - docs/app_task1_handoff.md    (APP-01 pinned HF hashes & parity verification)
-  - docs/app_task4_handoff.md    (APP-04 system tests, CPU/RTX 5060 benchmarks & PR #23 notes)
+  - docs/eval_ablation_handoff.md (S0/S1 training & val summaries, holdout caveats)
+  - docs/frac_task2_handoff.md    (FRAC-02 projected label QA & pilot review status)
+  - docs/frac_task3_handoff.md    (FRAC-03 training, val, HPC Jobs 477771 & 479260)
+  - docs/pipeline_handoff.md      (FRAC-04 blind DRR & one-shot X-Raydar test, Job 482608)
+  - docs/app_task1_handoff.md     (APP-01 pinned HF hashes & parity verification)
+  - docs/app_task4_handoff.md     (APP-04 system tests, CPU/RTX 5060 benchmarks & PR #23)
 
 Missing or unavailable ground truth (e.g., X-Raydar real rib IDs) is
-explicitly marked N/A. No synthetic numbers or fabricated GT are inserted.
+explicitly marked N/A. No synthetic numbers, fabricated GT, or holdout reruns.
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -41,6 +55,8 @@ THIN_BORDER = Border(
 )
 
 # Documented SHA-256 digests from committed handoff docs (main @ 19eb16d).
+S0_MODEL_ID = "SEG-S0 (SEG-S0-42-001)"
+S1_MODEL_ID = "SEG-S1 (SEG-S1-42-001)"
 S0_CKPT_SHA = "5194474bae21cb75775ad7980c8291fe11edbf6f9c6f86328063410527712eb6"
 S1_CKPT_SHA = "14c1bbe553091b0199f046e359e28425a0b84e3d9eedcb88c901bb9f396a6af8"
 S1_SAFETENSORS_SHA = "40a204175555ebb1f0cedbf47722c936c63d43b63f83c13c816c910a96ba3660"
@@ -73,6 +89,164 @@ APP04_RELEASE_CHECKS_SHA = (
     "f9011e4138ccbc21758e9415f441511b4af3e83d4b48b8cf0273f07b31f864e0"
 )
 
+# Exact documented abstention breakdowns from docs/pipeline_handoff.md (Jobs 482472 & 482608).
+ABSTENTION_ROWS: list[list[Any]] = [
+    [
+        "X-Raydar Val (149)",
+        "DET-F0",
+        "0.50 (default)",
+        31,
+        6,
+        25,
+        0.1935,
+        0.8065,
+        15,
+        7,
+        2,
+        1,
+        0,
+        "docs/pipeline_handoff.md (Job 482472)",
+    ],
+    [
+        "X-Raydar Val (149)",
+        "DET-F0",
+        "0.40163 (val_fp_0.5)",
+        53,
+        12,
+        41,
+        0.2264,
+        0.7736,
+        22,
+        11,
+        4,
+        3,
+        1,
+        "docs/pipeline_handoff.md (Job 482472)",
+    ],
+    [
+        "X-Raydar Val (149)",
+        "DET-F1-PROJECTED",
+        "0.20162 (val_fp_0.5)",
+        20,
+        7,
+        13,
+        0.3500,
+        0.6500,
+        9,
+        1,
+        2,
+        1,
+        0,
+        "docs/pipeline_handoff.md (Job 482472)",
+    ],
+    [
+        "X-Raydar TEST (188)",
+        "DET-F0",
+        "0.50 (default)",
+        46,
+        6,
+        40,
+        0.1304,
+        0.8696,
+        21,
+        6,
+        6,
+        7,
+        0,
+        "docs/pipeline_handoff.md (Job 482608)",
+    ],
+    [
+        "X-Raydar TEST (188)",
+        "DET-F0",
+        "0.40163 (locked)",
+        83,
+        13,
+        70,
+        0.1566,
+        0.8434,
+        40,
+        14,
+        8,
+        7,
+        1,
+        "docs/pipeline_handoff.md (Job 482608)",
+    ],
+    [
+        "X-Raydar TEST (188)",
+        "DET-F1-PROJECTED",
+        "0.20162 (locked)",
+        13,
+        4,
+        9,
+        0.3077,
+        0.6923,
+        8,
+        1,
+        0,
+        0,
+        0,
+        "docs/pipeline_handoff.md (Job 482608)",
+    ],
+]
+
+DOCUMENTED_DET_ASSOC_CASES: list[list[Any]] = [
+    [
+        "604802",
+        "xraydar_test_188",
+        "DET-F1-PROJECTED + SEG-S1",
+        F1_FINETUNE_CKPT_SHA,
+        "paired_readers fracture BBox (no expert rib_id GT -> N/A)",
+        "score=0.3118, IoU=0.8028 vs GT",
+        "TP_DET / UNDETERMINED_ASSOC",
+        "ambiguous_overlap (margin=0.0155 < 0.08): R6 (0.7167, ov=52.4%, d=0.83px) vs R3 (0.7012, ov=59.2%, d=25.18px)",
+        "docs/pipeline_handoff.md (Job 482608)",
+    ],
+    [
+        "1499491.png",
+        "xraydar_visual_qa",
+        "SEG-S1",
+        S1_CKPT_SHA,
+        "Erect PA CXR (visual QA only, no expert rib_id GT -> N/A)",
+        "All 20 ribs aligned tightly",
+        "QUALITATIVE_GOOD_PA",
+        "Strong erect-PA alignment",
+        "docs/pipeline_handoff.md",
+    ],
+    [
+        "1015023.png",
+        "xraydar_visual_qa",
+        "SEG-S1",
+        S1_CKPT_SHA,
+        "Portable AP CXR w/ opacity (visual QA only, GT -> N/A)",
+        "Degraded rib masks",
+        "QUALITATIVE_DOMAIN_GAP_AP",
+        "Erect-PA-trained SEG-S1 degrades on portable AP with heavy opacity",
+        "docs/pipeline_handoff.md",
+    ],
+    [
+        "chest-pa.png",
+        "public_cc0_dev_transport",
+        "SEG-S0 + DET-F0 @ 0.40163",
+        f"{S0_CKPT_SHA} / {F0_CKPT_SHA}",
+        "Public CC0 demo film (NO fracture GT -> N/A)",
+        "1 det assigned L5 (score=0.5665 CPU / 0.5669 GPU, dBBox<=0.1708px)",
+        "UNCONFIRMED_PREDICTION_PARITY_OK",
+        "Technical parity check only; NOT clinical validation",
+        "docs/app_task1_handoff.md & APP04_BENCHMARK_REPORT.md",
+    ],
+    [
+        "chest-pa.png",
+        "public_cc0_dev_transport",
+        "SEG-S1 + DET-F1-PROJECTED @ 0.50 & 0.20162",
+        f"{S1_SAFETENSORS_SHA} / {F1_SAFETENSORS_SHA}",
+        "Public CC0 demo film (NO fracture GT -> N/A)",
+        "20/20 active ribs, 0 detections",
+        "EMPTY_DET_PARITY_OK",
+        "100% HTTP vs RibMapXPipeline parity; mean CPU/GPU Dice=0.999360",
+        "docs/app_task1_handoff.md & APP04_BENCHMARK_REPORT.md",
+    ],
+]
+
 
 def sha256_file(path: Path) -> str:
     """Compute lowercase SHA-256 hex digest for a file."""
@@ -81,6 +255,14 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _write_csv(path: Path, headers: list[str], rows: list[list[Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(headers)
+        writer.writerows(rows)
 
 
 def _style_header(ws: Any, row_idx: int, num_cols: int) -> None:
@@ -170,7 +352,88 @@ def build_overview_sheet(
     _style_section(
         ws,
         row,
-        "A. Segmentation Official Holdout Evaluation (VinDr-RibCXR, 49 Holdout Images, Seed 42, Threshold 0.50)",
+        "A. Training & Internal Validation Provenance (Locked Seed 42)",
+        7,
+    )
+    row += 1
+    tr_headers = [
+        "Model / Stage",
+        "Run ID / Job",
+        "Epochs Run / Best (0-based)",
+        "Primary Val Score",
+        "GPU Time / Peak VRAM",
+        "Git SHA / Protocol",
+        "Checkpoint SHA-256 (first 16)",
+    ]
+    for idx, h in enumerate(tr_headers, start=1):
+        ws.cell(row=row, column=idx, value=h)
+    _style_header(ws, row, 7)
+
+    tr_rows = [
+        [
+            "SEG-S0 (VinDr real-only)",
+            "SEG-S0-42-001",
+            "100 / best 98",
+            "Val Macro Dice = 0.4878",
+            "5.995 GPU-h / N/A",
+            "2964c21 / v1.0",
+            S0_CKPT_SHA[:16],
+        ],
+        [
+            "SEG-S1 Stage A (PA DRR pretrain)",
+            "SEG-S1-42-001",
+            "60 / best 59",
+            "Val Macro Dice = 0.7609",
+            "1.158 GPU-h / N/A",
+            "cf3c83e / v1.1",
+            S1_PRETRAIN_CKPT_SHA[:16],
+        ],
+        [
+            "SEG-S1 Stage B (VinDr FT)",
+            "SEG-S1-42-001",
+            "55 of 100 / best 34",
+            "Val Macro Dice = 0.6899",
+            "3.591 GPU-h / N/A",
+            "cf3c83e / v1.1",
+            S1_CKPT_SHA[:16],
+        ],
+        [
+            "DET-F0 (X-Raydar real-only)",
+            "XRAYDAR-DET-F0-42-001 / Job 477771",
+            "49 / best 28",
+            "Val Mean FROC = 0.08075",
+            "52.0 min / 4.37 GiB",
+            "83d42c5 / FRAC-XRAYDAR-v1",
+            F0_CKPT_SHA[:16],
+        ],
+        [
+            "DET-F1 Stage A (DRR projected)",
+            "XRAYDAR-DET-F1-PROJECTED / Job 479260",
+            "47 / best 34",
+            "DRR val (69 imgs / 435 boxes)",
+            "71.4 min / 4.87 GiB",
+            "98d0ed1 / FRAC-XRAYDAR-v1",
+            F1_PRETRAIN_CKPT_SHA[:16],
+        ],
+        [
+            "DET-F1 Stage B (X-Raydar FT)",
+            "XRAYDAR-DET-F1-PROJECTED / Job 479260",
+            "29 / best 8",
+            "Val Mean FROC = 0.06211",
+            "30.8 min / 4.38 GiB",
+            "98d0ed1 / FRAC-XRAYDAR-v1",
+            F1_FINETUNE_CKPT_SHA[:16],
+        ],
+    ]
+    for r in tr_rows:
+        row += 1
+        _write_table_row(ws, row, r)
+
+    row += 2
+    _style_section(
+        ws,
+        row,
+        "B. Segmentation Official Holdout Evaluation (VinDr-RibCXR, 49 Holdout Images, 980/980 Valid GT Ribs, Threshold 0.50)",
         7,
     )
     row += 1
@@ -200,7 +463,7 @@ def build_overview_sheet(
             s1_m["macro_dice"],
             dm["delta_macro_dice"],
             f"95% CI [{boot_dice['ci_low']:+.4f}, {boot_dice['ci_high']:+.4f}], 0/2000 resamples <= 0 (not calibrated p)",
-            "ablation_report.json (local verified)",
+            "01_segmentation/ablation_report.json",
             "VERIFIED",
         ),
         (
@@ -209,7 +472,7 @@ def build_overview_sheet(
             s1_m["macro_iou"],
             dm["delta_macro_iou"],
             f"95% CI [{boot_iou['ci_low']:+.4f}, {boot_iou['ci_high']:+.4f}], 0/2000 resamples <= 0 (not calibrated p)",
-            "ablation_report.json (local verified)",
+            "01_segmentation/ablation_report.json",
             "VERIFIED",
         ),
         (
@@ -218,7 +481,7 @@ def build_overview_sheet(
             s1_m["macro_precision"],
             dm["delta_macro_precision"],
             "Image-level holdout (N=49)",
-            "ablation_report.json (local verified)",
+            "01_segmentation/ablation_report.json",
             "VERIFIED",
         ),
         (
@@ -227,7 +490,7 @@ def build_overview_sheet(
             s1_m["macro_recall"],
             dm["delta_macro_recall"],
             "Image-level holdout (N=49)",
-            "ablation_report.json (local verified)",
+            "01_segmentation/ablation_report.json",
             "VERIFIED",
         ),
         (
@@ -236,7 +499,7 @@ def build_overview_sheet(
             s1_m["macro_hd95"],
             dm["delta_macro_hd95"],
             "Archived 11:10+07 JSON precedes 03c1abe (13:40+07) unit metadata",
-            "ablation_report.json (local verified)",
+            "01_segmentation/ablation_report.json",
             "SCALE_UNVERIFIED",
         ),
         (
@@ -245,7 +508,7 @@ def build_overview_sheet(
             s1_m["macro_assd"],
             dm["delta_macro_assd"],
             "Archived 11:10+07 JSON precedes 03c1abe (13:40+07) unit metadata",
-            "ablation_report.json (local verified)",
+            "01_segmentation/ablation_report.json",
             "SCALE_UNVERIFIED",
         ),
         (
@@ -254,7 +517,7 @@ def build_overview_sheet(
             s1_m["rib_id_recall"],
             dm["delta_rib_id_recall"],
             "20-channel sigmoid R1-R10, L1-L10",
-            "ablation_report.json (local verified)",
+            "01_segmentation/ablation_report.json",
             "VERIFIED",
         ),
         (
@@ -263,7 +526,7 @@ def build_overview_sheet(
             s1["rib_localization_recall"],
             s1["rib_localization_recall"] - s0["rib_localization_recall"],
             "Channel-agnostic localization",
-            "s0/s1 evaluation_full.json",
+            "01_segmentation/s0_ & s1_holdout_evaluation_full.json",
             "VERIFIED",
         ),
         (
@@ -272,7 +535,7 @@ def build_overview_sheet(
             s1["wrong_side_count"],
             s1["wrong_side_count"] - s0["wrong_side_count"],
             "0 wrong sides on all 980 ribs",
-            "s0/s1 evaluation_full.json",
+            "01_segmentation/s0_ & s1_holdout_evaluation_full.json",
             "VERIFIED",
         ),
         (
@@ -281,16 +544,16 @@ def build_overview_sheet(
             s1["wrong_index_count"],
             s1["wrong_index_count"] - s0["wrong_index_count"],
             "Higher count reflects 3.5x higher localization",
-            "s0/s1 evaluation_full.json",
+            "01_segmentation/s0_ & s1_holdout_evaluation_full.json",
             "VERIFIED",
         ),
         (
-            "Undefined HD95 Count",
+            "Undefined HD95 Count (FN empty)",
             s0["total_undefined_hd95_count"],
             s1["total_undefined_hd95_count"],
             s1["total_undefined_hd95_count"] - s0["total_undefined_hd95_count"],
             "S1 eliminates empty channel collapse",
-            "s0/s1 evaluation_full.json",
+            "01_segmentation/s0_ & s1_holdout_evaluation_full.json",
             "VERIFIED",
         ),
         (
@@ -299,7 +562,7 @@ def build_overview_sheet(
             ab["gpu_cost"]["s1_total_gpu_hours"],
             ab["gpu_cost"]["s1_total_gpu_hours"] - ab["gpu_cost"]["s0_gpu_hours"],
             f"S1 = {ab['gpu_cost']['s1_stage_a_gpu_hours']:.3f} (A) + {ab['gpu_cost']['s1_stage_b_gpu_hours']:.3f} (B)",
-            "ablation_report.json / run_metadata.json",
+            "01_segmentation/ablation_report.json",
             "VERIFIED",
         ),
     ]
@@ -316,7 +579,7 @@ def build_overview_sheet(
     _style_section(
         ws,
         row,
-        "B. Fracture Detection — X-Raydar Validation (149 Images, 23 Boxes) & ONE-SHOT Test (188 Images, 23 Boxes)",
+        "C. Fracture Detection — X-Raydar Validation (149 Images, 23 Boxes) & ONE-SHOT Test (188 Images, 23 Boxes)",
         7,
     )
     row += 1
@@ -444,16 +707,17 @@ def build_overview_sheet(
         )
 
     row += 2
-    _style_section(ws, row, "C. End-to-End Scope Caveats", 7)
+    _style_section(ws, row, "D. End-to-End Scope Caveats", 7)
     caveats = [
         "1. Single seed (42) only per Protocol v1.1; multi-seed mean +/- SD is NOT computed.",
         "2. S0 (v1.0, git 2964c21) vs S1 (v1.1, git cf3c83e); F0 (git 83d42c5) vs F1 (git 98d0ed1, same_environment=false).",
         "3. VinDr-RibCXR bootstrap is image-level (49 units); patient IDs unavailable in holdout manifest.",
         "4. X-Raydar has NO patient IDs and NO expert rib_id ground truth (real Association Accuracy = N/A).",
         "5. Blind DRR val/val has only 11 unseen CTs (77 eligible target-20 GT boxes); pooled val/train contains 58 S1-seen CTs.",
-        "6. Historical S0/S1 holdout JSONs (2026-12-12T11:10:10+07:00) predate commit 03c1abe (13:40:05+07:00), so HD95/ASSD scale is unverified (no metadata field; holdout NOT rerun). Both JSONs confirm 980/980 valid GT ribs (0 missing labels).",
+        "6. Historical S0/S1 holdout JSONs (2026-12-12T11:10:10+07:00) predate commit 03c1abe (13:40:05+07:00), so HD95/ASSD scale is unverified (holdout NOT rerun). Both JSONs confirm 980/980 valid GT ribs (0 missing labels).",
         "7. Bootstrap count 0/2000 resamples <= 0 does not establish a calibrated two-sided p-value (per eval_ablation_handoff.md updated by PR #23).",
-        "8. APP-04 runtime checks & RTX 5060 benchmarks verified on synthetic fixtures and single public CC0 chest-pa.png; no hospital PACS or clinical validation.",
+        "8. FRAC-02 projected labels (488 images / 4,415 boxes, threshold_mm=0) are projection_only without independent clinical review (pilot: 0/29 reviewed boxes released).",
+        "9. APP-04 runtime checks & RTX 5060 benchmarks verified on synthetic fixtures and single public CC0 chest-pa.png; no hospital PACS or clinical validation.",
     ]
     for text in caveats:
         row += 1
@@ -468,12 +732,22 @@ def build_overview_sheet(
 
 
 def build_seg_per_image_sheet(
-    wb: Workbook, s0: dict[str, Any], s1: dict[str, Any], ab: dict[str, Any]
+    wb: Workbook,
+    s0: dict[str, Any],
+    s1: dict[str, Any],
+    ab: dict[str, Any],
+    overlay_files: dict[str, str],
 ) -> None:
     ws = wb.create_sheet("02_Seg_Per_Image")
     headers = [
         "image_id",
         "dataset_split",
+        "s0_model_id",
+        "s1_model_id",
+        "gt_ref",
+        "s0_pred_ref",
+        "s1_pred_ref",
+        "overlay_path",
         "valid_rib_count",
         "s0_macro_dice",
         "s1_macro_dice",
@@ -485,12 +759,13 @@ def build_seg_per_image_sheet(
         "s1_precision",
         "s0_recall",
         "s1_recall",
-        "s0_mean_hd95",
-        "s1_mean_hd95",
-        "s0_mean_assd",
-        "s1_mean_assd",
-        "s0_undef_hd95",
-        "s1_undef_hd95",
+        "s0_mean_hd95_unverified_unit",
+        "s1_mean_hd95_unverified_unit",
+        "s0_mean_assd_unverified_unit",
+        "s1_mean_assd_unverified_unit",
+        "s0_undef_hd95_fn",
+        "s1_undef_hd95_fn",
+        "outcome_group",
         "failure_tags",
         "s0_checkpoint_sha256",
         "s1_checkpoint_sha256",
@@ -511,16 +786,19 @@ def build_seg_per_image_sheet(
         for item in ab["failure_cases"].get(key, []):
             tag_map.setdefault(item["image_id"], []).append(tag)
 
-    num_fmt = {i: "0.0000" for i in range(4, 18)}
-    num_fmt[6] = "+0.0000;-0.0000;0.0000"
-    num_fmt[9] = "+0.0000;-0.0000;0.0000"
+    num_fmt = {i: "0.0000" for i in range(10, 24)}
+    num_fmt[12] = "+0.0000;-0.0000;0.0000"
+    num_fmt[15] = "+0.0000;-0.0000;0.0000"
 
     for row_idx, image_id in enumerate(sorted(s0_map.keys()), start=2):
         i0 = s0_map[image_id]
         i1 = s1_map[image_id]
+        delta_d = i1["macro_dice"] - i0["macro_dice"]
+        outcome_group = "IMPROVED" if delta_d > 0 else "REGRESSED"
         tags = "; ".join(tag_map.get(image_id, []))
+        ov_rel = overlay_files.get(image_id, "N/A")
         fill = None
-        if "REGRESSION" in tags:
+        if "REGRESSION" in tags or delta_d < 0:
             fill = NEG_FILL
         elif "TOP_IMPROVEMENT" in tags:
             fill = POS_FILL
@@ -530,10 +808,16 @@ def build_seg_per_image_sheet(
         values = [
             image_id,
             "vindr_holdout_49",
+            S0_MODEL_ID,
+            S1_MODEL_ID,
+            f"vindr_holdout:{image_id} (20-ch polygons)",
+            f"01_segmentation/s0_holdout_evaluation_full.json#{image_id}",
+            f"01_segmentation/s1_holdout_evaluation_full.json#{image_id}",
+            ov_rel,
             i0["valid_rib_count"],
             i0["macro_dice"],
             i1["macro_dice"],
-            i1["macro_dice"] - i0["macro_dice"],
+            delta_d,
             i0["macro_iou"],
             i1["macro_iou"],
             i1["macro_iou"] - i0["macro_iou"],
@@ -547,15 +831,16 @@ def build_seg_per_image_sheet(
             i1["mean_assd"],
             i0["undefined_hd95_count"],
             i1["undefined_hd95_count"],
+            outcome_group,
             tags,
-            S0_CKPT_SHA[:12],
-            S1_CKPT_SHA[:12],
+            S0_CKPT_SHA,
+            S1_CKPT_SHA,
         ]
         _write_table_row(ws, row_idx, values, num_fmt=num_fmt, fill=fill)
 
     ws.freeze_panes = "B2"
     ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{ws.max_row}"
-    _autofit_columns(ws, max_width=28)
+    _autofit_columns(ws, max_width=32)
 
 
 def build_seg_per_rib_sheet(
@@ -566,6 +851,11 @@ def build_seg_per_rib_sheet(
         "image_id",
         "dataset_split",
         "rib_label",
+        "s0_model_id",
+        "s1_model_id",
+        "gt_ref",
+        "s0_pred_ref",
+        "s1_pred_ref",
         "is_valid_gt",
         "s0_pred_positive",
         "s1_pred_positive",
@@ -578,11 +868,13 @@ def build_seg_per_rib_sheet(
         "s1_precision",
         "s0_recall",
         "s1_recall",
-        "s0_hd95",
-        "s1_hd95",
-        "s0_assd",
-        "s1_assd",
+        "s0_hd95_unverified_unit",
+        "s1_hd95_unverified_unit",
+        "s0_assd_unverified_unit",
+        "s1_assd_unverified_unit",
         "outcome_note",
+        "s0_checkpoint_sha256",
+        "s1_checkpoint_sha256",
     ]
     for idx, h in enumerate(headers, start=1):
         ws.cell(row=1, column=idx, value=h)
@@ -591,8 +883,8 @@ def build_seg_per_rib_sheet(
     s0_map = {img["image_id"]: img for img in s0["images"]}
     s1_map = {img["image_id"]: img for img in s1["images"]}
 
-    num_fmt = {i: "0.0000" for i in range(7, 20)}
-    num_fmt[9] = "+0.0000;-0.0000;0.0000"
+    num_fmt = {i: "0.0000" for i in range(12, 25)}
+    num_fmt[14] = "+0.0000;-0.0000;0.0000"
 
     row_idx = 2
     for image_id in sorted(s0_map.keys()):
@@ -615,6 +907,8 @@ def build_seg_per_rib_sheet(
                 note = "S1_MISS (FN)"
             elif not valid_gt and p1:
                 note = "S1_FP"
+            elif valid_gt and not p0:
+                note = "S0_MISS (FN)"
             elif valid_gt and isinstance(delta, float) and delta < -0.1:
                 note = "REGRESSION (>0.1)"
             elif valid_gt and isinstance(delta, float) and delta > 0.2:
@@ -626,6 +920,11 @@ def build_seg_per_rib_sheet(
                 image_id,
                 "vindr_holdout_49",
                 rib,
+                S0_MODEL_ID,
+                S1_MODEL_ID,
+                f"vindr_holdout:{image_id}:{rib}",
+                f"s0_holdout#{image_id}:{rib}",
+                f"s1_holdout#{image_id}:{rib}",
                 valid_gt,
                 p0,
                 p1,
@@ -643,13 +942,15 @@ def build_seg_per_rib_sheet(
                 r0.get("assd") if r0.get("assd") is not None else "N/A",
                 r1.get("assd") if r1.get("assd") is not None else "N/A",
                 note,
+                S0_CKPT_SHA,
+                S1_CKPT_SHA,
             ]
             _write_table_row(ws, row_idx, values, num_fmt=num_fmt)
             row_idx += 1
 
     ws.freeze_panes = "D2"
     ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{ws.max_row}"
-    _autofit_columns(ws, max_width=22)
+    _autofit_columns(ws, max_width=26)
 
 
 def build_rib_summary_sheet(
@@ -666,18 +967,25 @@ def build_rib_summary_sheet(
         "s0_macro_iou",
         "s1_macro_iou",
         "delta_iou",
+        "s0_miss_count_of_49",
         "s1_miss_count_of_49",
     ]
     for idx, h in enumerate(headers, start=1):
         ws.cell(row=1, column=idx, value=h)
     _style_header(ws, 1, len(headers))
 
-    miss_counts = {rib: 0 for rib in RIB_ORDER}
+    miss0 = {rib: 0 for rib in RIB_ORDER}
+    miss1 = {rib: 0 for rib in RIB_ORDER}
+    for img in s0["images"]:
+        for rib in RIB_ORDER:
+            r = img["per_rib"].get(rib, {})
+            if r.get("is_valid_gt") and not r.get("is_pred_positive"):
+                miss0[rib] += 1
     for img in s1["images"]:
         for rib in RIB_ORDER:
             r = img["per_rib"].get(rib, {})
             if r.get("is_valid_gt") and not r.get("is_pred_positive"):
-                miss_counts[rib] += 1
+                miss1[rib] += 1
 
     num_fmt = {
         4: "0.0000",
@@ -706,7 +1014,8 @@ def build_rib_summary_sheet(
                 i0,
                 i1,
                 i1 - i0,
-                miss_counts[rib],
+                miss0[rib],
+                miss1[rib],
             ],
             num_fmt=num_fmt,
             fill=fill,
@@ -740,6 +1049,22 @@ def build_fracture_sheet(wb: Workbook) -> None:
 
     rows = [
         [
+            "RibFrac DRR Projected (FRAC-02)",
+            "Dataset QA (pretrain source)",
+            "threshold_mm=0",
+            DRR_PROJECTED_SHA,
+            488,
+            "Train 419 pos / 3980 boxes; Val 69 (60 pos) / 435 boxes",
+            "N/A",
+            "N/A",
+            "N/A",
+            "N/A",
+            "N/A",
+            "N/A",
+            "PROJECTION_ONLY",
+            "Not independently reviewed; pilot had 0/29 reviewed boxes released",
+        ],
+        [
             "X-Raydar Train",
             "N/A (split)",
             "N/A",
@@ -753,7 +1078,7 @@ def build_fracture_sheet(wb: Workbook) -> None:
             "N/A",
             "N/A",
             "LOCKED_SPLIT",
-            "Seed 42 image-level split (no patient IDs)",
+            "Seed 42 image-level split (no patient IDs); 44 discordant excluded",
         ],
         [
             "X-Raydar Val",
@@ -769,7 +1094,7 @@ def build_fracture_sheet(wb: Workbook) -> None:
             "3 / 28 / 20",
             0.1879,
             "DOC_VERIFIED",
-            "Jobs 477771 & 482472; 25/31 dets undetermined",
+            "Jobs 477771 & 482472; 25/31 dets undetermined (per-image JSON on HPC)",
         ],
         [
             "X-Raydar Val",
@@ -833,7 +1158,7 @@ def build_fracture_sheet(wb: Workbook) -> None:
             "0 / 46 / 23",
             0.2447,
             "DOC_VERIFIED",
-            "Job 482608; 40/46 dets undetermined",
+            "Job 482608; 40/46 dets undetermined (per-image JSON on HPC)",
         ],
         [
             "X-Raydar TEST (one-shot)",
@@ -1063,6 +1388,14 @@ def build_association_app_sheet(wb: Workbook) -> None:
             "X-Raydar has no ground-truth rib ID per fracture BBox",
         ],
         [
+            "FRAC-02 Projected Label QA",
+            "RibFrac 3D -> 2D PA (488 imgs)",
+            "Independent clinical review",
+            "0/29 reviewed boxes released (pilot)",
+            "PENDING_EXPERT_REVIEW",
+            "threshold_mm=0 projection_only; 17/29 unknown type, 6/29 overlapping projections (docs/frac_task2_handoff.md)",
+        ],
+        [
             "Real-CXR Abstention Rate (Test)",
             "X-Raydar Test (188)",
             "F1@0.20162 undetermined",
@@ -1241,15 +1574,516 @@ def build_provenance_sheet(wb: Workbook, repo_root: Path) -> None:
     _autofit_columns(ws, max_width=68)
 
 
+def build_error_buckets_sheet(
+    wb: Workbook,
+    s0: dict[str, Any],
+    s1: dict[str, Any],
+    buckets: dict[str, int],
+) -> None:
+    ws = wb.create_sheet("09_Error_Buckets_Abstention")
+    ws.views.sheetView[0].showGridLines = True
+
+    row = 1
+    _style_section(
+        ws,
+        row,
+        "A. Error & Outcome Bucket Summary (CSV details saved in 02_error_buckets/)",
+        6,
+    )
+    row += 1
+    headers = [
+        "bucket_name",
+        "csv_file",
+        "count",
+        "model_scope",
+        "definition",
+        "status",
+    ]
+    for idx, h in enumerate(headers, start=1):
+        ws.cell(row=row, column=idx, value=h)
+    _style_header(ws, row, 6)
+
+    summary_rows = [
+        [
+            "Correct / Improved images",
+            "02_error_buckets/seg_correct_improved_images.csv",
+            buckets["improved_images"],
+            "SEG-S1 vs SEG-S0 (49 holdout)",
+            "Holdout images where S1 Macro Dice > S0 Macro Dice",
+            "VERIFIED",
+        ],
+        [
+            "Incorrect / Regressed & Worst S1",
+            "02_error_buckets/seg_incorrect_regressed_and_worst_images.csv",
+            buckets["regressed_or_worst_images"],
+            "SEG-S1 vs SEG-S0 (49 holdout)",
+            "Images with delta < 0 or in worst-5 S1 Macro Dice",
+            "VERIFIED",
+        ],
+        [
+            "False Negatives — SEG-S0 ribs",
+            "02_error_buckets/seg_s0_false_negative_ribs.csv",
+            buckets["s0_fn_ribs"],
+            "SEG-S0 (980 valid ribs)",
+            "is_valid_gt=True and is_pred_positive=False (R3=25, R10=48, R7=1)",
+            "VERIFIED",
+        ],
+        [
+            "False Negatives — SEG-S1 ribs",
+            "02_error_buckets/seg_s1_false_negative_ribs.csv",
+            buckets["s1_fn_ribs"],
+            "SEG-S1 (980 valid ribs)",
+            "is_valid_gt=True and is_pred_positive=False",
+            "VERIFIED",
+        ],
+        [
+            "False Positives — SEG ribs",
+            "02_error_buckets/seg_false_positive_ribs.csv",
+            buckets["seg_fp_ribs"],
+            "SEG-S0 & SEG-S1 (980 valid ribs)",
+            "is_valid_gt=False and is_pred_positive=True (0 absent GT ribs)",
+            "VERIFIED",
+        ],
+        [
+            "Low-Dice ribs (Dice < 0.50)",
+            "02_error_buckets/seg_s1_low_dice_ribs.csv",
+            buckets["s1_low_dice_ribs"],
+            "SEG-S1 (vs 415 for SEG-S0)",
+            "Valid GT ribs where SEG-S1 Dice < 0.50",
+            "VERIFIED",
+        ],
+        [
+            "Wrong Side / Wrong Index counts",
+            "01_Overview_Metrics",
+            f"S0: {s0['wrong_side_count']}/{s0['wrong_index_count']} | S1: {s1['wrong_side_count']}/{s1['wrong_index_count']}",
+            "SEG-S0 & SEG-S1 (980 valid ribs)",
+            "Aggregate counts from evaluation_full.json (wrong_side / wrong_index)",
+            "VERIFIED",
+        ],
+        [
+            "Documented Det / Assoc / QA cases",
+            "02_error_buckets/det_and_assoc_documented_cases.csv",
+            len(DOCUMENTED_DET_ASSOC_CASES),
+            "X-Raydar / CC0 / Visual QA",
+            "Per-case rows published in handoffs (full per-image X-Raydar JSON on HPC)",
+            "DOC_VERIFIED",
+        ],
+    ]
+    for r in summary_rows:
+        row += 1
+        _write_table_row(ws, row, r)
+
+    row += 2
+    _style_section(
+        ws,
+        row,
+        "B. Uncertainty & Abstention Breakdown (undetermined reasons — X-Raydar Val & Test)",
+        14,
+    )
+    row += 1
+    ab_headers = [
+        "split",
+        "model_id",
+        "threshold",
+        "total_dets",
+        "assigned",
+        "undetermined",
+        "coverage",
+        "abstention_rate",
+        "ambiguous_overlap",
+        "ambiguous_margin",
+        "low_assoc_score",
+        "no_candidate",
+        "insufficient_overlap",
+        "source_doc",
+    ]
+    for idx, h in enumerate(ab_headers, start=1):
+        ws.cell(row=row, column=idx, value=h)
+    _style_header(ws, row, 14)
+
+    for r in ABSTENTION_ROWS:
+        row += 1
+        _write_table_row(ws, row, r, num_fmt={7: "0.00%", 8: "0.00%"})
+
+    ws.freeze_panes = "B3"
+    _autofit_columns(ws, max_width=46)
+
+
+def _export_error_buckets(
+    out_dir: Path,
+    s0: dict[str, Any],
+    s1: dict[str, Any],
+    ab: dict[str, Any],
+    overlay_files: dict[str, str],
+) -> dict[str, int]:
+    bdir = out_dir / "02_error_buckets"
+    bdir.mkdir(parents=True, exist_ok=True)
+
+    s0_map = {im["image_id"]: im for im in s0["images"]}
+    s1_map = {im["image_id"]: im for im in s1["images"]}
+    worst_s1_ids = {
+        x["image_id"] for x in ab["failure_cases"].get("worst_s1_cases", [])
+    }
+
+    img_headers = [
+        "image_id",
+        "dataset_split",
+        "s0_model_id",
+        "s1_model_id",
+        "s0_checkpoint_sha256",
+        "s1_checkpoint_sha256",
+        "s0_macro_dice",
+        "s1_macro_dice",
+        "delta_macro_dice",
+        "s0_macro_iou",
+        "s1_macro_iou",
+        "overlay_path",
+    ]
+    improved_rows: list[list[Any]] = []
+    reg_or_worst_rows: list[list[Any]] = []
+    for image_id in sorted(s0_map):
+        i0, i1 = s0_map[image_id], s1_map[image_id]
+        delta = i1["macro_dice"] - i0["macro_dice"]
+        rec = [
+            image_id,
+            "vindr_holdout_49",
+            S0_MODEL_ID,
+            S1_MODEL_ID,
+            S0_CKPT_SHA,
+            S1_CKPT_SHA,
+            f"{i0['macro_dice']:.6f}",
+            f"{i1['macro_dice']:.6f}",
+            f"{delta:+.6f}",
+            f"{i0['macro_iou']:.6f}",
+            f"{i1['macro_iou']:.6f}",
+            overlay_files.get(image_id, "N/A"),
+        ]
+        if delta > 0:
+            improved_rows.append(rec)
+        if delta < 0 or image_id in worst_s1_ids:
+            reg_or_worst_rows.append(rec)
+
+    _write_csv(bdir / "seg_correct_improved_images.csv", img_headers, improved_rows)
+    _write_csv(
+        bdir / "seg_incorrect_regressed_and_worst_images.csv",
+        img_headers,
+        reg_or_worst_rows,
+    )
+
+    rib_headers = [
+        "image_id",
+        "dataset_split",
+        "rib_label",
+        "model_id",
+        "checkpoint_sha256",
+        "is_valid_gt",
+        "is_pred_positive",
+        "dice",
+        "iou",
+        "precision",
+        "recall",
+        "reason",
+    ]
+    s0_fn: list[list[Any]] = []
+    s1_fn: list[list[Any]] = []
+    fp_rows: list[list[Any]] = []
+    s1_low: list[list[Any]] = []
+    for image_id in sorted(s0_map):
+        for rib in RIB_ORDER:
+            r0 = s0_map[image_id]["per_rib"][rib]
+            r1 = s1_map[image_id]["per_rib"][rib]
+            if r0["is_valid_gt"] and not r0["is_pred_positive"]:
+                s0_fn.append(
+                    [
+                        image_id,
+                        "vindr_holdout_49",
+                        rib,
+                        S0_MODEL_ID,
+                        S0_CKPT_SHA,
+                        True,
+                        False,
+                        f"{r0['dice']:.6f}",
+                        f"{r0['iou']:.6f}",
+                        f"{r0['precision']:.6f}",
+                        f"{r0['recall']:.6f}",
+                        "EMPTY_CHANNEL_FN",
+                    ]
+                )
+            if r1["is_valid_gt"] and not r1["is_pred_positive"]:
+                s1_fn.append(
+                    [
+                        image_id,
+                        "vindr_holdout_49",
+                        rib,
+                        S1_MODEL_ID,
+                        S1_CKPT_SHA,
+                        True,
+                        False,
+                        f"{r1['dice']:.6f}",
+                        f"{r1['iou']:.6f}",
+                        f"{r1['precision']:.6f}",
+                        f"{r1['recall']:.6f}",
+                        "EMPTY_CHANNEL_FN",
+                    ]
+                )
+            if not r0["is_valid_gt"] and r0["is_pred_positive"]:
+                fp_rows.append(
+                    [
+                        image_id,
+                        "vindr_holdout_49",
+                        rib,
+                        S0_MODEL_ID,
+                        S0_CKPT_SHA,
+                        False,
+                        True,
+                        "N/A",
+                        "N/A",
+                        "N/A",
+                        "N/A",
+                        "FALSE_POSITIVE_RIB",
+                    ]
+                )
+            if not r1["is_valid_gt"] and r1["is_pred_positive"]:
+                fp_rows.append(
+                    [
+                        image_id,
+                        "vindr_holdout_49",
+                        rib,
+                        S1_MODEL_ID,
+                        S1_CKPT_SHA,
+                        False,
+                        True,
+                        "N/A",
+                        "N/A",
+                        "N/A",
+                        "N/A",
+                        "FALSE_POSITIVE_RIB",
+                    ]
+                )
+            if r1["is_valid_gt"] and r1["dice"] < 0.5:
+                s1_low.append(
+                    [
+                        image_id,
+                        "vindr_holdout_49",
+                        rib,
+                        S1_MODEL_ID,
+                        S1_CKPT_SHA,
+                        True,
+                        r1["is_pred_positive"],
+                        f"{r1['dice']:.6f}",
+                        f"{r1['iou']:.6f}",
+                        f"{r1['precision']:.6f}",
+                        f"{r1['recall']:.6f}",
+                        "LOW_DICE_LT_0_50",
+                    ]
+                )
+
+    _write_csv(bdir / "seg_s0_false_negative_ribs.csv", rib_headers, s0_fn)
+    _write_csv(bdir / "seg_s1_false_negative_ribs.csv", rib_headers, s1_fn)
+    _write_csv(bdir / "seg_false_positive_ribs.csv", rib_headers, fp_rows)
+    _write_csv(bdir / "seg_s1_low_dice_ribs.csv", rib_headers, s1_low)
+
+    _write_csv(
+        bdir / "det_and_assoc_documented_cases.csv",
+        [
+            "case_or_image_id",
+            "dataset_split",
+            "model_id",
+            "checkpoint_sha256",
+            "gt_summary",
+            "prediction_summary",
+            "outcome_bucket",
+            "details",
+            "source_doc",
+        ],
+        DOCUMENTED_DET_ASSOC_CASES,
+    )
+    _write_csv(
+        bdir / "abstention_breakdown.csv",
+        [
+            "split",
+            "model_id",
+            "threshold",
+            "total_dets",
+            "assigned",
+            "undetermined",
+            "coverage",
+            "abstention_rate",
+            "ambiguous_overlap",
+            "ambiguous_margin",
+            "low_assoc_score",
+            "no_candidate",
+            "insufficient_overlap",
+            "source_doc",
+        ],
+        ABSTENTION_ROWS,
+    )
+
+    return {
+        "improved_images": len(improved_rows),
+        "regressed_or_worst_images": len(reg_or_worst_rows),
+        "s0_fn_ribs": len(s0_fn),
+        "s1_fn_ribs": len(s1_fn),
+        "seg_fp_ribs": len(fp_rows),
+        "s1_low_dice_ribs": len(s1_low),
+    }
+
+
+def _stage_package_files(
+    repo_root: Path,
+    out_dir: Path,
+    s0: dict[str, Any],
+    s1: dict[str, Any],
+    ab: dict[str, Any],
+) -> dict[str, str]:
+    # 01_segmentation/
+    seg_dir = out_dir / "01_segmentation"
+    seg_dir.mkdir(parents=True, exist_ok=True)
+    seg_copies = [
+        (
+            "outputs/evaluation/s0_holdout/evaluation_full.json",
+            "s0_holdout_evaluation_full.json",
+        ),
+        (
+            "outputs/evaluation/s1_holdout/evaluation_full.json",
+            "s1_holdout_evaluation_full.json",
+        ),
+        (
+            "outputs/evaluation/ablation_holdout/ablation_report.json",
+            "ablation_report.json",
+        ),
+        (
+            "outputs/evaluation/ablation_holdout/ablation_summary.md",
+            "ablation_summary.md",
+        ),
+        (
+            "outputs/evaluation/ablation_holdout/paired_per_image.csv",
+            "paired_per_image.csv",
+        ),
+    ]
+    for src_rel, dst_name in seg_copies:
+        src = repo_root / src_rel
+        if src.is_file():
+            shutil.copy2(src, seg_dir / dst_name)
+
+    # 03_overlays/
+    ov_src_dir = repo_root / "outputs/evaluation/ablation_holdout/overlays"
+    ov_dst_dir = out_dir / "03_overlays"
+    ov_dst_dir.mkdir(parents=True, exist_ok=True)
+    s0_map = {im["image_id"]: im for im in s0["images"]}
+    s1_map = {im["image_id"]: im for im in s1["images"]}
+    tag_map: dict[str, list[str]] = {}
+    for tag, key in [
+        ("WORST_S1", "worst_s1_cases"),
+        ("REGRESSION", "largest_regressions"),
+        ("TOP_IMPROVEMENT", "largest_improvements"),
+    ]:
+        for item in ab["failure_cases"].get(key, []):
+            tag_map.setdefault(item["image_id"], []).append(tag)
+
+    overlay_files: dict[str, str] = {}
+    index_rows: list[list[Any]] = []
+    if ov_src_dir.is_dir():
+        for src_png in sorted(ov_src_dir.glob("*.png")):
+            dst_png = ov_dst_dir / src_png.name
+            shutil.copy2(src_png, dst_png)
+            # Filenames follow holdout_XXX_gt_s0_s1.png
+            parts = src_png.stem.split("_")
+            image_id = "_".join(parts[:2]) if len(parts) >= 2 else src_png.stem
+            rel_path = f"03_overlays/{src_png.name}"
+            overlay_files[image_id] = rel_path
+            i0 = s0_map.get(image_id)
+            i1 = s1_map.get(image_id)
+            index_rows.append(
+                [
+                    image_id,
+                    "vindr_holdout_49",
+                    rel_path,
+                    "3-panel: GT | SEG-S0 | SEG-S1 on original CXR",
+                    f"{i0['macro_dice']:.6f}" if i0 else "N/A",
+                    f"{i1['macro_dice']:.6f}" if i1 else "N/A",
+                    f"{(i1['macro_dice'] - i0['macro_dice']):+.6f}"
+                    if (i0 and i1)
+                    else "N/A",
+                    "; ".join(tag_map.get(image_id, [])),
+                    dst_png.stat().st_size,
+                    sha256_file(dst_png),
+                ]
+            )
+    _write_csv(
+        ov_dst_dir / "overlay_index.csv",
+        [
+            "image_id",
+            "dataset_split",
+            "overlay_path",
+            "panel_layout",
+            "s0_macro_dice",
+            "s1_macro_dice",
+            "delta_macro_dice",
+            "failure_tags",
+            "bytes",
+            "sha256",
+        ],
+        index_rows,
+    )
+
+    # 04_reports_and_metadata/
+    rep_dir = out_dir / "04_reports_and_metadata"
+    rep_dir.mkdir(parents=True, exist_ok=True)
+    for src_rel in [
+        "docs/app03_validation_report.md",
+        "docs/app_task3_handoff.md",
+        "docs/app04_benchmark_summary.json",
+        "docs/app04_release_checks.json",
+    ]:
+        src = repo_root / src_rel
+        if src.is_file():
+            shutil.copy2(src, rep_dir / src.name)
+
+    return overlay_files
+
+
+def _write_readme_and_checksums(out_dir: Path) -> tuple[int, list[str]]:
+    readme = out_dir / "README.md"
+    readme_text = (
+        "# RibMap-X — APP-03 Scientific & End-to-End Validation Package\n\n"
+        "- **Git baseline:** `19eb16d` (`main`, includes PR #20 `FRAC-04`, PR #21 `APP-02`, PR #22 `APP-01`, PR #23 `APP-04`)\n"
+        "- **Generator:** `python scripts/build_app03_validation_workbook.py --output-dir outputs/app03_validation`\n"
+        "- **Policy:** Off-Git restricted package. Do NOT publish medical overlays or patient-level artifacts publicly.\n\n"
+        "## Directory Structure\n\n"
+        "- `ribmapx_app03_validation.xlsx`: 9-sheet unified workbook (Training/Val/Test/Ablation, per-image, per-rib, fracture, blind DRR, app/benchmark, checksums, error buckets & abstention).\n"
+        "- `01_segmentation/`: Official VinDr-RibCXR 49-holdout evaluation JSONs, ablation JSON/MD, and paired CSV.\n"
+        "- `02_error_buckets/`: Separated CSV buckets (improved, regressed/worst, S0 FN, S1 FN, FP, S1 low-Dice `<0.50`, documented det/assoc cases, abstention breakdown).\n"
+        "- `03_overlays/`: 13 side-by-side `GT | SEG-S0 | SEG-S1` holdout overlays + `overlay_index.csv` (with SHA-256).\n"
+        "- `04_reports_and_metadata/`: Report, handoff doc, and APP-04 JSON metadata summaries.\n"
+        "- `manifest.json` & `SHA256SUMS.txt`: Machine-readable integrity manifest for every file in this directory.\n\n"
+        "## Integrity Notes\n\n"
+        "- Real X-Raydar fracture-to-rib ground truth is unavailable -> explicitly marked `N/A`.\n"
+        "- Historical S0/S1 holdout JSONs (`2026-12-12T11:10:10+07:00`) predate commit `03c1abe` (`13:40:05+07:00`); `HD95`/`ASSD` scale is marked `unverified` (holdout NOT rerun).\n"
+        "- Per-image X-Raydar detection JSONs reside on HPC (cohort summaries & documented TP `604802` included from official handoffs).\n"
+    )
+    readme.write_text(readme_text, encoding="utf-8")
+
+    files = sorted(
+        p
+        for p in out_dir.rglob("*")
+        if p.is_file() and p.name not in ("SHA256SUMS.txt", "manifest.json")
+    )
+    lines = [f"{sha256_file(p)}  {p.relative_to(out_dir).as_posix()}" for p in files]
+    sums_path = out_dir / "SHA256SUMS.txt"
+    sums_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return len(files), [p.relative_to(out_dir).as_posix() for p in files]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Generate APP-03 scientific validation Excel workbook."
+        description="Build the self-contained APP-03 scientific validation package."
     )
     parser.add_argument(
         "--output-dir",
         type=Path,
         default=Path("outputs/app03_validation"),
-        help="Output directory for the workbook and manifest.",
+        help="Output directory for the workbook, buckets, overlays, and manifests.",
     )
     args = parser.parse_args()
 
@@ -1262,20 +2096,27 @@ def main() -> None:
     s1 = json.loads(s1_path.read_text(encoding="utf-8"))
     ab = json.loads(ab_path.read_text(encoding="utf-8"))
 
+    out_dir = args.output_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    overlay_files = _stage_package_files(repo_root, out_dir, s0, s1, ab)
+    buckets = _export_error_buckets(out_dir, s0, s1, ab, overlay_files)
+
     wb = Workbook()
     build_overview_sheet(wb, s0, s1, ab)
-    build_seg_per_image_sheet(wb, s0, s1, ab)
+    build_seg_per_image_sheet(wb, s0, s1, ab, overlay_files)
     build_seg_per_rib_sheet(wb, s0, s1)
     build_rib_summary_sheet(wb, s0, s1)
     build_fracture_sheet(wb)
     build_drr_association_sheet(wb)
     build_association_app_sheet(wb)
     build_provenance_sheet(wb, repo_root)
+    build_error_buckets_sheet(wb, s0, s1, buckets)
 
-    out_dir = args.output_dir
-    out_dir.mkdir(parents=True, exist_ok=True)
     xlsx_path = out_dir / "ribmapx_app03_validation.xlsx"
     wb.save(xlsx_path)
+
+    file_count, rel_files = _write_readme_and_checksums(out_dir)
 
     manifest = {
         "task": "APP-03",
@@ -1285,18 +2126,32 @@ def main() -> None:
         "workbook_sha256": sha256_file(xlsx_path),
         "workbook_bytes": xlsx_path.stat().st_size,
         "sheets": wb.sheetnames,
+        "error_bucket_counts": buckets,
+        "overlay_count": len(overlay_files),
+        "package_file_count": file_count,
+        "sha256sums_file": "SHA256SUMS.txt",
+        "files": rel_files,
         "inputs": {
             "s0_holdout_sha256": sha256_file(s0_path),
             "s1_holdout_sha256": sha256_file(s1_path),
             "ablation_report_sha256": sha256_file(ab_path),
         },
-        "note": "Real X-Raydar rib_id GT is unavailable (marked N/A). Historical S0/S1 holdout JSONs (2026-12-12T11:10:10+07:00) predate commit 03c1abe (13:40:05+07:00), so HD95/ASSD scale is unverified; 980/980 valid GT ribs confirmed. Synced with main @ 19eb16d (PR #23 APP-04).",
+        "note": (
+            "Real X-Raydar rib_id GT is unavailable (marked N/A). Historical S0/S1 holdout "
+            "JSONs (2026-12-12T11:10:10+07:00) predate commit 03c1abe (13:40:05+07:00), so "
+            "HD95/ASSD scale is unverified; 980/980 valid GT ribs confirmed. Synced with "
+            "main @ 19eb16d (PR #23 APP-04)."
+        ),
     }
     manifest_path = out_dir / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     print(f"Generated: {xlsx_path} ({xlsx_path.stat().st_size:,} bytes)")
-    print(f"Manifest:  {manifest_path}")
+    print(
+        f"Packaged:  {file_count} files + manifest.json + SHA256SUMS.txt in {out_dir}"
+    )
+    print(f"Overlays:  {len(overlay_files)} PNGs")
+    print(f"Buckets:   {buckets}")
     print(f"Sheets:    {wb.sheetnames}")
 
 
