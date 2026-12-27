@@ -12,7 +12,6 @@ from PIL import Image
 
 from ribmapx.association.matcher import MatcherConfig
 from ribmapx.pipeline.inference import (
-    REPO_ROOT,
     RibMapXPipeline,
     load_frac04_config,
     load_segmentation_model,
@@ -23,6 +22,8 @@ from ribmapx.pipeline.registry import (
     REAL_SPLIT_SHA256,
     compute_sha256,
     load_yaml_or_json,
+    resolve_repo_path,
+    runtime_home,
     verify_segmentation_release_dir,
 )
 from ribmapx.preprocessing.vindr import LABELS, geometry, load_config
@@ -30,14 +31,9 @@ from ribmapx.uncertainty.abstention import AbstentionConfig
 
 from .imaging import Film, png, presentation
 
-ROOT = REPO_ROOT
+ROOT = runtime_home()
 DEFAULT_RELEASE = ROOT / "outputs/hf_release/rib-seg-drr-ft"
 SPLIT_SHA = REAL_SPLIT_SHA256
-
-_ILLUSTRATION_BOXES: tuple[dict[str, Any], ...] = (
-    {"xyxy": [389, 628, 660, 838], "rib": "R6", "source": "illustration"},
-    {"xyxy": [1680, 985, 1955, 1195], "rib": "L8", "source": "illustration"},
-)
 
 
 def sha256(path: Path) -> str:
@@ -227,9 +223,9 @@ class Pipeline:
         """Create a viewer-only or local-checkpoint pipeline without network fetches."""
         if release is None and detector is None:
             frac04 = load_frac04_config()
-            seg_cfg = load_config(ROOT / "configs/segmentation/s0.yaml")
+            seg_cfg = load_config(resolve_repo_path("configs/segmentation/s0.yaml"))
             det_cfg = load_yaml_or_json(
-                ROOT / frac04["models"]["detection"]["F0"]["config_path"]
+                resolve_repo_path(frac04["models"]["detection"]["F0"]["config_path"])
             )
             engine = RibMapXPipeline(
                 seg_model=None,
@@ -265,16 +261,19 @@ class Pipeline:
 
     def analyze(self, film: Film, *, sample: bool = False) -> dict[str, Any]:
         """Run unified inference and encode the APP-02 viewer API response envelope."""
+        if sample:
+            raise ValueError("Demo/sample mode is disabled in release builds")
         h, w = int(film.pixels.shape[0]), int(film.pixels.shape[1])
         out = self.engine.run_inference(
             film.pixels,
             run_segmentation=True,
-            run_detection=not sample,
+            run_detection=True,
             return_unpadded_probs=True,
+            return_association_probs=True,
             isolate_branch_errors=True,
         )
         seg_status = out["segmentation_status"]
-        det_status = "illustration" if sample else out["detection_status"]
+        det_status = out["detection_status"]
 
         mask_threshold = float(self.engine.matcher_config.mask_threshold)
         masks_b64: list[str] = []
@@ -315,33 +314,42 @@ class Pipeline:
         else:
             seg_model_name = None
 
-        if sample:
-            boxes: list[dict[str, Any]] = [dict(b) for b in _ILLUSTRATION_BOXES]
-            associations: list[dict[str, Any]] = []
-            detection_model_name: str | None = None
-            detector_device_name: str | None = None
-            detector_meta: dict[str, Any] | None = None
-            detector_sha256: str | None = None
-        else:
-            boxes = []
-            associations = out["associations"] if det_status == "ok" else []
-            detection_model_name = (
-                self._resolved_det_name() if det_status == "ok" else None
-            )
-            detector_device_name = (
-                str(self.engine.det_device) if det_status == "ok" else None
-            )
-            detector_meta = self.detector_info if det_status == "ok" else None
-            detector_sha256 = self.detector_sha if det_status == "ok" else None
+        boxes: list[dict[str, Any]] = []
+        associations: list[dict[str, Any]] = (
+            out["associations"] if det_status == "ok" else []
+        )
+        detection_model_name = self._resolved_det_name() if det_status == "ok" else None
+        detector_device_name = (
+            str(self.engine.det_device) if det_status == "ok" else None
+        )
+        detector_meta = self.detector_info if det_status == "ok" else None
+        detector_sha256 = self.detector_sha if det_status == "ok" else None
 
+        # Preserve the evaluator's nearest-neighbour masks. Candidate evidence
+        # uses the exact native probabilities already consumed by the matcher.
+        native = out.pop("rib_probs", None)
+        evidence: dict[str, str] = {}
+        if native is not None:
+            for row in associations:
+                for candidate in row["rib_candidates"]:
+                    rib = candidate["rib_id"]
+                    if rib not in evidence:
+                        bits = native[LABELS.index(rib)] >= mask_threshold
+                        evidence[rib] = png(bits.astype(np.uint8) * 255)
+            del native
         return {
-            "sample": sample,
+            "sample": False,
+            "association_masks_native": evidence,
             **presentation(film),
             "original_shape_hw": [h, w],
-            "view": "PA" if sample else film.view,
+            "view": film.view,
             "geometry": geom_payload,
-            "det_geometry": None if sample else out["det_geometry"],
+            "det_geometry": out["det_geometry"],
             "restore": lookup,
+            "association_mask_encoding": "native bilinear probabilities, then threshold",
+            "seg_error_code": out.get("seg_error_code"),
+            "det_error_code": out.get("det_error_code"),
+            "score_mode": self.engine.score_mode if det_status == "ok" else None,
             "mask_encoding": "unpadded PNG 0/255, resize nearest to original",
             "segmentation": seg_status,
             "detection": det_status,
@@ -351,7 +359,7 @@ class Pipeline:
             "detector": detector_meta,
             "detector_device": detector_device_name,
             "detector_sha256": detector_sha256,
-            "score_threshold": None if sample else out["score_threshold"],
+            "score_threshold": out["score_threshold"],
             "device": str(self.engine.device),
             "inference_ms": out["inference_ms"],
             "labels": LABELS,

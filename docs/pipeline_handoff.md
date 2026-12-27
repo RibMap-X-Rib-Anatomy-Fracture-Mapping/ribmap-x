@@ -136,9 +136,9 @@ MODE=final sbatch scripts/run_hpc_frac04.sh
 | `SEG-S1-PRETRAIN` *(pre-VinDr FT)* | OFF | `all (69)` | `100.0%` | `83.33%` (`325/390`) | `100.0%` | `0 / 65` | `0/45` (`0.00%`) |
 | `SEG-S1-PRETRAIN` *(pre-VinDr FT)* | **ON** | `all (69)` | `70.26%` | `91.24%` (`250/274`) | `100.0%` | `0 / 24` | `26/45` (`57.78%`) |
 | `SEG-S1-PRETRAIN` *(pre-VinDr FT)* | **ON** | **`val/val (11)`** | `67.53%` | **`80.77%`** (`42/52`) | `100.0%` | `0 / 10` | `4/9` (`44.44%`) |
-| `SEG-S1` *(post-100ep VinDr FT)* | OFF | `all (69)` | `96.67%` | `24.67%` (`93/377`) | `95.23%` | `18 / 266` | `4/45` (`8.89%`) |
-| `SEG-S1` *(post-100ep VinDr FT)* | **ON** | `all (69)` | `25.38%` | `37.37%` (`37/99`) | `98.99%` | `1 / 61` | `43/45` (`95.56%`) |
-| `SEG-S1` *(post-100ep VinDr FT)* | **ON** | **`val/val (11)`** | `18.18%` | `35.71%` (`5/14`) | `100.0%` | `0 / 9` | `9/9` (`100.0%`) |
+| `SEG-S1` *(after 55 VinDr epochs, best epoch 34)* | OFF | `all (69)` | `96.67%` | `24.67%` (`93/377`) | `95.23%` | `18 / 266` | `4/45` (`8.89%`) |
+| `SEG-S1` *(after 55 VinDr epochs, best epoch 34)* | **ON** | `all (69)` | `25.38%` | `37.37%` (`37/99`) | `98.99%` | `1 / 61` | `43/45` (`95.56%`) |
+| `SEG-S1` *(after 55 VinDr epochs, best epoch 34)* | **ON** | **`val/val (11)`** | `18.18%` | `35.71%` (`5/14`) | `100.0%` | `0 / 9` | `9/9` (`100.0%`) |
 
   * **Domain-Shift Diagnosis (use unseen `val/val` as primary evidence):** On the `11` unseen `val/val` CTs (`77` eligible GT boxes), switching from Stage-B `SEG-S1` to Stage-A `SEG-S1-PRETRAIN` lifts selective rib-ID accuracy from `35.71%` (`38.46%` in pre-fix Job `482472`) to **`80.77%`** (**`+45.05 pp`** blind / **`+42.31 pp`** vs Job `482472`, exact `42/52 - 5/14 = +45.0549 pp`), with `0` wrong sides. *(On `val/train` `58` CTs seen during S1 pretraining, `SEG-S1-PRETRAIN` scores `93.69%` vs `80.77%` on `val/val`, a `+12.92 pp` in-sample gap — never cite the pooled `91.24%` without stating that `80.3%` of boxes belong to `val/train`.)*
   * **DRR `Pred BBox + Pred Mask`:** `F0@0.50` (`SEG-S1`): `TP=2, FP=9, FN=433` (`AP50=0.0070`); `F0@0.50` (`SEG-S1-PRETRAIN`): `TP=2, FP=9, FN=433` (`cond_tp` ON: `1/1 = 100%`, `cov=50%`); `F1-PROJECTED@0.20162` (`SEG-S1-PRETRAIN`): `TP=1, FP=6, FN=434` (`cond_tp` ON: `0/1 ambiguous_overlap`).

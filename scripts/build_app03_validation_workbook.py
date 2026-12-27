@@ -2,9 +2,10 @@
 
 Reads verified local S0/S1 49-image holdout evaluation JSONs and the paired
 ablation report, plus official documented metrics from:
-  - docs/frac_task3_handoff.md (X-Raydar val, Jobs 477771 & 479260)
-  - docs/pipeline_handoff.md   (FRAC-04 blind DRR & one-shot X-Raydar test, Job 482608)
-  - docs/app_task1_handoff.md   (APP-01 pinned HF hashes & parity verification)
+  - docs/frac_task3_handoff.md   (X-Raydar val, Jobs 477771 & 479260)
+  - docs/pipeline_handoff.md     (FRAC-04 blind DRR & one-shot X-Raydar test, Job 482608)
+  - docs/app_task1_handoff.md    (APP-01 pinned HF hashes & parity verification)
+  - docs/app_task4_handoff.md    (APP-04 system tests, CPU/RTX 5060 benchmarks & PR #23 notes)
 
 Missing or unavailable ground truth (e.g., X-Raydar real rib IDs) is
 explicitly marked N/A. No synthetic numbers or fabricated GT are inserted.
@@ -39,7 +40,7 @@ THIN_BORDER = Border(
     bottom=Side(style="thin", color="D1D5DB"),
 )
 
-# Documented SHA-256 digests from committed handoff docs (main @ a4109e6).
+# Documented SHA-256 digests from committed handoff docs (main @ 19eb16d).
 S0_CKPT_SHA = "5194474bae21cb75775ad7980c8291fe11edbf6f9c6f86328063410527712eb6"
 S1_CKPT_SHA = "14c1bbe553091b0199f046e359e28425a0b84e3d9eedcb88c901bb9f396a6af8"
 S1_SAFETENSORS_SHA = "40a204175555ebb1f0cedbf47722c936c63d43b63f83c13c816c910a96ba3660"
@@ -67,6 +68,10 @@ XRAYDAR_TEST_JSON_SHA = (
     "1d2a9512ee70e89810f3e1a61cd6d6ea409eab1ea340816dd1aa16ad087e119a"
 )
 CC0_SAMPLE_SHA = "a43431b089a6dfab031c10eceef6c821e4f326913bf9015f73f4a1f0446d2be1"
+APP04_BENCHMARK_SHA = "04308e707b295c38a440c7b970838599d6e2743d278a3c5d63b966ad1b75126f"
+APP04_RELEASE_CHECKS_SHA = (
+    "f9011e4138ccbc21758e9415f441511b4af3e83d4b48b8cf0273f07b31f864e0"
+)
 
 
 def sha256_file(path: Path) -> str:
@@ -154,7 +159,7 @@ def build_overview_sheet(
         row=2,
         column=1,
         value=(
-            "Synced with main @ a4109e6 (includes FRAC-04 Job 482608 & APP-01 live parity). "
+            "Synced with main @ 19eb16d (includes FRAC-04 Job 482608, APP-01 & APP-04 PR #23). "
             "No fabricated metrics or GT; missing GT is marked N/A."
         ),
     )
@@ -194,7 +199,7 @@ def build_overview_sheet(
             s0_m["macro_dice"],
             s1_m["macro_dice"],
             dm["delta_macro_dice"],
-            f"95% CI [{boot_dice['ci_low']:+.4f}, {boot_dice['ci_high']:+.4f}], p<0.0005 (2000 resamples)",
+            f"95% CI [{boot_dice['ci_low']:+.4f}, {boot_dice['ci_high']:+.4f}], 0/2000 resamples <= 0 (not calibrated p)",
             "ablation_report.json (local verified)",
             "VERIFIED",
         ),
@@ -203,7 +208,7 @@ def build_overview_sheet(
             s0_m["macro_iou"],
             s1_m["macro_iou"],
             dm["delta_macro_iou"],
-            f"95% CI [{boot_iou['ci_low']:+.4f}, {boot_iou['ci_high']:+.4f}], p<0.0005 (2000 resamples)",
+            f"95% CI [{boot_iou['ci_low']:+.4f}, {boot_iou['ci_high']:+.4f}], 0/2000 resamples <= 0 (not calibrated p)",
             "ablation_report.json (local verified)",
             "VERIFIED",
         ),
@@ -226,22 +231,22 @@ def build_overview_sheet(
             "VERIFIED",
         ),
         (
-            "HD95 (512x512 px)",
+            "HD95 (historical, scale unverified)",
             s0_m["macro_hd95"],
             s1_m["macro_hd95"],
             dm["delta_macro_hd95"],
-            "Lower is better",
+            "Archived 11:10+07 JSON precedes 03c1abe (13:40+07) unit metadata",
             "ablation_report.json (local verified)",
-            "VERIFIED",
+            "SCALE_UNVERIFIED",
         ),
         (
-            "ASSD (512x512 px)",
+            "ASSD (historical, scale unverified)",
             s0_m["macro_assd"],
             s1_m["macro_assd"],
             dm["delta_macro_assd"],
-            "Lower is better",
+            "Archived 11:10+07 JSON precedes 03c1abe (13:40+07) unit metadata",
             "ablation_report.json (local verified)",
-            "VERIFIED",
+            "SCALE_UNVERIFIED",
         ),
         (
             "Rib ID Recall",
@@ -446,7 +451,9 @@ def build_overview_sheet(
         "3. VinDr-RibCXR bootstrap is image-level (49 units); patient IDs unavailable in holdout manifest.",
         "4. X-Raydar has NO patient IDs and NO expert rib_id ground truth (real Association Accuracy = N/A).",
         "5. Blind DRR val/val has only 11 unseen CTs (77 eligible target-20 GT boxes); pooled val/train contains 58 S1-seen CTs.",
-        "6. APP-01 live HTTP-vs-research parity verified on public CC0 chest-pa.png (CPU); multi-image dev cohort parity & GPU benchmark tracked under APP-04/follow-up.",
+        "6. Historical S0/S1 holdout JSONs (2026-12-12T11:10:10+07:00) predate commit 03c1abe (13:40:05+07:00), so HD95/ASSD scale is unverified (no metadata field; holdout NOT rerun). Both JSONs confirm 980/980 valid GT ribs (0 missing labels).",
+        "7. Bootstrap count 0/2000 resamples <= 0 does not establish a calibrated two-sided p-value (per eval_ablation_handoff.md updated by PR #23).",
+        "8. APP-04 runtime checks & RTX 5060 benchmarks verified on synthetic fixtures and single public CC0 chest-pa.png; no hospital PACS or clinical validation.",
     ]
     for text in caveats:
         row += 1
@@ -984,7 +991,7 @@ def build_drr_association_sheet(wb: Workbook) -> None:
             "docs/pipeline_handoff.md",
         ],
         [
-            "SEG-S1 (post-100ep VinDr FT)",
+            "SEG-S1 (55 VinDr ep, best ep 34)",
             "OFF",
             "all (69 CTs)",
             0.9667,
@@ -997,7 +1004,7 @@ def build_drr_association_sheet(wb: Workbook) -> None:
             "docs/pipeline_handoff.md",
         ],
         [
-            "SEG-S1 (post-100ep VinDr FT)",
+            "SEG-S1 (55 VinDr ep, best ep 34)",
             "ON",
             "all (69 CTs)",
             0.2538,
@@ -1010,7 +1017,7 @@ def build_drr_association_sheet(wb: Workbook) -> None:
             "docs/pipeline_handoff.md",
         ],
         [
-            "SEG-S1 (post-100ep VinDr FT)",
+            "SEG-S1 (55 VinDr ep, best ep 34)",
             "ON",
             "val/val (11 unseen)",
             0.1818,
@@ -1077,7 +1084,7 @@ def build_association_app_sheet(wb: Workbook) -> None:
             "S1-PRETRAIN vs S1 (ON)",
             "80.77% vs 35.71% (+45.05 pp)",
             "DOC_VERIFIED",
-            "100-epoch VinDr FT shifts SEG-S1 strongly away from CT-DRR domain",
+            "55-epoch VinDr FT (best ep 34) shifts SEG-S1 strongly away from CT-DRR domain",
         ],
         [
             "APP-01 Live Parity (CC0 CPU)",
@@ -1096,12 +1103,28 @@ def build_association_app_sheet(wb: Workbook) -> None:
             "Includes HTTP/research parity, mask IoU>=0.95 & zero train/DRR imports",
         ],
         [
-            "APP-04 GPU Benchmark & Clean Deploy",
-            "Target CUDA host",
-            "Latency / VRAM / Playwright",
-            "PENDING",
-            "PENDING_APP04",
-            "Deferred to feat/app-04-deployment-release",
+            "APP-04 CPU vs RTX 5060 Parity",
+            "chest-pa.png (415x512 grid)",
+            "20-ch pixel Dice & L5 bbox",
+            "S1: 0.999360 | S0: 0.999316 | L5 dBBox<=0.17 px",
+            "DOC_VERIFIED",
+            "docs/APP04_BENCHMARK_REPORT.md (isolated 2026-12-25; not clinical accuracy)",
+        ],
+        [
+            "APP-04 Isolated Latency (CC0)",
+            "CPU (n=2) vs RTX 5060 (n=5)",
+            "S1+F1 direct / HTTP median",
+            "CPU 13.34s/13.51s | GPU 483ms/765ms (27.6x)",
+            "DOC_VERIFIED",
+            "Peak GPU VRAM 2154 MiB alloc / 2866 MiB res; S0+F0 GPU assoc=1127 ms",
+        ],
+        [
+            "APP-04 Compact Release Checks",
+            "Synthetic 512^2 + CC0",
+            "Full suite, Docker & Playwright",
+            "473/473 pytest | non-root UID 10001 | 56 pairs",
+            "DOC_VERIFIED",
+            "docs/APP04_SYSTEM_TEST_REPORT.md & app04_release_checks.json (PR #23; demo removed, batch queue added)",
         ],
     ]
     for idx, r in enumerate(rows, start=2):
@@ -1158,14 +1181,22 @@ def build_provenance_sheet(wb: Workbook, repo_root: Path) -> None:
             S1_SAFETENSORS_SHA,
         ),
         ("SEG-S1 Stage A pretrain_best.pt", "HPC / off-Git", S1_PRETRAIN_CKPT_SHA),
-        ("VinDr-RibCXR Frozen Split", "docs/HANDOFF_INDEX.md", VINDR_SPLIT_SHA),
+        (
+            "VinDr-RibCXR Frozen Split Manifest",
+            "Off-Git split manifest (ref: docs/HANDOFF_INDEX.md)",
+            VINDR_SPLIT_SHA,
+        ),
         ("DRR PA Archive (drr_pa_v1.tar.gz)", "Google Drive / HPC", DRR_ARCHIVE_SHA),
         (
             "X-Raydar Manifest (xraydar_v1.json)",
             "HPC data/fracture/releases/",
             XRAYDAR_MANIFEST_SHA,
         ),
-        ("X-Raydar Split Members", "docs/frac_task3_handoff.md", XRAYDAR_SPLIT_SHA),
+        (
+            "X-Raydar Split Members Hash",
+            "Off-Git manifest payload (ref: docs/frac_task3_handoff.md)",
+            XRAYDAR_SPLIT_SHA,
+        ),
         ("FRAC-03 F0 best.pt", "HPC", F0_CKPT_SHA),
         (
             "FRAC-03 F0 HF model.safetensors",
@@ -1182,6 +1213,16 @@ def build_provenance_sheet(wb: Workbook, repo_root: Path) -> None:
         ("FRAC-02 detector_projected.json", "HPC", DRR_PROJECTED_SHA),
         ("FRAC-04 Job 482608 test metrics", "HPC / .local/hpc/", XRAYDAR_TEST_JSON_SHA),
         ("CC0 Sample CXR", "data/viewer/chest-pa.png", CC0_SAMPLE_SHA),
+        (
+            "APP-04 Benchmark Summary JSON",
+            "docs/app04_benchmark_summary.json",
+            APP04_BENCHMARK_SHA,
+        ),
+        (
+            "APP-04 Release Checks JSON",
+            "docs/app04_release_checks.json",
+            APP04_RELEASE_CHECKS_SHA,
+        ),
     ]
 
     for row_idx, (name, loc, expected) in enumerate(checks, start=2):
@@ -1238,7 +1279,7 @@ def main() -> None:
 
     manifest = {
         "task": "APP-03",
-        "git_baseline": "a4109e6",
+        "git_baseline": "19eb16d",
         "generated_at_utc": datetime.now(UTC).isoformat(),
         "workbook": xlsx_path.name,
         "workbook_sha256": sha256_file(xlsx_path),
@@ -1249,7 +1290,7 @@ def main() -> None:
             "s1_holdout_sha256": sha256_file(s1_path),
             "ablation_report_sha256": sha256_file(ab_path),
         },
-        "note": "Real X-Raydar rib_id GT is unavailable (marked N/A). All FRAC-04 Job 482608 and APP-01 results come verbatim from committed handoffs on main @ a4109e6.",
+        "note": "Real X-Raydar rib_id GT is unavailable (marked N/A). Historical S0/S1 holdout JSONs (2026-12-12T11:10:10+07:00) predate commit 03c1abe (13:40:05+07:00), so HD95/ASSD scale is unverified; 980/980 valid GT ribs confirmed. Synced with main @ 19eb16d (PR #23 APP-04).",
     }
     manifest_path = out_dir / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

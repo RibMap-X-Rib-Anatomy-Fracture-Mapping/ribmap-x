@@ -898,12 +898,13 @@ wheels = [
 
 [[package]]
 name = "ribmapx"
-version = "0.1.0"
+version = "1.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "huggingface-hub" },
     { name = "numpy" },
     { name = "opencv-python-headless" },
+    { name = "packaging" },
     { name = "pillow" },
     { name = "pydicom" },
     { name = "pyyaml" },
@@ -940,7 +941,8 @@ requires-dist = [
     { name = "huggingface-hub", specifier = ">=0.23,<3" },
     { name = "nibabel", marker = "extra == 'drr'", specifier = ">=5.2" },
     { name = "numpy", specifier = ">=1.26,<2" },
-    { name = "opencv-python-headless", specifier = ">=4.9" },
+    { name = "opencv-python-headless", specifier = ">=4.9,<4.12" },
+    { name = "packaging", specifier = ">=23" },
     { name = "pillow", specifier = ">=10.0" },
     { name = "pydicom", specifier = ">=3.0.2,<4" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8,<10" },

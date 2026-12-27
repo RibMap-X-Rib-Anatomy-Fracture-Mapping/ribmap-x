@@ -2,12 +2,12 @@
 
 - **Task:** `APP-03 — Scientific & End-to-End Validation`
 - **Phụ trách:** Quốc Nguyên
-- **Ngày cập nhật:** 2026-12-26 (UTC+7)
-- **Git baseline kiểm chứng:** `a4109e6` (`main` — đã bao gồm PR #20 `FRAC-04`, PR #21 `APP-02`, PR #22 `APP-01`)
+- **Ngày cập nhật:** 2026-12-27 (UTC+7)
+- **Git baseline kiểm chứng:** `19eb16d` (`main` — đã bao gồm PR #20 `FRAC-04`, PR #21 `APP-02`, PR #22 `APP-01`, PR #23 `APP-04`)
 - **Giao thức tham chiếu:** `docs/RibMap-X_experiment_protocol.md` (v1.1) & `FRAC-XRAYDAR-v1`, khóa `seed = 42`
 - **Workbook tổng hợp (off-Git):** `outputs/app03_validation/ribmapx_app03_validation.xlsx` (**8 sheets**, tạo tự động bởi `scripts/build_app03_validation_workbook.py`, manifest SHA-256 tại `outputs/app03_validation/manifest.json`)
 
-> **Cam kết trung thực khoa học:** Toàn bộ số liệu trong báo cáo được trích nguyên bản từ các artifact đã xác minh SHA-256 trên máy local hoặc các handoff chính thức trên `main @ a4109e6`. Không bịa đặt số liệu hay ground truth; mọi hạng mục thiếu ground truth ghi **`N/A`**.
+> **Cam kết trung thực khoa học:** Toàn bộ số liệu trong báo cáo được trích nguyên bản từ các artifact đã xác minh SHA-256 trên máy local hoặc các handoff chính thức trên `main @ 19eb16d`. Không bịa đặt số liệu hay ground truth; mọi hạng mục thiếu ground truth ghi **`N/A`**.
 
 ---
 
@@ -19,12 +19,12 @@
 
 | Chỉ số | `SEG-S0` (Real-only) | `SEG-S1` (PA DRR Pretrain → FT) | Chênh lệch (`S1 - S0`) | Ghi chú / Kiểm định |
 |---|---:|---:|---:|---|
-| **Macro Dice** | `0.4871` | `0.6797` | **`+0.1926`** | 95% CI `[+0.1650, +0.2186]`, `p < 0.0005` (2.000 bootstrap) |
-| **Macro IoU** | `0.3599` | `0.5512` | **`+0.1913`** | 95% CI `[+0.1627, +0.2174]`, `p < 0.0005` |
+| **Macro Dice** | `0.4871` | `0.6797` | **`+0.1926`** | 95% CI `[+0.1650, +0.2186]`; `0/2000` bootstrap resamples có `Δ ≤ 0` *(không phải calibrated two-sided p-value)* |
+| **Macro IoU** | `0.3599` | `0.5512` | **`+0.1913`** | 95% CI `[+0.1627, +0.2174]`; `0/2000` bootstrap resamples có `Δ ≤ 0` |
 | **Macro Precision** | `0.5911` | `0.7366` | `+0.1455` | Trung bình cấp ảnh (`N = 49`) |
 | **Macro Recall** | `0.4485` | `0.6571` | `+0.2086` | Trung bình cấp ảnh (`N = 49`) |
-| **HD95 (`512×512` px)** | `53.3614` | `27.4659` | **`-25.8955`** | Thấp hơn là tốt hơn |
-| **ASSD (`512×512` px)** | `16.1871` | `6.0908` | **`-10.0963`** | Thấp hơn là tốt hơn |
+| **HD95** *(historical, scale unverified)* | `53.3614` | `27.4659` | **`-25.8955`** | File JSON lưu lúc `2026-12-12T11:10:10+07:00`, **trước** commit `03c1abe` (`13:40:05+07:00`) |
+| **ASSD** *(historical, scale unverified)* | `16.1871` | `6.0908` | **`-10.0963`** | Thiếu metadata `surface_distance_units` trong JSON gốc *(không chạy lại holdout)* |
 | **Rib ID Recall** | `0.1776` | `0.6071` | **`+0.4296`** | Đúng vị trí và đúng số sườn (`R1–R10, L1–L10`) |
 | **Rib Localization Recall** | `0.1796` | `0.6296` | `+0.4500` | Định vị đúng hình học xương sườn |
 | **Wrong Side Count** | `0` | `0` | `0` | Không nhầm bên trái/phải trên cả 980 xương |
@@ -63,10 +63,10 @@ Tách riêng **`val/val` (`11` CT chưa từng thấy trong cả S1 và F1, `77`
 | `GT Mask` *(ceiling)* | **ON** | **`val/val (11)`** | `62.34%` | **`100.0%`** (`48/48`) | `100.0%` | `0 / 0` | `3/9` (`33.33%`) |
 | `SEG-S1-PRETRAIN` *(Stage A)* | OFF | `all (69)` | `100.0%` | `83.33%` (`325/390`) | `100.0%` | `0 / 65` | `0/45` (`0.00%`) |
 | `SEG-S1-PRETRAIN` *(Stage A)* | **ON** | **`val/val (11)`** | `67.53%` | **`80.77%`** (`42/52`) | `100.0%` | `0 / 10` | `4/9` (`44.44%`) |
-| `SEG-S1` *(Stage B, 100ep VinDr FT)* | OFF | `all (69)` | `96.67%` | `24.67%` (`93/377`) | `95.23%` | `18 / 266` | `4/45` (`8.89%`) |
-| `SEG-S1` *(Stage B, 100ep VinDr FT)* | **ON** | **`val/val (11)`** | `18.18%` | `35.71%` (`5/14`) | `100.0%` | `0 / 9` | `9/9` (`100.0%`) |
+| `SEG-S1` *(55 VinDr epochs, best ep 34)* | OFF | `all (69)` | `96.67%` | `24.67%` (`93/377`) | `95.23%` | `18 / 266` | `4/45` (`8.89%`) |
+| `SEG-S1` *(55 VinDr epochs, best ep 34)* | **ON** | **`val/val (11)`** | `18.18%` | `35.71%` (`5/14`) | `100.0%` | `0 / 9` | `9/9` (`100.0%`) |
 
-* **Chẩn đoán Domain-Shift rõ nét:** Trên tập `val/val` chưa từng thấy, `SEG-S1` (sau 100 epoch fine-tune trên VinDr thật) chỉ đạt **`35.71%`** selective Rib-ID accuracy trên ảnh DRR, trong khi `SEG-S1-PRETRAIN` đạt **`80.77%`** (**`+45.05 pp`**). Ngược lại, trên phim X-quang thật PA đứng (`1499491.png`), `SEG-S1` bám sát cả 20 xương sườn. Điều này chứng minh **mô hình Stage-B chuyên biệt cho CXR thật đã dịch miền (domain shift) xa khỏi DRR**.
+* **Chẩn đoán Domain-Shift rõ nét:** Trên tập `val/val` chưa từng thấy, `SEG-S1` (dừng sớm ở **55/100 epoch** fine-tune trên VinDr thật, best epoch `34`) chỉ đạt **`35.71%`** selective Rib-ID accuracy trên ảnh DRR, trong khi `SEG-S1-PRETRAIN` đạt **`80.77%`** (**`+45.05 pp`**). Ngược lại, trên phim X-quang thật PA đứng (`1499491.png`), `SEG-S1` bám sát cả 20 xương sườn. Điều này chứng minh **mô hình Stage-B chuyên biệt cho CXR thật đã dịch miền (domain shift) xa khỏi DRR**.
 
 ### 2.2. Abstention trên X-Raydar thật (`rib_id_accuracy = N/A`, thiếu nhãn chuyên gia)
 
@@ -99,19 +99,31 @@ Tách riêng **`val/val` (`11` CT chưa từng thấy trong cả S1 và F1, `77`
 
 ---
 
-## 4. Kiểm chứng Tương đương Ứng dụng vs Pipeline Nghiên cứu (`APP-01`)
+## 4. Kiểm chứng Ứng dụng, Hiệu năng & Tương đương Số học (`APP-01` & `APP-04`)
 
-Theo `docs/app_task1_handoff.md` (PR #22, đã merge vào `main @ a4109e6`):
+### 4.1. `APP-01` — Parity giữa `RibMapXPipeline` và HTTP `/api/analyze` (PR #22)
 * **4/4 model Hugging Face pinned đã xác minh live SHA-256:** `SEG-S1` (`40a20417...`), `SEG-S0` (`5194474b...`), `F1-PROJECTED` (`ded4bf9d...`), `F0` (`2986375d...`).
 * **Kiểm thử tự động:** `439/439` tests passed (gồm parity `FRAC-04` vs `HTTP /api/analyze` trên ảnh DICOM/PNG không vuông `240×360` & `360×240`, mask parity `IoU ≥ 0.95`, và cách ly import runtime).
 * **Thực nghiệm live trên ảnh công khai CC0 `chest-pa.png` (`1956×2412`, CPU):**
   * `SEG-S1 + F1-PROJECTED` (`default 0.50` & `val_fp_0.5 0.20162`): `20/20` kênh hoạt động, `n_assoc = 0`, **khớp 100%** giữa `RibMapXPipeline` và `POST /api/analyze` (`~12.8–14.9 s` CPU).
-  * `SEG-S0 + F0` (`val_fp_0.5 0.40163`): `19/20` kênh hoạt động, `n_assoc = 1` (`assigned`, `rib_id = L5`, `det_score = 0.5665`), **khớp 100%** giữa `predict_image()` và `POST /api/analyze` (`11.48 s` CPU).
+  * `SEG-S0 + F0` (`val_fp_0.5 0.40163`): `19/20` kênh hoạt động, `n_assoc = 1` (`assigned`, `rib_id = L5`, `det_score = 0.5665`), **khớp 100%** giữa `predict_image()` và `POST /api/analyze` (`11.48 s` CPU). *(Lưu ý: dự đoán `L5` chưa có nhãn xác nhận lâm sàng.)*
+
+### 4.2. `APP-04` — Benchmark CPU vs RTX 5060 GPU & Kiểm thử Hệ thống (PR #23)
+Nguồn: `docs/APP04_BENCHMARK_REPORT.md` (`app04_benchmark_summary.json`, SHA-256 `04308e70...`) và `docs/APP04_SYSTEM_TEST_REPORT.md` (`app04_release_checks.json`, SHA-256 `f9011e41...`).
+* **Tương đương số học CPU (`torch 2.16.0+cpu`) vs RTX 5060 (`torch 2.11.0+cu128`) trên `chest-pa.png` (grid `[415, 512]`):**
+  * `SEG-S1` (`20/20` kênh): **Mean Dice `0.999360`**, Min Dice `0.995846` (`L10`), lệch tối đa `8 px`.
+  * `SEG-S0` (`19/19` kênh): **Mean Dice `0.999316`**, Min Dice `0.998042` (`L1`), lệch tối đa `5 px`.
+  * `DET-F0` (`L5`): `det_score` CPU `0.566468` vs GPU `0.566947` (`+0.000479`), lệch `bbox_xyxy` tối đa **`0.1708 px`**, trùng 100% thứ hạng Top-5 (`L5 > L7 > L4 > L6 > L10`).
+* **Độ trễ cô lập (`2026-12-25`, `chest-pa.png 1956×2412`):**
+  * `SEG-S1 + F1-PROJECTED` (`default`): CPU median `13,344 ms` direct / `13,509 ms` HTTP vs RTX 5060 median **`483 ms` direct / `765 ms` HTTP** (**`27.63×`** direct), VRAM đỉnh `2,154 MiB` alloc / `2,866 MiB` reserved (bất biến từ `512²` đến `3000×2500`).
+  * **Nút cổ chai phát hiện được:** khi có `≥ 1` box (`SEG-S0 + F0`, `L5`), bước CPU-side `restore_prob_mask_to_original` + `cv2.distanceTransform` tốn `881 ms` (CPU) / `1,127 ms` (GPU), lớn gấp `2.4×` tổng thời gian 2 mạng nơ-ron trên GPU (`471 ms`).
+* **Hệ thống & Đóng gói (`2026-12-26`, bản ứng viên PR #23):** **`473/473` tests passed**, non-root Docker (`UID 10001`, không mạng) chạy sạch bundle `S1/F1`, bỏ `/api/sample` demo và bổ sung batch queue đa ảnh ẩn danh hóa tên file (`film-01`, `film-02`, ...). *(Phạm vi: không gồm kiểm chứng PACS bệnh viện hay lâm sàng.)*
 
 ---
 
 ## 5. Kết luận, Giới hạn & Đề xuất
 
-* **Kết luận:** Pretraining DRR mang lại cải thiện **rất lớn và có ý nghĩa thống kê** cho phân đoạn & đánh số xương sườn (`+0.1926` Macro Dice, `+0.4296` Rib ID Recall, triệt tiêu sập kênh). Với phát hiện gãy xương, `F1-PROJECTED` cho tín hiệu thăm dò tích cực so với `F0` trên tập test niêm phong (`AP50 0.01477 vs 0.00092`, `FROC 0.04969 vs 0.00000`), nhưng hiệu năng tuyệt đối còn **thấp hơn nhiều mức ứng dụng lâm sàng**. Cơ chế abstention (`undetermined`) vận hành đúng mục tiêu an toàn.
-* **Giới hạn:** Single seed (`42`), thiếu mã bệnh nhân (đánh giá cấp ảnh), thiếu nhãn chuyên gia `rib_id` trên X-Raydar (`N/A`), `n = 23` box trên cả val và test, và lệch nhẹ CPU vs H200 CUDA (1 box `SEG-S1`).
-* **Đề xuất:** (1) Bổ sung DRR tư thế **AP + nhiễu/dị vật** và ràng buộc thứ tự giải phẫu `R1→R10, L1→L10`; (2) Duyệt trực quan nhãn chiếu `FRAC-02`, mở rộng dữ liệu X-quang gãy xương thật, thử **anatomy-guided detection** dùng mask `SEG-S1`; (3) Gán nhãn bác sĩ cho một tập mẫu X-Raydar để đo Association Accuracy thật trên ảnh lâm sàng.
+* **Kết luận:** Pretraining DRR mang lại cải thiện **lớn và nhất quán** cho phân đoạn & đánh số xương sườn (`+0.1926` Macro Dice, 95% CI `[+0.1650, +0.2186]`, `0/2000` resamples `≤ 0`; `+0.4296` Rib ID Recall; triệt tiêu sập kênh). Với phát hiện gãy xương, `F1-PROJECTED` cho tín hiệu thăm dò tích cực so với `F0` trên tập test niêm phong (`AP50 0.01477 vs 0.00092`, `FROC 0.04969 vs 0.00000`), nhưng hiệu năng tuyệt đối còn **thấp hơn nhiều mức ứng dụng lâm sàng**. Cơ chế abstention (`undetermined`) vận hành đúng mục tiêu an toàn.
+* **Kiểm tra mẫu số nhãn thiếu trên holdout (APP-04 checklist):** Cả hai file JSON `s0_holdout` và `s1_holdout` đều ghi nhận **`980/980` (`100%`) `is_valid_gt = True`** (`0` nhãn thiếu trên `49 ảnh × 20 sườn`).
+* **Giới hạn:** Single seed (`42`), thiếu mã bệnh nhân (đánh giá cấp ảnh), thiếu nhãn chuyên gia `rib_id` trên X-Raydar (`N/A`), `n = 23` box trên cả val và test, đơn vị `HD95/ASSD` lịch sử chưa xác minh lại do JSON tạo lúc `11:10:10+07:00` trước commit `03c1abe` (`13:40:05+07:00`), bootstrap `0/2000` không phải calibrated two-sided p-value, và lệch nhẹ CPU vs H200 CUDA (1 box `SEG-S1`).
+* **Đề xuất:** (1) Bổ sung DRR tư thế **AP + nhiễu/dị vật** và ràng buộc thứ tự giải phẫu `R1→R10, L1→L10`; (2) Duyệt trực quan nhãn chiếu `FRAC-02`, mở rộng dữ liệu X-quang gãy xương thật, thử **anatomy-guided detection** dùng mask `SEG-S1`; (3) Tối ưu bước CPU `restore_prob_mask_to_original` + `distanceTransform` khi có box đề xuất; (4) Gán nhãn bác sĩ cho một tập mẫu X-Raydar để đo Association Accuracy thật trên ảnh lâm sàng.

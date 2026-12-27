@@ -18,22 +18,19 @@ async function requestJson(path, options) {
   return data
 }
 
-export async function requestFilm(file, reference) {
+export async function requestFilm(file, reference, signal) {
+  if (!file) throw Error('Vui lòng chọn một tệp ảnh.')
   const task = reference ? 'reference' : 'analyze'
   if (file?.size > 32 * 1024 * 1024) throw Error('Chọn tệp tối đa 32 MB.')
-  const path = file?.handle ? '/api/pacs/' + task : file ? '/api/' + task : '/api/sample'
-  return requestJson(
-    path,
-    file
-      ? {
-          method: 'POST',
-          headers: {
-            'Content-Type': file.handle ? 'application/json' : 'application/octet-stream',
-          },
-          body: file.handle ? JSON.stringify({ handle: file.handle }) : file,
-        }
-      : {},
-  )
+  const path = file?.handle ? '/api/pacs/' + task : '/api/' + task
+  return requestJson(path, {
+    method: 'POST',
+    headers: {
+      'Content-Type': file.handle ? 'application/json' : 'application/octet-stream',
+    },
+    body: file.handle ? JSON.stringify({ handle: file.handle }) : file,
+    signal,
+  })
 }
 
 export function library(dialog, choose) {
@@ -48,17 +45,31 @@ export function library(dialog, choose) {
   $('sheet').addEventListener('close', () => {
     if (!$('sheet').open) reset()
   })
-  for (const id of ['file', 'prior-file']) {
-    $(id).onchange = (e) => {
-      const file = e.target.files[0]
+  for (const [id, fromFolder, prior] of [
+    ['file', false, false],
+    ['folder-file', true, false],
+    ['prior-file', false, true],
+  ]) {
+    const el = $(id)
+    if (!el) continue
+    el.onchange = (e) => {
+      const files = [...(e.target.files || [])]
       e.target.value = ''
-      if (file) choose(file, id === 'prior-file')
+      if (files.length) choose(prior ? files[0] : files, prior, { fromFolder })
     }
   }
   return (prior, pacs) => {
     if (!pacs && !prior) return $('file').click()
     reset()
     $('match-note').hidden = !prior
+    const folderBtn = $('local-folder')
+    if (folderBtn) {
+      folderBtn.hidden = prior
+      folderBtn.onclick = () => {
+        $('sheet').close()
+        $('folder-file').click()
+      }
+    }
     $('local-open').onclick = () => {
       $('sheet').close()
       $(prior ? 'prior-file' : 'file').click()
@@ -94,7 +105,9 @@ export function library(dialog, choose) {
             .join(' · ')
           b.onclick = () => {
             $('sheet').close()
-            choose({ handle: row.handle }, prior)
+            choose(prior ? { handle: row.handle } : [{ handle: row.handle }], prior, {
+              fromFolder: false,
+            })
           }
           $('matches').append(b)
         })

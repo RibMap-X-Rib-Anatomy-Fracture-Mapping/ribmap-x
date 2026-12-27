@@ -18,6 +18,8 @@ models:
       hf_revision: 7f1ae11a2f54e14c52eb5da8765a95bc916a16e6
       hf_filename: best.pt
       run_id: SEG-S0-42-001
+      # Also pin the separately packaged local, weight-only release (not the HF best.pt).
+      safetensors_sha256: 5f05087eb3d3a17b8ff9cc0deef1973ef2f2b678cd5ef7a79a9c4d3a7acf2cf9
       config_path: configs/segmentation/s0.yaml
       checkpoint_sha256: 5194474bae21cb75775ad7980c8291fe11edbf6f9c6f86328063410527712eb6
       mask_threshold: 0.50
