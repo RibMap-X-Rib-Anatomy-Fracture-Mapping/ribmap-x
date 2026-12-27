@@ -2,7 +2,7 @@
 
 **Version:** 1.1 · **Status:** LOCKED · **Project:** SE374 · **Team:** 4 members  
 **Scope:** CT-derived DRR pretraining, rib segmentation/numbering on real chest X-rays, fracture pipeline integration.  
-**Source of truth:** Tài liệu này là giao thức thí nghiệm chính thức đã được khóa; code, configs và báo cáo phải tuân theo phiên bản v1.1.
+> Bản lưu để tham chiếu. Dùng [giao thức chính thức v1.1](RibMap-X_experiment_protocol.md) cho thí nghiệm và bàn giao.
 
 ---
 

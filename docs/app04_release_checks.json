@@ -1,0 +1,432 @@
+{
+  "description": "PR 23 working tree, compact benchmark. S1 timings precede candidate PNG export. S0 includes it. TestClient times exclude a network socket and browser. Single browser observations include automation and two animation frames.",
+  "cc0_sha256": "a43431b089a6dfab031c10eceef6c821e4f326913bf9015f73f4a1f0446d2be1",
+  "browser_cuda_ms_once": {
+    "s1_f1_default": 2146.8,
+    "s0_f0_val_fp05": 4600.7
+  },
+  "s1_cpu_gpu_dice": 0.99936,
+  "runs": [
+    {
+      "raw_report_sha256": "38667ba4d52352916dab1368262c10039f1a5196ebfca7dd57a22b267afcf7c8",
+      "timestamp_utc": "2026-12-26T03:20:12.831817+00:00",
+      "device": "cpu",
+      "torch_version": "2.16.0+cpu",
+      "python_version": "3.12.0",
+      "torch_threads": 4,
+      "gpu": null,
+      "profile": "s1_f1_default",
+      "score_mode": "default",
+      "cases": [
+        {
+          "label": "synth_512x512",
+          "shape_hw": [
+            512,
+            512
+          ],
+          "runs": 3,
+          "n_associations": 0,
+          "successful_pairs": 3,
+          "cold_first_direct_ms": 13664.09,
+          "cold_first_http_ms": 12767.81,
+          "direct_total": {
+            "n": 3,
+            "mean_ms": 13011.46,
+            "std_ms": 233.08,
+            "median_ms": 12959.36,
+            "p95_ms": 13266.18,
+            "min_ms": 12808.83,
+            "max_ms": 13266.18
+          },
+          "seg_branch": {
+            "n": 3,
+            "mean_ms": 412.46,
+            "std_ms": 9.92,
+            "median_ms": 417.58,
+            "p95_ms": 418.77,
+            "min_ms": 401.02,
+            "max_ms": 418.77
+          },
+          "det_branch": {
+            "n": 3,
+            "mean_ms": 12597.98,
+            "std_ms": 242.66,
+            "median_ms": 12540.8,
+            "p95_ms": 12864.12,
+            "min_ms": 12389.02,
+            "max_ms": 12864.12
+          },
+          "assoc_and_overhead": {
+            "n": 3,
+            "mean_ms": 1.02,
+            "std_ms": 0.03,
+            "median_ms": 1.04,
+            "p95_ms": 1.04,
+            "min_ms": 0.98,
+            "max_ms": 1.04
+          },
+          "http_api_roundtrip": {
+            "n": 3,
+            "mean_ms": 12926.67,
+            "std_ms": 69.64,
+            "median_ms": 12897.73,
+            "p95_ms": 13006.11,
+            "min_ms": 12876.17,
+            "max_ms": 13006.11
+          },
+          "http_overhead_median_ms": -61.63,
+          "rss_after_mib": 1138.28,
+          "peak_rss_mib": 2624.05,
+          "peak_vram_allocated_mib": null,
+          "peak_vram_reserved_mib": null
+        },
+        {
+          "label": "cc0_chest_pa",
+          "shape_hw": [
+            1956,
+            2412
+          ],
+          "runs": 3,
+          "n_associations": 0,
+          "successful_pairs": 3,
+          "cold_first_direct_ms": 13422.18,
+          "cold_first_http_ms": 13649.66,
+          "direct_total": {
+            "n": 3,
+            "mean_ms": 13109.22,
+            "std_ms": 323.9,
+            "median_ms": 12971.34,
+            "p95_ms": 13479.25,
+            "min_ms": 12877.07,
+            "max_ms": 13479.25
+          },
+          "seg_branch": {
+            "n": 3,
+            "mean_ms": 443.83,
+            "std_ms": 3.82,
+            "median_ms": 444.81,
+            "p95_ms": 447.06,
+            "min_ms": 439.62,
+            "max_ms": 447.06
+          },
+          "det_branch": {
+            "n": 3,
+            "mean_ms": 12662.36,
+            "std_ms": 320.99,
+            "median_ms": 12523.47,
+            "p95_ms": 13029.4,
+            "min_ms": 12434.2,
+            "max_ms": 13029.4
+          },
+          "assoc_and_overhead": {
+            "n": 3,
+            "mean_ms": 3.03,
+            "std_ms": 0.23,
+            "median_ms": 3.06,
+            "p95_ms": 3.25,
+            "min_ms": 2.79,
+            "max_ms": 3.25
+          },
+          "http_api_roundtrip": {
+            "n": 3,
+            "mean_ms": 13207.46,
+            "std_ms": 83.04,
+            "median_ms": 13170.29,
+            "p95_ms": 13302.59,
+            "min_ms": 13149.5,
+            "max_ms": 13302.59
+          },
+          "http_overhead_median_ms": 198.95,
+          "rss_after_mib": 1197.68,
+          "peak_rss_mib": 2686.5,
+          "peak_vram_allocated_mib": null,
+          "peak_vram_reserved_mib": null
+        }
+      ]
+    },
+    {
+      "raw_report_sha256": "a9a57356a45ccc216559705f665ecb0731baf8af829c997e25421018e27eb326",
+      "timestamp_utc": "2026-12-26T07:25:38.088054+00:00",
+      "device": "cuda",
+      "torch_version": "2.11.0+cu128",
+      "python_version": "3.12.0",
+      "torch_threads": 4,
+      "gpu": {
+        "name": "NVIDIA GeForce RTX 5060",
+        "vram_total_mib": 8123.8,
+        "compute_capability": "12.0",
+        "cuda_version": "12.8"
+      },
+      "profile": "s1_f1_default",
+      "score_mode": "default",
+      "cases": [
+        {
+          "label": "synth_512x512",
+          "shape_hw": [
+            512,
+            512
+          ],
+          "runs": 20,
+          "n_associations": 0,
+          "successful_pairs": 20,
+          "cold_first_direct_ms": 4432.12,
+          "cold_first_http_ms": 560.89,
+          "direct_total": {
+            "n": 20,
+            "mean_ms": 380.12,
+            "std_ms": 16.52,
+            "median_ms": 380.28,
+            "p95_ms": 410.77,
+            "min_ms": 341.15,
+            "max_ms": 414.17
+          },
+          "seg_branch": {
+            "n": 20,
+            "mean_ms": 70.65,
+            "std_ms": 11.19,
+            "median_ms": 70.48,
+            "p95_ms": 90.06,
+            "min_ms": 44.06,
+            "max_ms": 93.3
+          },
+          "det_branch": {
+            "n": 20,
+            "mean_ms": 307.24,
+            "std_ms": 8.52,
+            "median_ms": 305.49,
+            "p95_ms": 318.26,
+            "min_ms": 295.62,
+            "max_ms": 331.55
+          },
+          "assoc_and_overhead": {
+            "n": 20,
+            "mean_ms": 2.23,
+            "std_ms": 0.62,
+            "median_ms": 2.25,
+            "p95_ms": 2.83,
+            "min_ms": 1.19,
+            "max_ms": 3.94
+          },
+          "http_api_roundtrip": {
+            "n": 20,
+            "mean_ms": 472.61,
+            "std_ms": 29.03,
+            "median_ms": 471.14,
+            "p95_ms": 508.85,
+            "min_ms": 413.92,
+            "max_ms": 564.51
+          },
+          "http_overhead_median_ms": 90.86,
+          "rss_after_mib": 1697.82,
+          "peak_rss_mib": 1751.86,
+          "peak_vram_allocated_mib": 2153.95,
+          "peak_vram_reserved_mib": 2866.0
+        },
+        {
+          "label": "cc0_chest_pa",
+          "shape_hw": [
+            1956,
+            2412
+          ],
+          "runs": 20,
+          "n_associations": 0,
+          "successful_pairs": 20,
+          "cold_first_direct_ms": 457.56,
+          "cold_first_http_ms": 848.93,
+          "direct_total": {
+            "n": 20,
+            "mean_ms": 471.32,
+            "std_ms": 29.9,
+            "median_ms": 463.6,
+            "p95_ms": 525.77,
+            "min_ms": 433.36,
+            "max_ms": 529.6
+          },
+          "seg_branch": {
+            "n": 20,
+            "mean_ms": 110.35,
+            "std_ms": 13.86,
+            "median_ms": 107.91,
+            "p95_ms": 137.09,
+            "min_ms": 87.46,
+            "max_ms": 137.28
+          },
+          "det_branch": {
+            "n": 20,
+            "mean_ms": 355.6,
+            "std_ms": 15.92,
+            "median_ms": 349.66,
+            "p95_ms": 381.93,
+            "min_ms": 337.32,
+            "max_ms": 385.43
+          },
+          "assoc_and_overhead": {
+            "n": 20,
+            "mean_ms": 5.37,
+            "std_ms": 1.18,
+            "median_ms": 5.06,
+            "p95_ms": 7.08,
+            "min_ms": 4.15,
+            "max_ms": 8.29
+          },
+          "http_api_roundtrip": {
+            "n": 20,
+            "mean_ms": 808.0,
+            "std_ms": 50.87,
+            "median_ms": 791.0,
+            "p95_ms": 894.58,
+            "min_ms": 737.6,
+            "max_ms": 910.73
+          },
+          "http_overhead_median_ms": 327.4,
+          "rss_after_mib": 1727.54,
+          "peak_rss_mib": 1828.61,
+          "peak_vram_allocated_mib": 2153.95,
+          "peak_vram_reserved_mib": 2866.0
+        }
+      ]
+    },
+    {
+      "raw_report_sha256": "9c0e325090bc165d00b77f49f257139513992a67d32d194de8ba54fc61381a03",
+      "timestamp_utc": "2026-12-26T07:40:48.073459+00:00",
+      "device": "cuda",
+      "torch_version": "2.11.0+cu128",
+      "python_version": "3.12.0",
+      "torch_threads": 4,
+      "gpu": {
+        "name": "NVIDIA GeForce RTX 5060",
+        "vram_total_mib": 8123.8,
+        "compute_capability": "12.0",
+        "cuda_version": "12.8"
+      },
+      "profile": "s0_f0_val_fp05",
+      "score_mode": "val_fp_0.5",
+      "cases": [
+        {
+          "label": "synth_512x512",
+          "shape_hw": [
+            512,
+            512
+          ],
+          "runs": 5,
+          "n_associations": 0,
+          "successful_pairs": 5,
+          "cold_first_direct_ms": 2839.82,
+          "cold_first_http_ms": 568.27,
+          "direct_total": {
+            "n": 5,
+            "mean_ms": 394.07,
+            "std_ms": 12.83,
+            "median_ms": 386.2,
+            "p95_ms": 409.33,
+            "min_ms": 382.59,
+            "max_ms": 409.33
+          },
+          "seg_branch": {
+            "n": 5,
+            "mean_ms": 67.74,
+            "std_ms": 12.57,
+            "median_ms": 59.52,
+            "p95_ms": 83.93,
+            "min_ms": 57.2,
+            "max_ms": 83.93
+          },
+          "det_branch": {
+            "n": 5,
+            "mean_ms": 325.13,
+            "std_ms": 2.34,
+            "median_ms": 325.06,
+            "p95_ms": 327.86,
+            "min_ms": 321.91,
+            "max_ms": 327.86
+          },
+          "assoc_and_overhead": {
+            "n": 5,
+            "mean_ms": 1.2,
+            "std_ms": 0.1,
+            "median_ms": 1.16,
+            "p95_ms": 1.38,
+            "min_ms": 1.14,
+            "max_ms": 1.38
+          },
+          "http_api_roundtrip": {
+            "n": 5,
+            "mean_ms": 480.62,
+            "std_ms": 5.78,
+            "median_ms": 480.34,
+            "p95_ms": 487.79,
+            "min_ms": 474.98,
+            "max_ms": 487.79
+          },
+          "http_overhead_median_ms": 94.14,
+          "rss_after_mib": 1657.91,
+          "peak_rss_mib": 1711.37,
+          "peak_vram_allocated_mib": 2153.95,
+          "peak_vram_reserved_mib": 2866.0
+        },
+        {
+          "label": "cc0_chest_pa",
+          "shape_hw": [
+            1956,
+            2412
+          ],
+          "runs": 5,
+          "n_associations": 1,
+          "successful_pairs": 5,
+          "cold_first_direct_ms": 2102.74,
+          "cold_first_http_ms": 2828.09,
+          "direct_total": {
+            "n": 5,
+            "mean_ms": 2223.57,
+            "std_ms": 200.0,
+            "median_ms": 2101.66,
+            "p95_ms": 2458.6,
+            "min_ms": 2043.54,
+            "max_ms": 2458.6
+          },
+          "seg_branch": {
+            "n": 5,
+            "mean_ms": 127.85,
+            "std_ms": 21.94,
+            "median_ms": 117.95,
+            "p95_ms": 166.69,
+            "min_ms": 114.09,
+            "max_ms": 166.69
+          },
+          "det_branch": {
+            "n": 5,
+            "mean_ms": 397.87,
+            "std_ms": 17.1,
+            "median_ms": 392.02,
+            "p95_ms": 423.02,
+            "min_ms": 381.28,
+            "max_ms": 423.02
+          },
+          "assoc_and_overhead": {
+            "n": 5,
+            "mean_ms": 1697.85,
+            "std_ms": 184.77,
+            "median_ms": 1592.84,
+            "p95_ms": 1924.35,
+            "min_ms": 1518.49,
+            "max_ms": 1924.35
+          },
+          "http_api_roundtrip": {
+            "n": 5,
+            "mean_ms": 2853.53,
+            "std_ms": 311.26,
+            "median_ms": 2764.61,
+            "p95_ms": 3393.12,
+            "min_ms": 2598.74,
+            "max_ms": 3393.12
+          },
+          "http_overhead_median_ms": 662.95,
+          "rss_after_mib": 1701.42,
+          "peak_rss_mib": 2460.34,
+          "peak_vram_allocated_mib": 2153.95,
+          "peak_vram_reserved_mib": 2866.0
+        }
+      ]
+    }
+  ]
+}

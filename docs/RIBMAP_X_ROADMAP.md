@@ -6,7 +6,7 @@
 
 ## Lộ trình triển khai
 
-Nhánh phát hiện gãy đã có hai detector F0 và F1-PROJECTED được đối chiếu trên validation X-Raydar. F0 có FROC trung bình cao hơn và được ưu tiên khi bắt đầu tích hợp. F1-PROJECTED được giữ để so sánh. Bước tiếp theo là liên kết box với sườn trên ảnh gốc, bổ sung nhãn tham chiếu nếu đo độ đúng số sườn trên ảnh thật và khóa cấu hình trước đánh giá test. [Kết quả FRAC-03](frac_task3_handoff.md) · [Bàn giao FRAC-04](frac_task4_handoff.md).
+[FRAC-04](pipeline_handoff.md) đã liên kết box trên lưới ảnh gốc và hoàn tất lần đánh giá X-Raydar đã khóa. F0 có FROC validation cao hơn. Ứng dụng dùng F1-PROJECTED ở ngưỡng 0,50. Cả hai đều bỏ sót 23/23 box test tại ngưỡng này. Chưa có nhãn tham chiếu số sườn trên ảnh thật. Xem [kết quả phân đoạn](eval_ablation_handoff.md) và [bàn giao APP-04](app_task4_handoff.md) để phân biệt bằng chứng nghiên cứu với kiểm thử triển khai.
 
 ### Mốc 1 — Thống nhất bài toán và kết quả cần xây dựng
 

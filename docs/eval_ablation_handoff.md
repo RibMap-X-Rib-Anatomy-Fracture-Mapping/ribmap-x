@@ -35,12 +35,14 @@ Evaluated `SEG-S0-42-001` (ImageNet → VinDr-RibCXR) against `SEG-S1-42-001` (I
 | **Macro IoU** | `0.3599` | `0.5512` | **`+0.1913`** |
 | **Precision** | `0.5911` | `0.7366` | `+0.1455` |
 | **Recall** | `0.4485` | `0.6571` | `+0.2086` |
-| **HD95** (`512×512` px) | `53.3614` | `27.4659` | `-25.8955` |
-| **ASSD** (`512×512` px) | `16.1871` | `6.0908` | `-10.0963` |
+| **HD95** (historical, scale unverified) | `53.3614` | `27.4659` | `-25.8955` |
+| **ASSD** (historical, scale unverified) | `16.1871` | `6.0908` | `-10.0963` |
 | **Rib ID Recall** | `0.1776` | `0.6071` | **`+0.4296`** |
 
 - **Paired Bootstrap (2,000 resamples, image-level, 49 units):**
-  - `Delta Macro Dice = +0.1926`, **95% CI: `[+0.1650, +0.2186]`**, **`p < 1/2000` (`p < 0.0005`, 0/2000 resamples ≤ 0)**.
+  - `Delta Macro Dice = +0.1926`, **95% CI: `[+0.1650, +0.2186]`**. The reported count was `0/2000` resamples with Δ ≤ 0. This tail count does not establish a calibrated two-sided p-value.
+
+> The old table labeled HD95 and ASSD as 512-grid pixels. The current evaluator restores native pixels. Recover the original evaluation JSON by the recorded SHA-256 and check the producing code before quoting either distance. Do not rerun the holdout to infer units.
 
 ### Limitations & Interpretation
 1. **Protocol/Commit Version Drift:** `SEG-S0-42-001` was trained under Protocol v1.0 (`2964c21`), whereas `SEG-S1-42-001` was trained under Protocol v1.1 (`cf3c83e`), though `s1_finetune.yaml` maintains full hyperparameter, split, and loss parity with `s0.yaml`.

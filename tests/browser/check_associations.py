@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
+from _browser import launch_browser
 from check_viewer import download, drag
 from check_workbench import services
 from PIL import Image
@@ -252,9 +253,20 @@ def check(page: Page, root: str, pipeline: Intersections) -> None:
         "geometry": None,
         "restore": None,
     }
-    upload(**no_seg, detection="unavailable", associations=None, inference_ms=0)
+    failed = upload(
+        **no_seg, detection="unavailable", associations=None, inference_ms=0
+    )
+    assert failed["segmentation"] == "failed"
+    expect(loc("#toast")).to_contain_text("Vẫn đang hiển thị phim trước")
+    expect(loc("#inference-info")).to_have_text("S1 · F1 · GPU · 1,25 s")
+    upload(
+        **{**no_seg, "segmentation": "unavailable"},
+        detection="unavailable",
+        associations=None,
+        inference_ms=0,
+    )
     expect(loc("#inference-info")).to_have_text("")
-    expect(loc("#seg-note")).to_contain_text("không thành công")
+    expect(loc("#seg-note")).to_contain_text("Chưa kết nối")
     upload(
         portrait=True,
         **no_seg,
@@ -274,6 +286,7 @@ def check(page: Page, root: str, pipeline: Intersections) -> None:
     expect(rows.first).to_contain_text("Liên kết — · Điểm các ứng viên quá gần nhau")
     expect(rows.last).to_contain_text("Liên kết 0,80")
     expect(loc("#inference-info")).to_have_text("F1 · GPU · 1,25 s")
+    expect(loc("#seg-note")).to_contain_text("không thành công")
     # The image ends well before the canvas edge; the badge must fit inside it.
     shot = np.asarray(Image.open(io.BytesIO(loc("#film").screenshot())).convert("RGB"))
     scale = shot.shape[0] / 256
@@ -281,14 +294,15 @@ def check(page: Page, root: str, pipeline: Intersections) -> None:
     top = round(42 * scale)
     stripe = shot[top - 19 : top - 2, right - 32 : right - 1]
     assert np.any(np.all(stripe == [255, 162, 116], axis=2), axis=0).sum() >= 28
+    # Demo/illustration payloads must be rejected in release builds.
     upload(
         sample=True,
         detection="illustration",
         associations=[],
         boxes=[{"source": "illustration", "xyxy": [40, 42, 66, 70], "rib": "R6"}],
     )
-    expect(rows.first.locator("small")).to_have_text("M01")
-    expect(loc("#play")).to_be_hidden()
+    expect(loc("#toast")).to_contain_text("phân tích")
+    expect(rows.first.locator("small")).to_have_text("AI01")
     # A network outage and an HTML gateway error must not look like a bad model payload.
     page.route(
         "**/api/analyze",
@@ -305,7 +319,7 @@ def check(page: Page, root: str, pipeline: Intersections) -> None:
     page.route("**/api/analyze", lambda route: route.abort(), times=1)
     loc("#file").set_input_files(file)
     expect(loc("#toast")).to_contain_text("Kiểm tra kết nối")
-    expect(rows.first.locator("small")).to_have_text("M01")
+    expect(rows.first.locator("small")).to_have_text("AI01")
     assert not errors, errors
 
 
@@ -316,7 +330,7 @@ if __name__ == "__main__":
         services(Path(folder), pipeline) as origin,
         sync_playwright() as pw,
     ):
-        browser = pw.chromium.launch(channel="chrome", headless=True)
+        browser = launch_browser(pw)
         try:
             tab = browser.new_page(
                 viewport={"width": 1440, "height": 900}, reduced_motion="reduce"
