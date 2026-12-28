@@ -297,6 +297,14 @@ holdout result is claimed.** See the handoff before running production.
 | `docs/APP04_BENCHMARK_REPORT.md`, `docs/app04_benchmark_summary.json` | Earlier isolated CPU vs RTX 5060 GPU benchmark report, 20-rib Dice parity & structured aggregate JSON summary. |
 | `docs/DEPLOYMENT_GUIDE.md`, `docs/DEMO_RUNBOOK.md`, `docs/RELEASE_NOTES.md`, `docs/HF_GOVERNANCE_AND_MODEL_CARDS.md`, `docs/app_task4_handoff.md` | Deployment guide, instructor demo script, `v1.0.0` release notes, HF governance report & APP-04 handoff. |
 
+## APP-03 — Scientific & End-to-End Validation
+
+| File | Responsibility |
+| --- | --- |
+| `scripts/build_app03_validation_workbook.py` | Self-contained, fail-closed, atomic packager producing `outputs/app03_validation/` (`ribmapx_app03_validation.xlsx` 9 sheets, `01_segmentation/`, `02_error_buckets/`, `03_overlays/`, `04_reports_and_metadata/`, `README.md`, `manifest.json`, `SHA256SUMS.txt`). Uses `openpyxl` from the `[eval]` extra. |
+| `tests/test_app03_validation_workbook.py` | Synthetic offline unit/integration tests covering 9-sheet generation, `REGRESSION`/`LOWEST_GAIN`/`UNCHANGED` classification, disjoint error buckets, CWD safety, atomic overwrite, SHA/parity/overlay/missing-file fail-closed guards, and provenance accuracy. |
+| `docs/app03_validation_report.md`, `docs/app_task3_handoff.md` | Official APP-03 scientific validation report (metrics, failure analysis, domain shift, Protocol v1.1 §6.3 limits, APP-01/04 synthesis) and handoff doc. |
+
 The local segmentation and detector exports, the public sample under
 `data/viewer/` and any recordings under `outputs/viewer/` stay outside Git.
 See [the registry](HANDOFF_INDEX.md) for observed local checksums.
