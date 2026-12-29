@@ -476,10 +476,17 @@ def _build_tag_map(ab: dict[str, Any]) -> dict[str, list[str]]:
     for item in ab["failure_cases"].get("worst_s1_cases", []):
         tag_map.setdefault(item["image_id"], []).append("WORST_S1")
     for item in ab["failure_cases"].get("largest_regressions", []):
-        label = "REGRESSION" if float(item["delta_macro_dice"]) < 0 else "LOWEST_GAIN"
+        delta = float(item["delta_macro_dice"])
+        if delta < 0:
+            label = "REGRESSION"
+        elif delta > 0:
+            label = "LOWEST_GAIN"
+        else:
+            label = "UNCHANGED"
         tag_map.setdefault(item["image_id"], []).append(label)
     for item in ab["failure_cases"].get("largest_improvements", []):
-        tag_map.setdefault(item["image_id"], []).append("TOP_IMPROVEMENT")
+        if float(item["delta_macro_dice"]) > 0:
+            tag_map.setdefault(item["image_id"], []).append("TOP_IMPROVEMENT")
     return tag_map
 
 
@@ -1166,10 +1173,10 @@ def build_seg_per_rib_sheet(
             r1 = pr1[rib]
             d0 = r0.get("dice")
             d1 = r1.get("dice")
-            delta = (
-                (d1 - d0)
-                if isinstance(d0, (int, float)) and isinstance(d1, (int, float))
-                else "N/A"
+            d0_num = isinstance(d0, (int, float)) and not isinstance(d0, bool)
+            d1_num = isinstance(d1, (int, float)) and not isinstance(d1, bool)
+            delta: float | str = (
+                (float(d1) - float(d0)) if (d0_num and d1_num) else "N/A"
             )
             valid_gt = bool(r0["is_valid_gt"])
             p0 = bool(r0["is_pred_positive"])
@@ -1183,10 +1190,15 @@ def build_seg_per_rib_sheet(
                 notes.append("S0_FP")
             if not valid_gt and p1:
                 notes.append("S1_FP")
-            if valid_gt and isinstance(delta, float) and delta < -0.1:
-                notes.append("REGRESSION (>0.1)")
-            elif valid_gt and isinstance(delta, float) and delta > 0.2:
-                notes.append("LARGE_GAIN (>0.2)")
+            if (
+                valid_gt
+                and isinstance(delta, (int, float))
+                and not isinstance(delta, bool)
+            ):
+                if delta < -0.1:
+                    notes.append("REGRESSION (>0.1)")
+                elif delta > 0.2:
+                    notes.append("LARGE_GAIN (>0.2)")
 
             values = [
                 image_id,
@@ -1788,16 +1800,6 @@ def build_association_app_sheet(wb: Workbook) -> None:
     _autofit_columns(ws, max_width=58)
 
 
-def _find_existing_candidate(
-    repo_root: Path, candidates: tuple[str, ...]
-) -> Path | None:
-    for rel in candidates:
-        path = repo_root / rel
-        if path.is_file():
-            return path
-    return None
-
-
 def build_provenance_sheet(
     wb: Workbook,
     repo_root: Path,
@@ -1904,8 +1906,11 @@ def build_provenance_sheet(
         ),
         (
             "SEG-S1 Stage A pretrain_best.pt",
-            "models/checkpoints/SEG-S1-42-001_pretrain_best.pt (HPC / off-Git)",
-            (repo_root / "models/checkpoints/SEG-S1-42-001_pretrain_best.pt",),
+            "experiments/runs/SEG-S1-42-001/pretrain/best.pt (HPC / off-Git)",
+            (
+                repo_root / "experiments/runs/SEG-S1-42-001/pretrain/best.pt",
+                repo_root / "models/checkpoints/SEG-S1-42-001_pretrain_best.pt",
+            ),
             S1_PRETRAIN_CKPT_SHA,
             False,
         ),
@@ -2586,21 +2591,71 @@ def _write_readme_and_checksums(
     return len(files), [p.relative_to(staging_dir).as_posix() for p in files]
 
 
-def _check_safe_output_dir(out_dir: Path, repo_root: Path, overwrite: bool) -> None:
-    resolved = out_dir.resolve(strict=False)
-    repo_resolved = repo_root.resolve(strict=False)
-    if resolved == repo_resolved or repo_resolved.is_relative_to(resolved):
-        raise ValueError(f"Refusing unsafe output directory: {out_dir}")
+def _reject_links(path: Path) -> None:
+    """Reject symlinks/reparse links on path or any existing parent before resolve."""
+    raw = Path(os.path.abspath(os.fspath(path)))
+    for candidate in (raw, *raw.parents):
+        if candidate.is_symlink():
+            raise ValueError(f"Refusing symlink output path: {candidate}")
+        if os.name == "nt" and candidate.exists():
+            is_junction = getattr(candidate, "is_junction", None)
+            if callable(is_junction) and is_junction():
+                raise ValueError(f"Refusing junction output path: {candidate}")
+
+
+def _is_prior_app03_bundle(out_dir: Path) -> bool:
+    """Return True only when out_dir has a regular manifest.json with task=='APP-03'."""
+    manifest_path = out_dir / "manifest.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        return False
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return isinstance(data, dict) and data.get("task") == "APP-03"
+
+
+def _check_safe_output_dir(
+    out_dir: Path, repo_root: Path, eval_dir: Path, overwrite: bool
+) -> Path:
+    """Fail-closed validation of out_dir before staging or overwriting."""
     if out_dir.is_symlink():
         raise ValueError(f"Refusing symlink output directory: {out_dir}")
-    if out_dir.exists():
-        if not out_dir.is_dir():
-            raise ValueError(f"Output path exists and is not a directory: {out_dir}")
-        if any(out_dir.iterdir()) and not overwrite:
-            raise FileExistsError(
-                f"Output directory already exists and is non-empty: {out_dir}. "
-                "Pass --overwrite to atomically replace it."
+    _reject_links(out_dir)
+
+    resolved = out_dir.resolve(strict=False)
+    if resolved == resolved.parent:
+        raise ValueError(f"Refusing filesystem root output directory: {out_dir}")
+
+    protected = (
+        ("repo_root", repo_root.resolve(strict=False)),
+        ("eval_dir", eval_dir.resolve(strict=False)),
+        ("cwd", Path.cwd().resolve(strict=False)),
+    )
+    for label, target in protected:
+        if resolved == target or target.is_relative_to(resolved):
+            raise ValueError(
+                f"Refusing unsafe output directory containing or matching {label}: {out_dir}"
             )
+    eval_resolved = eval_dir.resolve(strict=False)
+    if resolved.is_relative_to(eval_resolved):
+        raise ValueError(f"Refusing output directory inside eval_dir: {out_dir}")
+
+    if resolved.exists():
+        if not resolved.is_dir():
+            raise ValueError(f"Output path exists and is not a directory: {out_dir}")
+        if any(resolved.iterdir()):
+            if not overwrite:
+                raise FileExistsError(
+                    f"Output directory already exists and is non-empty: {out_dir}. "
+                    "Pass --overwrite to atomically replace it."
+                )
+            if not _is_prior_app03_bundle(resolved):
+                raise ValueError(
+                    f"Refusing to overwrite unrecognized non-empty directory: {out_dir} "
+                    "(missing manifest.json with task=='APP-03')."
+                )
+    return resolved
 
 
 def _atomic_replace_dir(staging_dir: Path, out_dir: Path) -> None:
@@ -2634,7 +2689,7 @@ def build_package(
     git_baseline: str | None = None,
 ) -> dict[str, Any]:
     """Build and atomically publish the APP-03 validation package."""
-    _check_safe_output_dir(out_dir, repo_root, overwrite=overwrite)
+    out_dir = _check_safe_output_dir(out_dir, repo_root, eval_dir, overwrite=overwrite)
 
     s0_path = eval_dir / "s0_holdout/evaluation_full.json"
     s1_path = eval_dir / "s1_holdout/evaluation_full.json"
@@ -2788,10 +2843,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     repo_root = (args.repo_root or default_repo_root()).resolve()
     eval_dir = (args.eval_dir or (repo_root / "outputs/evaluation")).resolve()
+    # Keep args.output_dir unresolved so _check_safe_output_dir catches symlinks/junctions.
     out_dir = (
-        args.output_dir.resolve()
+        args.output_dir
         if args.output_dir is not None
-        else (repo_root / "outputs/app03_validation").resolve()
+        else (repo_root / "outputs/app03_validation")
     )
     manifest = build_package(
         repo_root=repo_root,
