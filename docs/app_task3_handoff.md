@@ -19,7 +19,7 @@
   * **Fracture Detection (`F0` vs `F1-PROJECTED`):** Compiled training, validation (`149` images, Jobs `477771`/`479260`/`482472`), and one-shot reserved test (`188` images, Job `482608`), explicitly connecting Table 2.2 with Table 1.2 (`0/23` true fractures simultaneously detected and assigned a rib ID on X-Raydar test).
   * **Association, Abstention, `FRAC-02` QA & Domain Shift:** Distinguished `GT BBox` oracle matrix vs end-to-end `Pred BBox + Pred Mask` on DRR; recorded `FRAC-02` `projection_only` status (`0/29` pilot boxes reviewed/released); recorded `SEG-S1` `val/val` domain shift (`35.71%` vs `80.77%` for `SEG-S1-PRETRAIN`, `1`-box CPU vs H200 drift).
   * **App Parity & Runtime Benchmarks (`APP-01` & `APP-04`):** Separated the `2026-12-25` isolated resolution-sweep/parity benchmark (`S1` CPU/GPU Dice `0.999360`, `S0` `0.999316`, `L5` bbox drift `0.1708 px`) from the `2026-12-26` PR #23 release checks (`S1+F1` CPU `12.97s/13.17s`, GPU `464ms/791ms`, `S0+F0` GPU `2.10s/2.76s` w/ `1,593 ms` assoc/native-PNG export, browser E2E `2.15s/4.60s`).
-  * **Fail-Closed Packager & Tests:** Upgraded `scripts/build_app03_validation_workbook.py` (CWD-safe `Path(__file__).resolve().parents[1]`, canonical input SHA/parity checks, atomic staging swap with `--overwrite`, disjoint image outcome CSVs + overlapping `worst_s1` slice, dynamic bootstrap/stats, fixed `F0_SAFETENSORS_SHA` and `S1_CKPT_SHA`, declared `openpyxl>=3.1,<4` in `[eval]`), and added `tests/test_app03_validation_workbook.py` (`5/5` passed).
+  * **Fail-Closed Packager & Tests:** Upgraded `scripts/build_app03_validation_workbook.py` (CWD-safe `Path(__file__).resolve().parents[1]`, canonical input SHA/parity checks, symlink/junction & `eval_dir`/`repo_root`/`cwd`/root/`--overwrite` APP-03 manifest guards before resolve, atomic staging swap, disjoint image outcome CSVs + overlapping `worst_s1` slice, dynamic bootstrap/stats, fixed `F0_SAFETENSORS_SHA` and `S1_CKPT_SHA`, declared `openpyxl>=3.1,<4` in `[eval]`), and added `tests/test_app03_validation_workbook.py` (`7/7` passed).
 * **Out of Scope / Explicitly NOT Done Yet:**
   * **Multi-image live Research-vs-HTTP dev-cohort parity** (handed off in `docs/app_task1_handoff.md §6`) and **paired-input dev fixture audit** (`docs/app_task4_handoff.md §6`) were **NOT** executed in this PR; parity evidence cites `APP-01`/`APP-04` synthetic fixtures and single public CC0 `chest-pa.png`.
   * **No expert `rib_id` labels on X-Raydar** (`rib_id_accuracy = N/A`) and **no independent specialist review of `FRAC-02`'s `4,415` projected boxes** (`PENDING_EXPERT_REVIEW`).
@@ -45,7 +45,7 @@
 |---|---|---|
 | `pyproject.toml`, `uv.lock` | Updated | Added `openpyxl>=3.1,<4` to `[project.optional-dependencies].eval` (`68` locked packages; runtime `[app]`/`requirements_runtime.txt` untouched). |
 | `scripts/build_app03_validation_workbook.py` | Created / Updated | `build_package(...)`, `validate_inputs_and_parity(...)`, `build_provenance_sheet(...)`, `main(argv)`. Flags: `--repo-root`, `--eval-dir`, `--output-dir`, `--overwrite`, `--allow-unverified-inputs`, `--allow-mismatch`, `--git-baseline`. |
-| `tests/test_app03_validation_workbook.py` | Created | `5` synthetic offline tests verifying 9 sheets, CWD safety, `REGRESSION`/`LOWEST_GAIN`/`UNCHANGED`, `S0_FP`, dynamic bootstrap/formats, disjoint buckets, atomic overwrite (stale file exclusion), SHA/provenance/missing-file/overlay/parity fail-closed guards, and `DOCUMENTED_DET_ASSOC_CASES` SHAs. |
+| `tests/test_app03_validation_workbook.py` | Created | `7` synthetic offline tests verifying 9 sheets, CWD safety, `REGRESSION`/`LOWEST_GAIN`/`UNCHANGED`, `int` rib deltas, `S0_FP`, dynamic bootstrap/formats, disjoint buckets, atomic overwrite + unrecognized/`eval_dir`/`cwd`/root/symlink rejection via `main()`, SHA/provenance/missing-file/overlay/parity fail-closed guards, and `DOCUMENTED_DET_ASSOC_CASES` SHAs. |
 | `docs/app03_validation_report.md` | Created | Full Vietnamese scientific validation report (training/val/test/ablation, survivorship bias, conditional Wrong Index, DRR `GT BBox` vs E2E, X-Raydar `0/23` TP+assigned, `FRAC-02` QA, domain gap, `APP-01`/`APP-04` split benchmarks, `Protocol v1.1 §6.3` limits). |
 | `docs/app_task3_handoff.md` | Created | This handoff document (all 6 template sections). |
 | `docs/HANDOFF_INDEX.md`, `docs/filepath.md` | Updated | Registered `APP-03` (`9 sheets`) in Section 1 & off-Git bundle row in Section 2; added `APP-03` table in `docs/filepath.md`. |
@@ -74,7 +74,7 @@ python scripts/build_app03_validation_workbook.py --overwrite --git-baseline 19e
 
 | Artifact Name | Location (Off-Git) | Size | Exact SHA-256 | Contents / Scope |
 |---|---|---|---|---|
-| `ribmapx_app03_validation.xlsx` | `outputs/app03_validation/` *(Drive: `<PENDING_UPDATE_FILE_ID>`)* | `281,654 B` | `e20f4c6041b8f751313f5ee5115250946dd1a77f5185969bef461d4567c67bdc` | 9 sheets (`01_Overview_Metrics` .. `09_Error_Buckets_Abstention`), full 64-char SHAs |
+| `ribmapx_app03_validation.xlsx` | `outputs/app03_validation/` *(Drive: `<PENDING_UPDATE_FILE_ID>`)* | `281,645 B` | `703fceadc707ecc8b6a11f7351bae4f3ce5fc9f4aeea8db63321a62987cd92ec` | 9 sheets (`01_Overview_Metrics` .. `09_Error_Buckets_Abstention`), full 64-char SHAs |
 | `manifest.json` & `SHA256SUMS.txt` | `outputs/app03_validation/` *(Drive: `<PENDING_UPDATE_FILE_ID>`)* | Per run (`35` payload files) | Verified via `SHA256SUMS.txt` (`35/35 OK, 0 BAD`) | Regenerated per build alongside the `.xlsx` (timestamps inside `.xlsx` change hashes on rebuild) |
 | `s0_holdout/evaluation_full.json` | `outputs/evaluation/` (copied into `01_segmentation/`) | `372,762 B` | `a99bd54c7bb842f9dfe0d1b36c2bdff3e07df782cd1310d8f6a9eef8e820f9ca` | 49 VinDr holdout images, `980/980` valid ribs (`SEG-S0-42-001`) |
 | `s1_holdout/evaluation_full.json` | `outputs/evaluation/` (copied into `01_segmentation/`) | `379,800 B` | `fcbe5b627c01fd676c5931c34eb28ccf07fffdc900a79a1f24f32f7c2810bd72` | 49 VinDr holdout images, `980/980` valid ribs (`SEG-S1-42-001`) |
@@ -90,7 +90,7 @@ Observed on `feat/app-03-validation` (`Python 3.12.10`, `openpyxl 3.1.5`, `uv 0.
 * `uv lock` → `Resolved 68 packages` (`Added et-xmlfile v2.0.0`, `Added openpyxl v3.1.5`).
 * `ruff check scripts/build_app03_validation_workbook.py tests/test_app03_validation_workbook.py` → **`All checks passed!`**
 * `ruff format --check ...` → formatted cleanly.
-* `python -m pytest -q tests/test_app03_validation_workbook.py` → **`5 passed in 5.06s`**.
+* `python -m pytest -q tests/test_app03_validation_workbook.py` → **`7 passed in 4.74s`**.
 * `python scripts/build_app03_validation_workbook.py --overwrite --git-baseline 19eb16d` → **`35 files + manifest.json + SHA256SUMS.txt`**, **`SHA256SUMS: 35/35 OK, 0 BAD`**, `08_Checksums_Provenance`: `0 MISMATCH, 0 MISSING`.
 * Disjoint buckets verified on real 49-image holdout: `improved=47`, `regressed=2`, `unchanged=0` (`47+2+0=49`), `worst_s1=5` (diagnostic slice), `s0_fn=74`, `s1_fn=0`, `seg_fp=0`, `s0_low_dice=415`, `s1_low_dice=179`.
 * **Limitations:** See Section 1 (`Out of Scope`) and `docs/app03_validation_report.md §5`.

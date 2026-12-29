@@ -2,7 +2,7 @@
 
 - **Task:** `APP-03 — Scientific & End-to-End Validation`
 - **Phụ trách:** Quốc Nguyên
-- **Ngày cập nhật:** 2026-12-27 (UTC+7)
+- **Ngày cập nhật:** 2026-12-28 (UTC+7)
 - **Git baseline kiểm chứng:** `19eb16d` (`main` — đã bao gồm PR #20 `FRAC-04`, PR #21 `APP-02`, PR #22 `APP-01`, PR #23 `APP-04`)
 - **Giao thức tham chiếu:** `docs/RibMap-X_experiment_protocol.md` (v1.1) & `FRAC-XRAYDAR-v1`, khóa `seed = 42`
 - **Workbook & Gói đóng gói thống nhất (off-Git):** `outputs/app03_validation/` (**9 sheets** trong `ribmapx_app03_validation.xlsx`, `01_segmentation/`, `02_error_buckets/`, `03_overlays/`, `04_reports_and_metadata/`, `README.md`, `manifest.json`, `SHA256SUMS.txt` — tạo tự động bởi `scripts/build_app03_validation_workbook.py`)
@@ -50,15 +50,17 @@ Nguồn: `docs/frac_task3_handoff.md` (Jobs `477771`, `479260`) và `docs/pipeli
 | Tập / Chỉ số | `F0` (COCO → Real) | `F1-PROJECTED` (DRR → Real) | Chênh lệch (`F1 - F0`) | Nhận xét |
 |---|---:|---:|---:|---|
 | **Val (149 ảnh, 23 box): Mean FROC** | **`0.08075`** | `0.06211` | `-0.01864` | `F0` dẫn đầu trên validation |
-| **Val: AP50 / mAP@50–95** | `0.02574 / 0.00393` | **`0.05387 / 0.01613`** | `+0.02813` (AP50) | `F1` tăng +2,81 điểm % AP50 |
-| **Val @ `0.50`: TP / FP / FN** | `3 / 28 / 20` (`0.1879` FP/ảnh) | `0 / 0 / 23` (`0.0000` FP/ảnh) | `N/A` | `F1` không xuất dự đoán ở ngưỡng `0.50` |
-| **Val @ `FP ≤ 0.5` locked thr** | `thr=0.40163`: `4 / 49 / 19` | `thr=0.20162`: `2 / 18 / 21` | `N/A` | Recall `17.39%` vs `8.70%` |
+| **Val: AP50** | `0.02574` | **`0.05387`** | `+0.02813` | `F1` tăng +2,81 điểm % AP50 |
+| **Val: AP75** | `0.00000437` | `0.00000` | `-0.00000437` | Độ khít BBox rất thấp |
+| **Val: mAP@50–95** | `0.00393` | **`0.01613`** | `+0.01220` | Mẫu validation rất nhỏ (`23` GT box) |
+| **Val @ `0.50`: TP / FP / FN** | `3 / 28 / 20` (`0.1879` FP/ảnh) | `0 / 0 / 23` (`0.0000` FP/ảnh) | `—` | `F1` không xuất dự đoán ở ngưỡng `0.50` |
+| **Val @ `FP ≤ 0.5` locked thr** | `thr=0.40163`: `4 / 49 / 19` | `thr=0.20162`: `2 / 18 / 21` | `—` | Recall `17.39%` vs `8.70%` |
 | **TEST (188 ảnh, 23 box): Mean FROC** | `0.00000` | **`0.04969`** | **`+0.04969`** | `F1` vượt `F0` trên tập test niêm phong |
 | **TEST: AP50** | `0.00092` | **`0.01477`** | `+0.01385` | Tín hiệu thăm dò tích cực cho DRR pretraining |
 | **TEST: AP75** | `0.000007` | **`0.013887`** | `+0.013880` | `168` ảnh âm, `0` ignore |
 | **TEST: mAP@50–95** | `0.00013` | **`0.00984`** | `+0.00971` | Đánh giá cấp ảnh (thiếu mã bệnh nhân) |
-| **TEST @ `0.50`: TP / FP / FN** | `0 / 46 / 23` (`0.2447` FP/ảnh) | `0 / 0 / 23` (`0.0000` FP/ảnh) | `N/A` | Cả hai đều `0` TP ở ngưỡng `0.50` |
-| **TEST @ locked val thr: TP / FP / FN** | `0 / 83 / 23` (`0.40163`) | **`1 / 12 / 22`** (`0.20162`) | `N/A` | `F1` `prec=7.69%, rec=4.35%, 0.0638` FP/ảnh |
+| **TEST @ `0.50`: TP / FP / FN** | `0 / 46 / 23` (`0.2447` FP/ảnh) | `0 / 0 / 23` (`0.0000` FP/ảnh) | `—` | Cả hai đều `0` TP ở ngưỡng `0.50` |
+| **TEST @ locked val thr: TP / FP / FN** | `0 / 83 / 23` (`0.40163`) | **`1 / 12 / 22`** (`0.20162`) | `—` | `F1` `prec=7.69%, rec=4.35%, 0.0638` FP/ảnh |
 
 ---
 
