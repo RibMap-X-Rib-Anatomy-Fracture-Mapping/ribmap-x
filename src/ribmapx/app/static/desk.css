@@ -324,14 +324,6 @@ main {
   color: #dadbdf;
   letter-spacing: 0.45px;
 }
-#inference-info {
-  font-size: 11px;
-  color: #cedbe3;
-  font-weight: 650;
-}
-#inference-info:empty {
-  display: none;
-}
 #sides {
   top: 48%;
   right: var(--gutter);
@@ -970,14 +962,6 @@ footer {
 #export:hover svg {
   transform: translateY(2px);
 }
-#detail {
-  width: 100%;
-  padding-top: 14px;
-  color: #aaabae;
-  font-size: 12px;
-  font-weight: 520;
-  white-space: normal;
-}
 dialog {
   background: var(--panel);
   padding: 29px 30px 25px;
@@ -1104,10 +1088,6 @@ dialog dd {
   footer {
     padding: 9px 0 12px;
   }
-  #detail {
-    padding-top: 10px;
-    font-size: 11px;
-  }
   #export {
     height: 42px;
   }
@@ -1127,9 +1107,6 @@ dialog dd {
   }
   #regions {
     padding: 10px 0 0;
-  }
-  #detail {
-    padding-top: 6px;
   }
   .thumb canvas {
     height: 46px;

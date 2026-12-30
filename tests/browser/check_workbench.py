@@ -304,7 +304,7 @@ def check(page: Page, root: str) -> None:
         "window.print=()=>{window.testDraft=document.querySelector('#printout').textContent}"
     )
     loc("#print").click()
-    assert "DRAFT" in page.evaluate("window.testDraft")
+    assert "Báo cáo đọc phim" in page.evaluate("window.testDraft")
     assert "Synthetic review <test>" in page.evaluate("window.testDraft")
     page.emulate_media(media="print")
     expect(loc("#printout")).to_be_visible()

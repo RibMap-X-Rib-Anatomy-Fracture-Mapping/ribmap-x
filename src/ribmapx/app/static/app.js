@@ -251,7 +251,7 @@ $('leave').onclick = () => {
 $('stay').onclick = () => sheet.close()
 
 $('guide').onclick = () => dialog('help', 'Hướng dẫn đọc phim')
-$('source').onclick = $('detail').onclick = () => {
+$('source').onclick = () => {
   $('description').textContent =
     'Chỉ mở phim ngực thẳng đã được phép sử dụng. Phiên làm việc lưu trong bộ nhớ trình duyệt và kết thúc khi đóng trang.'
   const list = $('technical')
@@ -289,39 +289,7 @@ $('source').onclick = $('detail').onclick = () => {
 }
 
 function renderEmptyStatus() {
-  const box = $('empty-status')
-  box.replaceChildren()
-  if (!status) {
-    const chip = document.createElement('span')
-    chip.className = 'status-chip warn'
-    chip.innerHTML = '<i></i>'
-    chip.append(document.createTextNode('Không kết nối được máy chủ cục bộ'))
-    box.append(chip)
-    return
-  }
-  const segName = status.segmentation?.name
-  const detName = status.detection_model || (status.detector ? 'Detector' : null)
-  const deviceLabel = status.device
-    ? String(status.device).toUpperCase().startsWith('CUDA')
-      ? 'GPU · ' + String(status.device).toUpperCase()
-      : String(status.device).toUpperCase()
-    : 'CPU'
-  const items = [
-    [status.version ? 'v' + status.version : 'RibMap-X', 'ok'],
-    [segName ? 'Phân đoạn: ' + segName : 'Chưa gắn phân đoạn', segName ? 'ok' : 'warn'],
-    [detName ? 'Phát hiện: ' + detName : 'Chưa gắn detector', detName ? 'ok' : 'warn'],
-    [deviceLabel, 'ok'],
-    ['Xử lý cục bộ (RAM)', 'ok'],
-  ]
-  for (const [text, tone] of items) {
-    const chip = document.createElement('span')
-    chip.className = 'status-chip ' + tone
-    const dot = document.createElement('i')
-    dot.setAttribute('aria-hidden', 'true')
-    chip.append(dot, document.createTextNode(text))
-    box.append(chip)
-  }
-  $('pick-pacs').hidden = !status.pacs
+  $('pick-pacs').hidden = !status?.pacs
 }
 
 function modelInfo(d = {}) {
@@ -387,7 +355,7 @@ function refreshResults() {
   $('det-note').textContent = {
     ok: boxes.some((b) => b.source === 'detector')
       ? 'Đối chiếu từng vùng với ảnh gốc.'
-      : 'Mô hình không đánh dấu vùng nào. Không loại trừ gãy xương.',
+      : 'Không phát hiện vùng nghi gãy vượt ngưỡng.',
     unavailable: 'Chưa kết nối mô hình phát hiện gãy.',
     failed: 'Không chạy được mô hình phát hiện gãy. Kiểm tra máy chủ.',
   }[d.detection]
@@ -1393,7 +1361,6 @@ function applyStudyToViewer(item, { restoreView = false } = {}) {
   $('source').textContent = item.label
   $('film-title').textContent = 'X-quang ngực' + (d.view ? ' · ' + d.view : '')
   $('film-info').textContent = d.format + ' · ' + d.width + ' × ' + d.height + ' px'
-  $('inference-info').textContent = inferenceInfo(d)
   $('sides').hidden = false
   document.body.classList.remove('empty-state')
   applyDock()
@@ -1832,7 +1799,6 @@ function resetToEmpty() {
   ctx.fillRect(0, 0, film.width, film.height)
   Object.assign(v, defaults())
   $('results').replaceChildren()
-  $('inference-info').textContent = ''
   $('film-info').textContent = ''
   $('window-info').textContent = ''
   $('sides').hidden = true

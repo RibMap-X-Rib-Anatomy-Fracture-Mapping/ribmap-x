@@ -272,27 +272,10 @@ export function paint(ctx, study, v, transform, kind = 'screen') {
 }
 
 export function exportedImage(study, state, kind) {
-  const { width: w, height: h, boxes } = study.data
-  const fontSize = clamp(Math.round(w / 70), 10, 48)
-  const notes = 'NGHIÊN CỨU  /  KHÔNG DÙNG ĐỂ CHẨN ĐOÁN'
+  const { width: w, height: h } = study.data
   const c = canvas(w, h),
     ctx = c.getContext('2d')
   paint(ctx, study, state, { x: 0, y: 0, s: 1, w, h }, kind)
-  ctx.font = '700 ' + fontSize + 'px Manrope, sans-serif'
-  const text =
-    kind === 'segmented'
-      ? 'SEGMENTATION  /  NGHIÊN CỨU'
-      : notes +
-        (state.boxes && boxes.some((b) => b.source === 'manual') ? '  /  CÓ VÙNG TỰ KHOANH' : '')
-  ctx.fillStyle = '#080808de'
-  ctx.fillRect(
-    0,
-    h - fontSize * 1.8,
-    Math.min(w, ctx.measureText(text).width + fontSize * 1.5),
-    fontSize * 1.8,
-  )
-  ctx.fillStyle = '#fff'
-  ctx.fillText(text, fontSize * 0.7, h - fontSize * 0.55, w - fontSize * 1.4)
   return new Promise((resolve, reject) =>
     c.toBlob((blob) => (blob ? resolve(blob) : reject(Error('Không thể xuất ảnh.'))), 'image/png'),
   )

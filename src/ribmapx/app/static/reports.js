@@ -10,8 +10,6 @@ const fields = {
   findings: 'Mô tả',
   impression: 'Kết luận',
 }
-const disclaimer =
-  'DRAFT — NOT FOR CLINICAL USE, SIGNATURE, FILING, OR SUBMISSION. Populate only from verified authorized source records. Qualified review and sign-off are required.'
 
 function element(tag, text) {
   const el = document.createElement(tag)
@@ -41,8 +39,6 @@ export function summary(study) {
     calibration: study.calibration,
     measurements: study.lines.map((line) => distance(line, study.calibration)),
     draft: {
-      status: 'DRAFT_NOT_FOR_CLINICAL_USE',
-      warning: disclaimer,
       fields: Object.fromEntries(
         Object.entries(study.draft).map(([k, v]) => [k, v.trim() ? v : null]),
       ),
@@ -116,7 +112,7 @@ function analysisStatus(d) {
   ]
   const result = lines.map((row) => row.filter(Boolean).join(' · '))
   if (d.detection === 'ok' && !d.associations?.length)
-    result.push('Không có vùng AI vượt ngưỡng. Không loại trừ gãy xương.')
+    result.push('Không phát hiện vùng nghi gãy vượt ngưỡng.')
   if (!d.view) result.push('Chưa xác định tư thế. Kiểm tra lại hướng phim.')
   return result.map((text) => element('p', text))
 }
@@ -125,8 +121,7 @@ export function printDraft(study) {
   const target = $('printout')
   const d = study.data
   target.replaceChildren(
-    element('h1', 'RibMap-X · Báo cáo nháp'),
-    element('strong', 'Nghiên cứu · Chưa duyệt · Không dùng để chẩn đoán'),
+    element('h1', 'RibMap-X · Báo cáo đọc phim'),
     ...analysisStatus(d),
     element(
       'p',
@@ -148,7 +143,6 @@ export function printDraft(study) {
       target.append(element('p', number(i) + ' · ' + reading(line, study.calibration))),
     )
   }
-  target.append(element('small', disclaimer))
   window.addEventListener('afterprint', () => target.replaceChildren(), { once: true })
   window.print()
 }

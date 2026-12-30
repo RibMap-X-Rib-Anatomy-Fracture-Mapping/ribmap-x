@@ -164,9 +164,10 @@ def check(page: Page, port: int) -> None:
     loc("#file").set_input_files(SAMPLE)
     expect(loc("#source")).to_have_text("Phim 01")
     expect(loc(".hit")).to_have_count(0)
-    run_info = loc("#inference-info").inner_text().split(" · ")
-    assert run_info[0] in {"S0", "S1"} and run_info[1] in {"CPU", "GPU"}
-    assert len(run_info) >= 3 and run_info[-1].endswith((" ms", " s"))
+    loc("#source").click()
+    tech = loc("#technical").inner_text()
+    assert "SEG-S" in tech and ("CPU" in tech or "GPU" in tech)
+    page.keyboard.press("Escape")
 
     for w, h in (
         (320, 568),

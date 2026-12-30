@@ -183,7 +183,6 @@
             <div id="metadata" hidden>
               <b id="pair-current" hidden>Hiện tại</b><b id="film-title">X-quang ngực</b
               ><span id="film-info"></span><span id="window-info"></span>
-              <span id="inference-info"></span>
             </div>
             <div id="sides" hidden aria-label="Bên phải và trái theo người bệnh">
               <span>R</span><span>L</span>
@@ -241,8 +240,8 @@
                   <div>
                     <h2>Bàn đọc X-quang ngực RibMap-X</h2>
                     <p>
-                      Phân đoạn 20 xương sườn độc lập (R1–R10, L1–L10) và liên kết giải phẫu vùng nghi
-                      gãy trực tiếp trên máy cục bộ.
+                      Phân đoạn 20 xương sườn độc lập (R1–R10, L1–L10) và định vị giải phẫu vùng nghi
+                      gãy.
                     </p>
                   </div>
                 </div>
@@ -253,14 +252,10 @@
                   <button class="secondary-action" id="pick-folder">Mở cả thư mục</button>
                   <button class="secondary-action" id="pick-pacs" hidden>Tìm trên PACS</button>
                 </div>
-                <div id="empty-status" class="status-chips" aria-live="polite"></div>
                 <div class="empty-drop-hint">
                   <p>Kéo thả một phim, nhiều phim hoặc cả thư mục vào cửa sổ này</p>
                   <small>DICOM đơn sắc không nén (DX/CR · PA/AP), PNG, JPEG · Tối đa 32 MB/ảnh · 16 MP</small>
                 </div>
-                <small class="empty-disclaimer">
-                  Bản nghiên cứu · Xử lý trong bộ nhớ cục bộ · Không dùng để chẩn đoán lâm sàng
-                </small>
               </div>
             </div>
             <div id="loader" role="status"><i></i><span id="loader-text">Đang phân tích phim…</span></div>
@@ -452,19 +447,19 @@
         </section>
         <section id="draft-editor" hidden>
           <div class="section-head">
-            <h2>Báo cáo nháp</h2>
+            <h2>Báo cáo</h2>
             <button id="close-draft">Về kết quả</button>
           </div>
           <p class="notice">
-            Dùng dữ liệu nghiên cứu đã khử định danh. Bác sĩ tự nhập và rà soát nội dung.
+            Nhập nhận định và ghi chú theo từng vùng trước khi in hoặc xuất kết quả.
           </p>
           <div id="draft-fields"></div>
           <div id="draft-regions"></div>
-          <p class="notice">Nháp trong phiên này. Xuất JSON để giữ nội dung trước khi đóng phim.</p>
+          <p class="notice">Xuất JSON để giữ nội dung trước khi đóng phim.</p>
         </section>
         <footer>
           <div id="output-actions">
-            <button id="draft-open" title="Báo cáo nháp (R)" aria-keyshortcuts="R">Báo cáo</button>
+            <button id="draft-open" title="Báo cáo (R)" aria-keyshortcuts="R">Báo cáo</button>
             <button id="print" hidden>In / PDF</button>
             <button id="export" aria-haspopup="dialog">
               Xuất kết quả<svg viewBox="0 0 24 24" aria-hidden="true">
@@ -472,12 +467,11 @@
               </svg>
             </button>
           </div>
-          <button id="detail">Bản nghiên cứu · Không dùng để chẩn đoán</button>
         </footer>
       </aside>
     </main>
 
-    <article id="printout" aria-label="Báo cáo nháp"></article>
+    <article id="printout" aria-label="Báo cáo"></article>
     <input
       type="file"
       id="prior-file"
@@ -535,7 +529,6 @@
           Kéo ảnh để di chuyển. Cuộn để phóng to. Trên DICOM, giữ chuột phải và kéo để chỉnh
           Window/Level. Chọn số trên sơ đồ để làm nổi xương. Mở “Chọn lớp xương” để bật/tắt
           từng số hoặc cả bên R (phải), L (trái) của người bệnh. Khung AI: mô hình, T: tự khoanh.
-          Điểm phát hiện và liên kết không phải xác suất chẩn đoán.
         </p>
         <dl>
           <dt>Mở phim, bật/tắt tập phim</dt>
@@ -554,7 +547,7 @@
           <dd>M</dd>
           <dt>Kéo Window/Level trên DICOM</dt>
           <dd>W</dd>
-          <dt>Phim trước, báo cáo nháp</dt>
+          <dt>Phim trước, báo cáo</dt>
           <dd>P &nbsp; R</dd>
           <dt>Xác nhận, bác bỏ gợi ý</dt>
           <dd>A &nbsp; X</dd>
@@ -596,8 +589,8 @@
           không gán số xương.
         </p>
         <p>
-          Ảnh được xử lý trong bộ nhớ trên máy này. Tên tệp cục bộ không bao giờ gửi lên máy chủ hoặc
-          ghi vào tệp xuất. Kết quả phục vụ nghiên cứu, không loại trừ gãy xương.
+          Ảnh được xử lý cục bộ trong bộ nhớ. Tên tệp không được gửi lên máy chủ hoặc ghi vào tệp
+          xuất.
         </p>
       </section>
       <section id="downloads" hidden>

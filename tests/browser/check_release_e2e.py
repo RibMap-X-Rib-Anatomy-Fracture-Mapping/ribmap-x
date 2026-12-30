@@ -83,7 +83,8 @@ def _film_screen_point(
 def _check_release_empty_state(page: Page) -> None:
     loc = page.locator
     expect(loc("#empty")).to_be_visible()
-    expect(loc("#empty-status .status-chip").first).to_be_visible()
+    expect(loc("#pick")).to_be_visible()
+    expect(loc("#pick-folder")).to_be_visible()
     expect(loc("#results-panel")).to_be_hidden()
     expect(loc("#filmstrip")).to_be_hidden()
     for removed in ("#play", "#tour", "#demo"):
@@ -292,7 +293,8 @@ def _check_offline_consistency(page: Page, root: str) -> None:
     loc("#draft-fields textarea").nth(3).fill("synthetic-first-film")
     loc("#print").click()
     printed = page.evaluate("window.printed")
-    assert "SEG-S1" in printed and "F1-PROJECTED" in printed and "DRAFT" in printed
+    assert "SEG-S1" in printed and "F1-PROJECTED" in printed
+    assert "Báo cáo đọc phim" in printed
     assert "ngưỡng 0.50000" in printed and "synthetic-first-film" in printed
     loc("#close-draft").click()
 

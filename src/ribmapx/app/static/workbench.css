@@ -744,36 +744,6 @@ body.empty-state #empty {
 .empty-actions .secondary-action {
   min-height: 44px;
 }
-.status-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.status-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 10px;
-  border-radius: 999px;
-  border: 1px solid #2f3237;
-  background: #191b1f;
-  color: #d4d7dc;
-  font-size: 12px;
-  font-weight: 600;
-}
-.status-chip i {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #6c7076;
-  flex-shrink: 0;
-}
-.status-chip.ok i {
-  background: #65e4bf;
-}
-.status-chip.warn i {
-  background: #f7c77c;
-}
 .empty-drop-hint {
   border: 1px dashed #3d4047;
   border-radius: 10px;
@@ -791,11 +761,6 @@ body.empty-state #empty {
 .empty-drop-hint small {
   color: #9da1a7;
   font-size: 12px;
-}
-.empty-disclaimer {
-  color: #93979d;
-  font-size: 12px;
-  text-align: center;
 }
 
 /* Batch Filmstrip Panel */

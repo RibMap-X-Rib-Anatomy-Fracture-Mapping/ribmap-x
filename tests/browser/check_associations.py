@@ -82,7 +82,7 @@ def check(page: Page, root: str, pipeline: Intersections) -> None:
     assert first["rib_id"] == "R6" and second["reason"] == "ambiguous_overlap"
     rows = loc(".hit")
     expect(rows.first).to_contain_text("Phát hiện 0,83")
-    expect(loc("#inference-info")).to_have_text("S1 · F1 · GPU · 1,25 s")
+    assert result["inference_ms"] == 1250
     expect(loc("#ratio")).to_have_text("0/2")
     expect(rows.first.locator("small")).to_have_css(
         "background-color", "rgb(255, 162, 116)"
@@ -195,7 +195,10 @@ def check(page: Page, root: str, pipeline: Intersections) -> None:
     expect(loc("#layer-count")).to_have_text("3/20")
     expect(rows.last).to_contain_text("Chưa duyệt")
     expect(loc("#ratio")).to_have_text("0/2")
-    expect(loc("#inference-info")).to_have_text("S1 · F0 · GPU · 1,25 s")
+    loc("#source").click()
+    for text in ("SEG-S1", "F0", "Cục bộ · GPU"):
+        expect(loc("#technical")).to_contain_text(text)
+    page.keyboard.press("Escape")
     box = {
         "source": "detector",
         "xyxy": [154, 42, 160, 70],
@@ -230,7 +233,7 @@ def check(page: Page, root: str, pipeline: Intersections) -> None:
     for state, message in (
         ("failed", "Không chạy được"),
         ("unavailable", "Chưa kết nối"),
-        ("ok", "Không loại trừ"),
+        ("ok", "Không phát hiện vùng nghi gãy vượt ngưỡng"),
     ):
         for empty in ([], None) if state != "ok" else ([],):
             upload(detection=state, associations=empty)
@@ -238,8 +241,6 @@ def check(page: Page, root: str, pipeline: Intersections) -> None:
             expect(loc("#count")).to_be_hidden()
             expect(rows).to_have_count(0)
             expect(loc("#show-mask")).to_be_enabled()
-            if state != "ok":
-                expect(loc("#inference-info")).to_have_text("S1 · GPU · 1,25 s")
 
     upload(associations=[], masks=[png(np.zeros((160, 256), np.uint8))] * 20)
     expect(loc("#seg-note")).to_contain_text("không trả về vùng")
@@ -258,14 +259,13 @@ def check(page: Page, root: str, pipeline: Intersections) -> None:
     )
     assert failed["segmentation"] == "failed"
     expect(loc("#toast")).to_contain_text("Vẫn đang hiển thị phim trước")
-    expect(loc("#inference-info")).to_have_text("S1 · F1 · GPU · 1,25 s")
+    expect(loc("#seg-note")).to_contain_text("không trả về vùng")
     upload(
         **{**no_seg, "segmentation": "unavailable"},
         detection="unavailable",
         associations=None,
         inference_ms=0,
     )
-    expect(loc("#inference-info")).to_have_text("")
     expect(loc("#seg-note")).to_contain_text("Chưa kết nối")
     upload(
         portrait=True,
@@ -285,7 +285,6 @@ def check(page: Page, root: str, pipeline: Intersections) -> None:
     )
     expect(rows.first).to_contain_text("Liên kết — · Điểm các ứng viên quá gần nhau")
     expect(rows.last).to_contain_text("Liên kết 0,80")
-    expect(loc("#inference-info")).to_have_text("F1 · GPU · 1,25 s")
     expect(loc("#seg-note")).to_contain_text("không thành công")
     # The image ends well before the canvas edge; the badge must fit inside it.
     shot = np.asarray(Image.open(io.BytesIO(loc("#film").screenshot())).convert("RGB"))
